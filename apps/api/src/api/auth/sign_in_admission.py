@@ -15,9 +15,18 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from api.auth.api_tokens import GUEST_ID_PREFIX
 from api.auth.sso_policy import domain_vouches, open_sign_in
+from api.auth.user_ids import ID_PREFIX, SERVICE_MEMBER_PREFIX
 from api.db.models import UserModel
-from api.services.memberships import memberships_of, open_invite, role_in
+from api.services.memberships import (
+    AccessEnded,
+    address_was_removed,
+    memberships_of,
+    open_invite,
+    role_in,
+    was_removed,
+)
 
 
 @dataclass(frozen=True)
@@ -33,6 +42,13 @@ class IdpIdentity:
     subject_id: str = ""
 
 
+def named_after(subject: str) -> str:
+    """The id of an OpenID Connect account: its subject, unless that reads like an id the
+    platform makes for somebody else (some providers let people choose their subject)."""
+    platform_made = (ID_PREFIX, GUEST_ID_PREFIX, SERVICE_MEMBER_PREFIX)
+    return "" if subject.startswith(platform_made) else subject
+
+
 @dataclass(frozen=True)
 class Admission:
     """The organization to enter, the role a new member gets (``None``: the default), and the
@@ -41,6 +57,8 @@ class Admission:
     org_id: str
     role: str | None = None
     claims: str | None = None
+    # By an invitation, which also lets back in someone an administrator had removed.
+    invited: bool = False
 
 
 def is_admin_email(email: str) -> bool:
@@ -143,23 +161,39 @@ async def admit(
     email: str,
     idp: IdpIdentity,
     return_to: str,
+    company: bool = False,
+    assigned: bool = False,
 ) -> Admission | None:
-    """How this person enters, or ``None``: nobody here knows them."""
-    vouched = open_sign_in() or is_admin_email(email) or domain_vouches(email, org_general)
+    """How this person enters, or ``None``: nobody here knows them.
+
+    ``company``: the company's own provider vouches for them. ``assigned``: the provider or their
+    mail domain names ``org_id``, which is otherwise only where people without another place go:
+    someone invited to one organization does not become a member of that one too. Whoever was
+    removed from ``org_id`` enters it only by an invitation, whatever vouches for them: another
+    organization they belong to opens instead, else ``AccessEnded``.
+    """
+    named = is_admin_email(email)
+    vouched = company or named or open_sign_in() or domain_vouches(email, org_general)
     if db_mgr is None or getattr(db_mgr, "session_factory", None) is None:
         return Admission(org_id) if vouched else None
     async with db_mgr.session(tenant_org_id=org_id) as session:
         person = await find_person(session, user_id, email, idp)
-        made = await _account_made_for(session, email) if person is None else None
+        made = await _account_made_for(session, email) if person is None and not company else None
         known = person or made
         claims = made.id if made else None
         if known is not None and await role_in(session, known.id, org_id) is not None:
             return Admission(org_id, claims=claims)
-    if vouched:
-        return Admission(org_id)
-    # Into the organization that knows them: it says nothing about any other.
-    invite = await open_invite(db_mgr, org_id, email, _invite_token_in(return_to))
-    if invite is not None:
-        return Admission(invite.org_id, invite.role)
+        removed = await address_was_removed(session, email, org_id) or (
+            known is not None and await was_removed(session, known.id, org_id)
+        )
     elsewhere = await memberships_of(db_mgr, known.id) if known is not None else []
-    return Admission(elsewhere[0].org_id, claims=claims) if elsewhere else None
+    invite = await open_invite(db_mgr, org_id, email, _invite_token_in(return_to))
+    if invite is not None and (not elsewhere or (removed and invite.org_id == org_id)):
+        return Admission(invite.org_id, invite.role, claims, invited=True)
+    if removed and not elsewhere:
+        raise AccessEnded
+    if vouched and (named or assigned) and not removed:
+        return Admission(org_id, claims=claims)
+    if elsewhere:
+        return Admission(elsewhere[0].org_id, claims=claims)
+    return Admission(org_id, claims=claims) if vouched else None

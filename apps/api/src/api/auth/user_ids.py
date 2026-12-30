@@ -12,6 +12,8 @@ from typing import Any
 from api.db.models import UserModel
 
 ID_PREFIX = "usr_"
+# The member a team's or the organization's mission works as.
+SERVICE_MEMBER_PREFIX = "mission_"
 MAX_ID_LENGTH = 64
 
 

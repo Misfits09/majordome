@@ -71,6 +71,7 @@ SEALING_CALLS: dict[str, tuple[int, set[str]]] = {
     "services/mcp_oauth_setup.py:settle_oauth": (1, {_AUTH}),
     "services/mcp_accounts.py:_renew_in_memory": (1, {_AUTH, _MEMBER}),
     "services/mcp_accounts.py:_renew_in_database": (1, {_AUTH, _MEMBER}),
+    "services/member_removal.py:_pause_missions": (1, {_MISSION}),
     "services/mission_calls.py:new_secret": (1, {_MISSION}),
     "services/mission_credentials.py:seal_given": (1, {_RUN}),
     "services/model_credentials.py:create": (1, {_MODEL}),

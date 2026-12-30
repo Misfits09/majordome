@@ -249,8 +249,8 @@ auth:
   # Optional: Corporate OIDC (Keycloak, Okta, Azure AD)
   oidc:
     issuer: "https://auth.company.com"
-    jwksUrl: "https://auth.company.com/.well-known/jwks.json"
-    audience: "majordome"
+    # audience: "majordome" # to accept the provider's bearer tokens on the API
+    # assumeEmailVerified: true # for a provider that never sends email_verified (Entra ID)
     clientId: "my-oidc-client-id"
     existingSecret: "corporate-auth-secrets"
     existingSecretClientSecretKey: "OIDC_CLIENT_SECRET"

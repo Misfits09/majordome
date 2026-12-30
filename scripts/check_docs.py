@@ -193,6 +193,25 @@ def check_environment_variables() -> list[str]:
     ]
 
 
+def check_sign_in_callbacks() -> list[str]:
+    """The callback addresses people register at their provider are ones the API answers."""
+    router = (ROOT / "apps/api/src/api/routers/auth.py").read_text(encoding="utf-8")
+    prefix = re.search(r'APIRouter\(prefix="([^"]+)"', router)
+    route = re.search(r'@router\.get\("(/\{provider\}[^"]*callback[^"]*)"\)', router)
+    if prefix is None or route is None:
+        return ["the sign-in callback route was not found in routers/auth.py"]
+    names = r"(google|github|oidc|\{provider\})"
+    answered = re.compile(prefix[1] + route[1].replace("{provider}", names))
+    return [
+        f"{page.relative_to(DOC)}: no such sign-in callback: {address}"
+        for page in sorted(DOC.rglob("*.md"))
+        for address in re.findall(
+            r"/api/auth/[\w{}/-]*callback[\w{}/-]*", page.read_text(encoding="utf-8")
+        )
+        if not answered.fullmatch(address)
+    ]
+
+
 def check_front_matter() -> list[str]:
     problems = []
     for page in sorted(DOC.rglob("*.md")):
@@ -215,6 +234,7 @@ def main() -> int:
         *check_retired_phrases(),
         *check_defaults(),
         *check_environment_variables(),
+        *check_sign_in_callbacks(),
         *check_front_matter(),
     ]
     for problem in problems:

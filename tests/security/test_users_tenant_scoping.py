@@ -179,8 +179,7 @@ async def test_a_session_token_for_an_organization_left_grants_nothing(
     org_a, person = await _org_with_member(db)
     _, other = await _org_with_member(db)
     stale = client.get("/v1/me/access", cookies=_cookie(other, org_a))
-    assert stale.status_code == 200
-    assert stale.json()["capabilities"] == []
+    assert stale.status_code == 401
     member = client.get("/v1/me/access", cookies=_cookie(person, org_a)).json()
     assert member["role"] == "member"
 

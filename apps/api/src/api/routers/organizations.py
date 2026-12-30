@@ -230,7 +230,14 @@ async def switch_organization(
         raise HTTPException(status_code=403, detail="You are not a member of that organization")
     roles = roles_for(role)
     token = create_session_token(
-        user_id=ctx.user_id, org_id=body.org_id, email=ctx.email, name=ctx.name, roles=roles
+        user_id=ctx.user_id,
+        org_id=body.org_id,
+        email=ctx.email,
+        name=ctx.name,
+        roles=roles,
+        # This sign-in's own: one that was ended does not begin again elsewhere.
+        session_version=ctx.session_version,
+        password_sign_in=ctx.password_sign_in,
     )
     set_session_cookie(response, token)
     invalidate_role(ctx.user_id)

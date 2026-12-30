@@ -14,7 +14,6 @@ from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 
 from api.auth import oauth_state
-from api.auth.api_tokens import GUEST_ID_PREFIX
 from api.auth.context import RequestContext
 from api.auth.identity import dev_identity_enabled, is_production
 from api.auth.local import (
@@ -25,7 +24,13 @@ from api.auth.local import (
     LoginFailed,
     WeakPassword,
 )
-from api.auth.oidc import OidcConfig, OidcError, begin_login, complete_login
+from api.auth.oidc import (
+    OidcConfig,
+    OidcError,
+    begin_login,
+    complete_login,
+    email_verification_assumed,
+)
 from api.auth.origin import public_origin, safe_return_path
 from api.auth.roles import (
     ADMIN,
@@ -43,6 +48,7 @@ from api.auth.session_manager import (
     extract_session_context,
     set_session_cookie,
 )
+from api.auth.session_versions import end_sign_ins, session_version_of
 from api.auth.sign_in_admission import (
     Admission,
     IdpIdentity,
@@ -50,6 +56,7 @@ from api.auth.sign_in_admission import (
     claim_account,
     find_person,
     is_admin_email,
+    named_after,
 )
 from api.auth.sso_policy import (
     default_org_id,
@@ -67,8 +74,18 @@ from api.services.client_address import client_address
 from api.services.credentials import store_user_credential
 from api.services.git_credentials import expiring_token_metadata
 from api.services.github_identity import primary_verified_email
-from api.services.memberships import ensure_membership, member_count, membership_row
-from api.services.missions import SERVICE_MEMBER_PREFIX
+from api.services.memberships import (
+    AccessEnded,
+    InviteInvalid,
+    accept_invite,
+    ensure_membership,
+    let_back_in,
+    member_count,
+    membership_row,
+    organization_to_enter,
+    still_belongs,
+    was_removed,
+)
 from api.services.settings import load_org_config
 from specifications.interfaces.git_host import GITHUB_COM, github_api_url, github_web_url
 
@@ -100,6 +117,11 @@ class AuthProvidersResponse(BaseModel):
 class LocalLoginRequest(BaseModel):
     email: str = Field(..., max_length=255)
     password: str = Field(..., max_length=MAX_PASSWORD_LENGTH)
+    invitation: str = Field(
+        default="",
+        max_length=500,
+        description="An invitation's token, accepted when the person belongs to no organization",
+    )
 
 
 class ChangePasswordRequest(BaseModel):
@@ -117,6 +139,9 @@ class UserProfileResponse(BaseModel):
     org_id: str
     roles: list[str]
     groups: list[str] = []
+    must_change_password: bool = Field(
+        default=False, description="Signed in with a temporary password: change it to go on"
+    )
 
 
 async def _sso_allowed(db_mgr: DatabaseSessionManager | None, org_id: str, email: str) -> bool:
@@ -125,13 +150,18 @@ async def _sso_allowed(db_mgr: DatabaseSessionManager | None, org_id: str, email
     return domain_permitted(email, org_general)
 
 
-async def _admit_public_account(
-    flow: "_CallbackFlow", *, user_id: str, email: str, idp: IdpIdentity
+async def _admit_account(
+    flow: "_CallbackFlow",
+    *,
+    user_id: str,
+    email: str,
+    idp: IdpIdentity,
+    company: bool = False,
+    org_claim: str | None = None,
 ) -> Admission | None:
-    """The organization a Google or GitHub account enters, when somebody here knows it."""
-    org_id = map_org(email)
-    if not await _sso_allowed(flow.db_mgr, org_id, email):
-        return None
+    """The organization a provider's account enters, when somebody here knows it. ``company``:
+    the company's own provider, which vouches for its people."""
+    org_id = map_org(email, org_claim)
     org_general, _ = await load_org_config(flow.db_mgr, org_id, "general")
     admission = await admit(
         flow.db_mgr,
@@ -141,11 +171,12 @@ async def _admit_public_account(
         email=email,
         idp=idp,
         return_to=flow.target_redirect,
+        company=company,
+        assigned=bool(org_claim) or org_id != default_org_id(),
     )
-    if admission is not None and admission.org_id != org_id:
-        # An invitation leads elsewhere: that organization's own domain rule applies too.
-        if not await _sso_allowed(flow.db_mgr, admission.org_id, email):
-            return None
+    # The domain rule of the organization they enter: an invitation may lead to another.
+    if admission is None or not await _sso_allowed(flow.db_mgr, admission.org_id, email):
+        return None
     return admission
 
 
@@ -157,11 +188,18 @@ async def _enter(
     name: str,
     idp: IdpIdentity,
 ) -> tuple[str, list[str]]:
-    """Open the organization to an admitted Google or GitHub account; ``(user_id, roles)``."""
+    """Open the organization to an admitted account; ``(user_id, roles)``."""
     if admission.claims is not None:
         await claim_account(flow.db_mgr, admission, idp)
     return await _ensure_db_user_and_org(
-        flow.db_mgr, user_id, admission.org_id, email, name, admission.role, idp
+        flow.db_mgr,
+        user_id,
+        admission.org_id,
+        email,
+        name,
+        admission.role,
+        idp,
+        invited=admission.invited,
     )
 
 
@@ -187,6 +225,13 @@ def _with_query(path: str, key: str, value: str) -> str:
     return f"{path}{separator}{urllib.parse.urlencode({key: value})}"
 
 
+class SignInUnavailable(ValueError):
+    """The database could not say who signs in."""
+
+    def __init__(self) -> None:
+        super().__init__("Your account could not be opened. Try again.")
+
+
 async def _ensure_db_user_and_org(
     db_mgr: DatabaseSessionManager | None,
     user_id: str,
@@ -195,6 +240,7 @@ async def _ensure_db_user_and_org(
     name: str,
     role: str | None = None,
     idp: IdpIdentity | None = None,
+    invited: bool = False,
 ) -> tuple[str, list[str]]:
     """Ensure the person, the organization and their membership exist; ``(user_id, roles)``.
 
@@ -208,7 +254,8 @@ async def _ensure_db_user_and_org(
     here) becomes a member here too; their role elsewhere never applies here. When the
     identity provider names the person (``idp``), that key finds them even after their
     e-mail address, from which ``user_id`` is derived, changed; and when that id is somebody
-    else's, the new person gets another.
+    else's, the new person gets another. Someone an administrator removed from the
+    organization (``AccessEnded``) comes back only ``invited``.
     """
     matches_admin_email = is_admin_email(email)
 
@@ -219,18 +266,20 @@ async def _ensure_db_user_and_org(
 
     try:
         try:
-            return await _provision_member(db_mgr, user_id, org_id, email, name, role, idp)
+            return await _provision_member(
+                db_mgr, user_id, org_id, email, name, role, idp, invited=invited
+            )
         except IntegrityError:
             # A concurrent first sign-in inserted the row between our read and our insert.
-            return await _provision_member(db_mgr, user_id, org_id, email, name, role, idp)
+            return await _provision_member(
+                db_mgr, user_id, org_id, email, name, role, idp, invited=invited
+            )
+    except AccessEnded:
+        raise
     except Exception as err:
         logger.warning("Failed ensuring user/org in database: %s", err)
-        if idp is not None:
-            # Whose account ``user_id`` is was not established: a session for it could be another's.
-            raise ValueError("Your account could not be opened. Try again.") from err
-        if matches_admin_email:
-            return user_id, roles_for(ADMIN)
-        return user_id, roles_for(role or MEMBER)
+        # Neither whose account ``user_id`` is nor their role was established: no session.
+        raise SignInUnavailable from err
 
 
 async def _person(
@@ -259,6 +308,8 @@ async def _provision_member(
     name: str,
     role: str | None,
     idp: IdpIdentity | None,
+    *,
+    invited: bool,
 ) -> tuple[str, list[str]]:
     matches_admin_email = is_admin_email(email)
     async with db_mgr.session(tenant_org_id=org_id) as session:
@@ -274,7 +325,11 @@ async def _provision_member(
 
         user, created = await _person(session, user_id, org_id, email, name, idp)
         membership = await membership_row(session, user.id, org_id)
-        if membership is None and not created and user.org_id == org_id and user.role:
+        if membership is None and await was_removed(session, user.id, org_id):
+            if not invited:
+                raise AccessEnded
+            await let_back_in(session, user.id, org_id)
+        elif membership is None and not created and user.org_id == org_id and user.role:
             # A member from before memberships: their home organization's stored role. (A person
             # created now carries the default role, which must not stand in for the bootstrap.)
             membership = await ensure_membership(session, user.id, org_id, user.role)
@@ -321,10 +376,13 @@ async def get_current_user_profile(request: Request) -> UserProfileResponse | JS
     if not isinstance(ctx, RequestContext):
         ctx = extract_session_context(request)
         if ctx:
-            ctx = await with_live_roles(ctx, getattr(request.app.state, "db_manager", None))
+            ctx = await with_live_roles(
+                ctx, getattr(request.app.state, "db_manager", None), changing_password=True
+            )
             if not ctx:
-                # A sign-in of nobody here (a reinstalled trial): without its cookie, the next
-                # page is the sign-in page instead of an application that answers nothing.
+                # A sign-in that was ended, or of nobody here (a reinstalled trial): without its
+                # cookie, the next page is the sign-in page instead of an application that
+                # answers nothing.
                 refused = JSONResponse(
                     {"detail": "Unauthorized: Sign in again", "code": "signed_out"}, status_code=401
                 )
@@ -345,6 +403,7 @@ async def get_current_user_profile(request: Request) -> UserProfileResponse | JS
         org_id=ctx.org_id,
         roles=ctx.roles,
         groups=ctx.groups,
+        must_change_password=ctx.must_change_password,
     )
 
 
@@ -371,9 +430,12 @@ async def dev_login(req: DevLoginRequest, response: Response, request: Request) 
 
     db_mgr: DatabaseSessionManager | None = getattr(request.app.state, "db_manager", None)
     initial_role = ADMIN if dev_identity_enabled() and is_admin(expand_roles(req.roles)) else MEMBER
-    user_id, assigned_roles = await _ensure_db_user_and_org(
-        db_mgr, user_id, org_id, email, name, role=initial_role
-    )
+    try:
+        user_id, assigned_roles = await _ensure_db_user_and_org(
+            db_mgr, user_id, org_id, email, name, role=initial_role
+        )
+    except (AccessEnded, SignInUnavailable) as err:
+        raise _refused_sign_in(err) from err
 
     token = create_session_token(
         user_id=user_id,
@@ -381,6 +443,8 @@ async def dev_login(req: DevLoginRequest, response: Response, request: Request) 
         email=email,
         name=name,
         roles=(expand_roles(req.roles) if req.roles and dev_identity_enabled() else assigned_roles),
+        session_version=await session_version_of(db_mgr, user_id),
+        password_sign_in=False,
     )
     set_session_cookie(response, token)
 
@@ -392,7 +456,33 @@ async def dev_login(req: DevLoginRequest, response: Response, request: Request) 
     }
 
 
+def _refused_sign_in(err: Exception) -> HTTPException:
+    return HTTPException(status_code=403 if isinstance(err, AccessEnded) else 503, detail=str(err))
+
+
 _login_throttle = AddressThrottle()
+
+
+def throttle_password_attempts(request: Request) -> str:
+    """Count an attempt to prove or set a password against the caller's address, which it returns."""
+    address = client_address(request)
+    if not _login_throttle.hit(address):
+        raise HTTPException(
+            status_code=429,
+            detail="Too many sign-in attempts; wait a minute.",
+            headers={"Retry-After": "60"},
+        )
+    return address
+
+
+def account_locked(locked: AccountLocked) -> HTTPException:
+    return HTTPException(
+        status_code=429,
+        detail="This account is temporarily locked after repeated failed attempts.",
+        headers={"Retry-After": str(locked.retry_after_seconds)},
+    )
+
+
 GENERIC_LOGIN_FAILURE = "Incorrect e-mail or password."
 
 
@@ -405,13 +495,7 @@ async def local_login(
     accounts = LocalAccounts(db_mgr)
     if not accounts.available:
         raise HTTPException(status_code=403, detail="Password sign-in is not enabled")
-    address = client_address(request)
-    if not _login_throttle.hit(address):
-        raise HTTPException(
-            status_code=429,
-            detail="Too many sign-in attempts; wait a minute.",
-            headers={"Retry-After": "60"},
-        )
+    address = throttle_password_attempts(request)
 
     audit = AuditService(db_mgr)
     try:
@@ -423,11 +507,7 @@ async def local_login(
             result_summary="refused: account locked",
             metadata={"address": address, "email": req.email.strip().lower()[:255]},
         )
-        raise HTTPException(
-            status_code=429,
-            detail="This account is temporarily locked after repeated failed attempts.",
-            headers={"Retry-After": str(locked.retry_after_seconds)},
-        ) from locked
+        raise account_locked(locked) from locked
     except LoginFailed as failed:
         await audit.record(
             "login",
@@ -437,16 +517,34 @@ async def local_login(
         )
         raise HTTPException(status_code=401, detail=GENERIC_LOGIN_FAILURE) from failed
 
-    _, roles = await _ensure_db_user_and_org(
-        db_mgr, who.user_id, who.org_id, who.email, who.name, who.role
-    )
+    try:
+        org_id = await organization_to_enter(db_mgr, who.user_id, who.org_id)
+        accepted = org_id is None
+        if org_id is None:
+            joined = await accept_invite(db_mgr, req.invitation, who.user_id, who.email)
+            org_id = joined.org_id
+        _, roles = await _ensure_db_user_and_org(
+            db_mgr, who.user_id, org_id, who.email, who.name, who.role
+        )
+    except InviteInvalid as err:
+        # Without one, what they need to know is that they need one.
+        reason = err if req.invitation else AccessEnded()
+        raise HTTPException(status_code=403, detail=str(reason)) from err
+    except (AccessEnded, SignInUnavailable) as err:
+        raise _refused_sign_in(err) from err
     token = create_session_token(
-        user_id=who.user_id, org_id=who.org_id, email=who.email, name=who.name, roles=roles
+        user_id=who.user_id,
+        org_id=org_id,
+        email=who.email,
+        name=who.name,
+        roles=roles,
+        session_version=who.session_version,
+        password_sign_in=True,
     )
     set_session_cookie(response, token)
     await audit.record(
         "login",
-        org_id=who.org_id,
+        org_id=org_id,
         actor_user_id=who.user_id,
         result_summary="signed in with a password",
         metadata={"address": address},
@@ -454,28 +552,61 @@ async def local_login(
     return {
         "status": "authenticated",
         "user_id": who.user_id,
-        "org_id": who.org_id,
+        "org_id": org_id,
         "must_change_password": who.must_change_password,
+        "invitation_accepted": accepted,
     }
 
 
-@router.post("/local/password")
-async def change_local_password(req: ChangePasswordRequest, request: Request) -> dict[str, str]:
-    """Change the signed-in member's password (also clears an administrator-issued one)."""
+async def _signed_in_person(
+    request: Request, *, changing_password: bool = False
+) -> RequestContext | None:
+    """Whose session cookie this is, as long as it still opens something (these routes are
+    outside the authentication middleware, which would say so)."""
     ctx = extract_session_context(request)
     if ctx is None:
+        return None
+    db_mgr = getattr(request.app.state, "db_manager", None)
+    return await with_live_roles(ctx, db_mgr, changing_password=changing_password)
+
+
+@router.post("/local/password")
+async def change_local_password(
+    req: ChangePasswordRequest, request: Request, response: Response
+) -> dict[str, str]:
+    """Change the signed-in member's password (also clears an administrator-issued one). Every
+    other sign-in of theirs ends; this browser stays signed in. Wrong guesses of the current
+    password count, and lock the account, as at sign-in."""
+    ctx = await _signed_in_person(request, changing_password=True)
+    if ctx is None:
         raise HTTPException(status_code=401, detail="Sign in first")
+    throttle_password_attempts(request)
     db_mgr: DatabaseSessionManager | None = getattr(request.app.state, "db_manager", None)
     try:
-        await LocalAccounts(db_mgr).change_password(
+        version = await LocalAccounts(db_mgr).change_password(
             ctx.user_id, req.current_password, req.new_password
         )
+    except AccountLocked as locked:
+        raise account_locked(locked) from locked
     except LoginFailed as failed:
         raise HTTPException(
             status_code=400, detail="The current password is incorrect."
         ) from failed
     except WeakPassword as weak:
         raise HTTPException(status_code=422, detail=str(weak)) from weak
+    set_session_cookie(
+        response,
+        create_session_token(
+            user_id=ctx.user_id,
+            org_id=ctx.org_id,
+            email=ctx.email,
+            name=ctx.name,
+            roles=ctx.roles,
+            groups=ctx.groups,
+            session_version=version,
+            password_sign_in=True,
+        ),
+    )
     await AuditService(db_mgr).record(
         "credential_change",
         org_id=ctx.org_id,
@@ -483,6 +614,25 @@ async def change_local_password(req: ChangePasswordRequest, request: Request) ->
         result_summary="changed their password",
     )
     return {"status": "changed"}
+
+
+@router.post("/logout-everywhere")
+async def logout_everywhere(request: Request, response: Response) -> dict[str, str]:
+    """End every sign-in of the caller, on every device, this one included. Other browsers and
+    open pages are refused within 15 seconds; API tokens and runners are not sign-ins and stay."""
+    ctx = await _signed_in_person(request, changing_password=True)
+    if ctx is None:
+        raise HTTPException(status_code=401, detail="Sign in first")
+    db_mgr = getattr(request.app.state, "db_manager", None)
+    await end_sign_ins(db_mgr, ctx.user_id)
+    clear_session_cookie(response)
+    await AuditService(db_mgr).record(
+        "credential_change",
+        org_id=ctx.org_id,
+        actor_user_id=ctx.user_id,
+        result_summary="signed out everywhere",
+    )
+    return {"status": "logged_out"}
 
 
 @router.post("/logout")
@@ -517,7 +667,7 @@ async def oauth_login(
 
     # If linking account, preserve current user identity in state
     if link_only:
-        ctx = extract_session_context(request)
+        ctx = await _signed_in_person(request)
         if not ctx:
             return RedirectResponse(url=f"{origin}/login?error=SessionRequired")
         state_payload["user_id"] = ctx.user_id
@@ -620,12 +770,18 @@ class _CallbackFlow:
     def login_error(self, code: str) -> Response:
         return RedirectResponse(f"{self.origin}/login?error={code}")
 
-    def signed_in(
+    async def signed_in(
         self, *, user_id: str, org_id: str, email: str, name: str, roles: list[str]
     ) -> Response:
         """Redirect to the requested page with a fresh session cookie."""
         session_token = create_session_token(
-            user_id=user_id, org_id=org_id, email=email, name=name, roles=roles
+            user_id=user_id,
+            org_id=org_id,
+            email=email,
+            name=name,
+            roles=roles,
+            session_version=await session_version_of(self.db_mgr, user_id),
+            password_sign_in=False,
         )
         response = RedirectResponse(f"{self.origin}{self.target_redirect}", status_code=302)
         set_session_cookie(response, session_token)
@@ -678,6 +834,8 @@ async def oauth_callback(
     )
     try:
         return await _complete_provider_login(flow)
+    except AccessEnded:
+        return flow.login_error("AccessEnded")
     except Exception as err:
         logger.error("OAuth callback processing error: %s", err, exc_info=True)
         if flow.is_link_only:
@@ -740,38 +898,19 @@ async def _complete_google(flow: _CallbackFlow, client: httpx.AsyncClient) -> Re
     user_info = user_res.json()
 
     email = (user_info.get("email") or "").lower()
-    if not email or user_info.get("verified_email") is False:
+    if not email or user_info.get("verified_email") is not True:
         # The address decides which account and organization the person enters.
         return flow.login_error("EmailNotVerified")
     name = user_info.get("name") or email.split("@")[0]
     user_id = id_from_address(email)
     idp = IdpIdentity("https://accounts.google.com", _subject_in(user_info))
-    admission = await _admit_public_account(flow, user_id=user_id, email=email, idp=idp)
+    admission = await _admit_account(flow, user_id=user_id, email=email, idp=idp)
     if admission is None:
         return flow.login_error("AccessDenied")
     user_id, roles = await _enter(flow, admission, user_id, email, name, idp)
-    return flow.signed_in(
+    return await flow.signed_in(
         user_id=user_id, org_id=admission.org_id, email=email, name=name, roles=roles
     )
-
-
-async def _sign_in_sso_user(
-    flow: _CallbackFlow,
-    *,
-    user_id: str,
-    email: str,
-    name: str,
-    org_claim: str | None = None,
-    idp: IdpIdentity | None = None,
-) -> Response:
-    """Sign in a person the company's own identity provider vouches for."""
-    org_id = map_org(email, org_claim)
-    if not await _sso_allowed(flow.db_mgr, org_id, email):
-        return flow.login_error("AccessDenied")
-    user_id, roles = await _ensure_db_user_and_org(
-        flow.db_mgr, user_id, org_id, email, name, idp=idp
-    )
-    return flow.signed_in(user_id=user_id, org_id=org_id, email=email, name=name, roles=roles)
 
 
 @dataclass(frozen=True)
@@ -858,7 +997,7 @@ async def _complete_github(flow: _CallbackFlow, client: httpx.AsyncClient) -> Re
     subject_id = f"{ID_PREFIX}{prefix}_{profile.subject}"
     user_id = id_from_address(verified) if verified else subject_id
     idp = IdpIdentity(web, profile.subject, subject_id)
-    admission = await _admit_public_account(flow, user_id=user_id, email=verified, idp=idp)
+    admission = await _admit_account(flow, user_id=user_id, email=verified, idp=idp)
     if admission is None:
         return flow.login_error("AccessDenied" if verified else "EmailNotVerified")
 
@@ -873,7 +1012,7 @@ async def _complete_github(flow: _CallbackFlow, client: httpx.AsyncClient) -> Re
         secret=profile.access_token,
         metadata=profile.credential_metadata,
     )
-    return flow.signed_in(
+    return await flow.signed_in(
         user_id=user_id, org_id=org_id, email=email, name=profile.name, roles=roles
     )
 
@@ -886,10 +1025,14 @@ async def _link_github_account(flow: _CallbackFlow, profile: _GithubProfile) -> 
         return RedirectResponse(
             f"{flow.origin}{_with_query(return_to, 'error', 'MissingUserIdentity')}"
         )
+    org_id = str(flow.state_data.get("org_id") or "default_org")
+    if not await still_belongs(flow.db_mgr, link_user_id, org_id):
+        # Removed while they were at the provider: their credentials here were deleted for good.
+        return flow.login_error("AccessEnded")
     await store_user_credential(
         db_mgr=flow.db_mgr,
         user_id=link_user_id,
-        org_id=flow.state_data.get("org_id", "default_org"),
+        org_id=org_id,
         provider="github",
         secret=profile.access_token,
         metadata=profile.credential_metadata,
@@ -899,13 +1042,6 @@ async def _link_github_account(flow: _CallbackFlow, profile: _GithubProfile) -> 
     )
     response.delete_cookie(STATE_COOKIE_NAME)
     return response
-
-
-def _named_after(subject: str) -> str:
-    """The id of an OpenID Connect account: its subject, unless that reads like an id the
-    platform makes for somebody else (some providers let people choose their subject)."""
-    platform_made = (ID_PREFIX, GUEST_ID_PREFIX, SERVICE_MEMBER_PREFIX)
-    return "" if subject.startswith(platform_made) else subject
 
 
 async def _complete_oidc(flow: _CallbackFlow) -> Response:
@@ -923,15 +1059,27 @@ async def _complete_oidc(flow: _CallbackFlow) -> Response:
     except OidcError as err:
         logger.warning("OIDC login rejected: %s", err)
         return flow.login_error("OidcLoginFailed")
-    if not identity.email or identity.email_verified is False:
-        # An unverified address is not proof of mailbox ownership, and the email decides
-        # organization membership.
+    vouched = identity.email_verified
+    if vouched is None:
+        vouched = email_verification_assumed()
+    if not identity.email or not vouched:
+        # An unverified address is not proof of mailbox ownership, and the email decides the
+        # organization, an invitation and who is an administrator.
+        logger.warning("OIDC login refused: the provider does not say the address is verified")
         return flow.login_error("EmailNotVerified")
-    return await _sign_in_sso_user(
+    user_id, email = identity.subject, identity.email
+    idp = IdpIdentity(oidc_config.issuer, user_id, named_after(user_id))
+    admission = await _admit_account(
         flow,
-        user_id=identity.subject,
-        email=identity.email,
-        name=identity.name,
+        user_id=user_id,
+        email=email,
+        idp=idp,
+        company=True,
         org_claim=identity.claims.get("org_id"),
-        idp=IdpIdentity(oidc_config.issuer, identity.subject, _named_after(identity.subject)),
+    )
+    if admission is None:
+        return flow.login_error("AccessDenied")
+    user_id, roles = await _enter(flow, admission, user_id, email, identity.name, idp)
+    return await flow.signed_in(
+        user_id=user_id, org_id=admission.org_id, email=email, name=identity.name, roles=roles
     )

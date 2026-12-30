@@ -2,11 +2,7 @@
 
 import React, { createContext, useContext, useEffect, useState, useCallback, useMemo } from "react";
 import { forgetOutboxes } from "./outbox";
-
-/** Where to sign in again, coming back to the page left. */
-export function signInPath(): string {
-  return `/login?return_to=${encodeURIComponent(window.location.pathname + window.location.search)}`;
-}
+import { changePasswordUrl, safeReturnPath, signInUrl } from "./return-path";
 
 export interface AuthUser {
   id: string;
@@ -17,7 +13,11 @@ export interface AuthUser {
   roles: string[];
   groups?: string[];
   accessToken?: string;
+  must_change_password?: boolean;
 }
+
+/** The pages people read without signing in; the others lead to the sign-in page (`proxy.ts`). */
+const OPEN_PAGES = /^\/(login|invite|shared\/)/;
 
 interface AuthContextType {
   user: AuthUser | null;
@@ -48,14 +48,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (res.ok) {
         const data: AuthUser = await res.json();
         setUser(data);
+        // The API refuses everything else until then.
+        const here = new URL(window.location.href);
+        if (data.must_change_password && here.searchParams.get("change_password") !== "1") {
+          window.location.replace(changePasswordUrl(safeReturnPath(here.pathname + here.search)));
+        }
         return data;
       }
       setUser(null);
       // The browser held a sign-in this installation does not know (its cookie is gone now).
       const refused = (await res.json().catch(() => null)) as { code?: string } | null;
-      if (refused?.code === "signed_out" && window.location.pathname !== "/login") {
-        window.location.replace(signInPath());
-      }
+      if (refused?.code === "signed_out" && !OPEN_PAGES.test(window.location.pathname)) window.location.replace(signInUrl());
       return null;
     } catch (err) {
       console.warn("[Auth] Failed to resolve active session:", err);

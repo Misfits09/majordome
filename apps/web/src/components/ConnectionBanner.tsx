@@ -3,7 +3,7 @@
 import React, { useEffect, useState } from "react";
 import { LogIn, WifiOff, RefreshCw } from "lucide-react";
 import { useMissionStore } from "../lib/store";
-import { signInPath } from "../lib/auth-context";
+import { signInUrl } from "../lib/return-path";
 
 /** How long the live connection may be down before the banner says so (a reconnect is usually faster). */
 const GRACE_MS = 1500;
@@ -52,7 +52,7 @@ export const ConnectionBanner: React.FC = () => {
         {refusal === "signed_out" && (
           <>
             You are signed out, so this page is no longer up to date.
-            <a href={signInPath()} className="font-semibold underline">
+            <a href={signInUrl()} className="font-semibold underline">
               Sign in again
             </a>
           </>

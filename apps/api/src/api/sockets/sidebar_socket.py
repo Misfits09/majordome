@@ -3,14 +3,15 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import logging
+import time
 from typing import Any
 
 from fastapi import HTTPException, WebSocket, WebSocketDisconnect
 
 from api.auth.access import _check_session_access
+from api.auth.context import RequestContext
 from api.auth.identity import (
     attach_api_token_identity,
     resolve_identity,
@@ -20,7 +21,13 @@ from api.auth.roles import with_live_roles
 from api.db.session import current_tenant_org_id
 from api.services.metrics import websocket_connection_closed, websocket_connection_opened
 from api.services.teams import bind_caller_teams
-from api.sockets.live_access import SIGN_IN_NEEDED, refuse
+from api.sockets.live_access import (
+    ACCESS_CHECK_SECONDS,
+    SIGN_IN_NEEDED,
+    current_roles,
+    refuse,
+    until_withdrawn,
+)
 from api.sockets.session_socket import FELL_BEHIND_CODE
 from api.sockets.shared_reads import shared_session_reads
 from specifications.interfaces.events import (
@@ -50,9 +57,11 @@ class SidebarSocket:
         self._reads = shared_session_reads(state)
         self._event_bus: EventBusProtocol = state.event_bus
         self._db = getattr(state, "db_manager", None)
+        self._caller: RequestContext | None = None
         self._user_id = ""
         self._org_id = ""
         self._roles: list[str] = []
+        self._roles_read_at = 0.0
 
     async def serve(self) -> None:
         if not await self._authorise():
@@ -67,7 +76,7 @@ class SidebarSocket:
             channel = organization_channel(self._org_id)
             await self._event_bus.attach(channel)
             queue, close_queue = self._event_bus.open_queue(channel)
-            relay = asyncio.create_task(self._relay(queue))
+            tasks = [asyncio.create_task(work) for work in (self._relay(queue), self._guard())]
             try:
                 await self._ws.send_json({"type": "ready"})
                 await self._receive_frames()
@@ -75,9 +84,9 @@ class SidebarSocket:
                 logger.debug("Sidebar socket closed for %s", self._user_id)
             finally:
                 close_queue()
-                relay.cancel()
-                with contextlib.suppress(asyncio.CancelledError):
-                    await relay
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
         finally:
             websocket_connection_closed()
 
@@ -95,10 +104,23 @@ class SidebarSocket:
         # hides every session from the access check.
         current_tenant_org_id.set(caller.org_id)
         await bind_caller_teams(self._db, caller.org_id, caller.user_id)
+        self._caller = caller
         self._user_id = caller.user_id
         self._org_id = caller.org_id
         self._roles = list(caller.roles)
+        self._roles_read_at = time.monotonic()
         return True
+
+    async def _read_access(self) -> None:
+        """The member's roles, and for the calling task their teams, as they stand now."""
+        if self._caller is None:
+            raise HTTPException(status_code=401, detail="Sign in first")
+        self._roles = await current_roles(self._ws, self._caller, self._token)
+
+    async def _guard(self) -> None:
+        """Close the connection once its member has no access, updates or not."""
+        reason = await until_withdrawn(self._read_access)
+        await self._ws.close(code=1008, reason=reason)
 
     async def _relay(self, queue: SubscriberQueue) -> None:
         while True:
@@ -114,6 +136,8 @@ class SidebarSocket:
                     await self._ws.send_json(_update_frame(event))
             except WebSocketDisconnect:
                 return
+            except HTTPException:
+                continue  # ``_guard`` closes the connection.
             except Exception:
                 logger.exception("Could not relay a session update to a sidebar")
 
@@ -121,6 +145,9 @@ class SidebarSocket:
         session_id = str(event.payload.get("session_id") or "")
         if not session_id:
             return False
+        if time.monotonic() - self._roles_read_at > ACCESS_CHECK_SECONDS:
+            await self._read_access()
+            self._roles_read_at = time.monotonic()
         record = await self._reads.session_of(event, session_id, self._org_id)
         if record is None or record.tenant_org_id != self._org_id:
             return False

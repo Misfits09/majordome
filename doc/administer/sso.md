@@ -65,14 +65,18 @@ OIDC_CLIENT_SECRET="your-client-secret"
 
 #### Backend Environment (`apps/api`):
 ```bash
-# OIDC Token Verification
-OIDC_ISSUER="https://auth.company.com"
+# Bearer tokens of the provider sent to the API (optional, see "Bearer tokens")
 OIDC_AUDIENCE="your-client-id"                          # Or custom audience like "majordome"
-OIDC_JWKS_URL="https://auth.company.com/.well-known/jwks.json"
 
 # Production Mode (Disables local developer mock bypass)
 DEV_AUTH_BYPASS="false"
 ```
+
+### Verified addresses
+
+The e-mail address decides the organization a person enters, whether an invitation is theirs and whether they are an administrator, so the provider must say it verified it: a sign-in without `email_verified: true` (in the ID token or the profile) is refused with *"Your identity provider has not verified this e-mail address"*.
+
+Some providers never send that claim, **Microsoft Entra ID** among them. If yours assigns the addresses itself, so nobody can type another person's, set `OIDC_ASSUME_EMAIL_VERIFIED=true` (Helm: `auth.oidc.assumeEmailVerified`). An address the provider says is *not* verified is still refused.
 
 ---
 
@@ -85,7 +89,7 @@ Majordome supports native Google Workspace authentication with domain verificati
 2. Select **User Type: Internal** (this ensures only accounts within your Google Workspace organization can authenticate).
 3. Under **Credentials** > **Create Credentials** > **OAuth client ID**:
    - **Application type:** `Web application`
-   - **Authorized redirect URI:** `https://<your-majordome-domain>/api/auth/callback/google`
+   - **Authorized redirect URI:** `https://<your-majordome-domain>/api/auth/google/callback`
 4. Copy the generated **Client ID** and **Client Secret**.
 
 ### Step 2: Configure Environment Variables
@@ -102,9 +106,6 @@ GOOGLE_ALLOWED_DOMAIN="company.com"
 INITIAL_ADMIN_EMAIL="you@company.com"
 
 # Backend (apps/api)
-OIDC_ISSUER="https://accounts.google.com"
-OIDC_AUDIENCE="<your-client-id>.apps.googleusercontent.com"
-OIDC_JWKS_URL="https://www.googleapis.com/oauth2/v3/certs"
 DEV_AUTH_BYPASS="false"
 ```
 
@@ -140,7 +141,7 @@ GitHub sign-in is off until you set `GITHUB_SIGN_IN_ENABLED=true`. The same clie
 1. Navigate to **GitHub Organization Settings** > **Developer settings** > **OAuth Apps** > **New OAuth App**.
 2. **Application name:** `Majordome Cockpit`
 3. **Homepage URL:** `https://majordome.company.com`
-4. **Authorization callback URL:** `https://majordome.company.com/api/auth/callback/github`
+4. **Authorization callback URL:** `https://majordome.company.com/api/auth/github/callback`
 
 Majordome asks for the `user:email` scope to read the verified address. A **GitHub App** used as the client ignores scopes: give it the account permission *Email addresses: Read-only*, or people are refused with "has not verified this e-mail address".
 
@@ -178,12 +179,11 @@ frontend:
     clientIdKey: "OIDC_CLIENT_ID"
     clientSecretKey: "OIDC_CLIENT_SECRET"
 
-backend:
-  auth:
-    devAuthBypass: false
-    oidcIssuer: "https://auth.company.com"
-    oidcAudience: "majordome"
-    oidcJwksUrl: "https://auth.company.com/.well-known/jwks.json"
+auth:
+  enabled: true
+  oidc:
+    issuer: "https://auth.company.com"
+    audience: "majordome" # only for bearer tokens sent to the API
 ```
 
 If using Kubernetes Secrets directly:
@@ -211,7 +211,24 @@ When users authenticate via OIDC, the backend inspects token claims:
 | `sub` | string | Yes | Unique user identifier in your IdP. |
 | `email` | string | Yes | Developer's corporate email address. |
 | `org_id` | string | Recommended | Organization / tenant ID. Defaults to `default_org` if omitted. |
-| `roles` | list | Optional | Roles for a bearer token (e.g. `["member"]` or `["admin"]`): the highest one applies, expanded like a stored role (`owner` also acts as `admin` and `member`). `developer` and `readonly` are read as `member` and `viewer`, and `guest` as `viewer`. A signed-in member's role comes from their membership in the organization instead (changed under **Settings → Members & teams**), re-read within 15 seconds, so a change applies without signing in again. |
+| `roles` | list | Optional | Not used, unless bearer tokens are trusted for what they claim (below). A person's role comes from their membership in the organization (changed under **Settings → Members & teams**), re-read within 15 seconds, so a change applies without signing in again. |
+
+### Bearer tokens
+
+A script may call the API with a token of your OIDC provider (`Authorization: Bearer ...`). Set `OIDC_AUDIENCE` to the audience those tokens are issued for: without it none is accepted, because the provider issues tokens to other applications too. The signing keys are found through the issuer's discovery document (`OIDC_JWKS_URL` or `OIDC_PUBLIC_KEY` for a provider without one).
+
+The token's subject must be somebody who signed in to Majordome through that provider, and they act with the role they hold **now** in the organization of its `org_id` claim (without one, the organization their sign-in maps to). Someone who was demoted or removed is held to that at once, whatever the token says.
+
+Earlier versions took the organization and the `roles` a token claims, and accepted any audience when `OIDC_AUDIENCE` was not set. `OIDC_BEARER_TRUST_CLAIMS=true` (Helm: `auth.oidc.trustBearerClaims`) restores that, for clients that are nobody's account; prefer an [API token](/api/index#personal-api-tokens).
+
+## 6. How long a sign-in lasts
+
+A sign-in lasts 30 days. It ends earlier, on every device and within 15 seconds, when:
+
+* the person changes their password (the browser they change it in stays signed in);
+* an administrator resets it;
+* an administrator [removes the person](/administer/organization#removing-a-member) from the organization;
+* the person chooses **Sign out everywhere** in *Settings → Profile*. API tokens and runners are not sign-ins: revoke those on their own pages.
 
 ### Admin Role Privileges
 Administrators (`admin` or `owner`) may:
@@ -234,11 +251,11 @@ When launching Majordome for the first time, administrators can be bootstrapped 
 
 ### Several organizations
 
-A person is one identity (keyed by the identity provider's issuer and subject, so a changed e-mail address still finds them) with a membership, and a role, in each organization they belong to. SSO creates a membership in the organization the sign-in maps to (`org_id` claim, `MAJORDOME_SSO_ORG_MODE`), and never moves anyone out of another: a member of two organizations switches between them from the organization menu (`POST /v1/auth/switch-org`, which checks the membership). Administrators can also invite people to their organization with a link for their e-mail address (**Settings → Members & teams**); see [Organization settings](/administer/organization).
+A person is one identity (keyed by the identity provider's issuer and subject, so a changed e-mail address still finds them) with a membership, and a role, in each organization they belong to. SSO creates a membership in the organization the sign-in maps to (`org_id` claim, `MAJORDOME_SSO_ORG_MODE`), and never moves anyone out of another. In `single` mode, where the default organization is only the place for people without another one, someone who was invited to another organization enters that one and does not become a member of the default one; the `org_id` claim, `domain` mode and `ADMIN_EMAILS` always lead where they say. A member of two organizations switches between them from the organization menu (`POST /v1/auth/switch-org`, which checks the membership). Administrators can also invite people to their organization with a link for their e-mail address (**Settings → Members & teams**); see [Organization settings](/administer/organization).
 
 ---
 
-## 6. Local Offline Development Mode
+## 7. Local Offline Development Mode
 
 For local development or air-gapped environments without an active identity provider:
 1. Leave `OIDC_ISSUER`, `GITHUB_CLIENT_ID`, and `OIDC_JWKS_URL` unset.
@@ -256,7 +273,7 @@ A self-hosted install without Okta, Entra ID, Google or GitHub can use built-in 
    start the platform creates that account once; an existing account is never modified, so leaving the variable
    in place cannot reset a password that was later changed.
 2. **Members.** Administrators create members (`POST /v1/admin/users`) and receive a random one-time password to
-   hand over; the member must choose their own at first sign-in. `POST /v1/admin/users/{id}/reset-password`
+   hand over; the member must choose their own at first sign-in, and can do nothing else until they have. `POST /v1/admin/users/{id}/reset-password`
    issues a new one and unlocks the account. Only an owner may do this for an owner. It is refused for a person
    who also belongs to another organization, because their one password opens both; set
    `LOCAL_AUTH_RESET_ACROSS_ORGS=true` if the same people administer all your organizations.

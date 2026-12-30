@@ -74,6 +74,22 @@ async def until_withdrawn(require_access: Callable[[], Awaitable[None]]) -> str:
             logger.warning("Could not check access to an open connection: %s", err)
 
 
+async def current_roles(websocket: WebSocket, caller: RequestContext, token: str) -> list[str]:
+    """The person's roles as they stand now; their teams are bound too, for this task.
+
+    Raises ``HTTPException`` when the person has no access any more, or their token is gone.
+    """
+    db_mgr = getattr(websocket.app.state, "db_manager", None)
+    if caller.source in API_TOKEN_SOURCES:
+        live = await verify_api_token(websocket, db_mgr, token)
+    else:
+        live = await with_live_roles(caller, db_mgr)
+    if live is None:
+        raise HTTPException(status_code=401, detail="Your access has ended")
+    await bind_caller_teams(db_mgr, caller.org_id, caller.user_id)
+    return list(live.roles)
+
+
 async def current_access(
     websocket: WebSocket, caller: RequestContext, token: str, session_id: str
 ) -> tuple[list[str], SessionRecord]:
@@ -82,17 +98,9 @@ async def current_access(
     Raises ``HTTPException`` when the person, their token or the session is gone. The caller's
     teams are bound too, so ``_check_session_access`` can follow.
     """
-    state = websocket.app.state
-    db_mgr = getattr(state, "db_manager", None)
-    live: RequestContext | None
-    if caller.source in API_TOKEN_SOURCES:
-        live = await verify_api_token(websocket, db_mgr, token)
-        if live is None:
-            raise HTTPException(status_code=401, detail="The API token is no longer valid")
-    else:
-        live = await with_live_roles(caller, db_mgr)
-    record = await state.session_store.get_session(session_id, include_history=False)
-    if live is None or record is None or record.tenant_org_id != caller.org_id:
+    roles = await current_roles(websocket, caller, token)
+    store = websocket.app.state.session_store
+    record = await store.get_session(session_id, include_history=False)
+    if record is None or record.tenant_org_id != caller.org_id:
         raise HTTPException(status_code=404, detail="Session not found")
-    await bind_caller_teams(db_mgr, caller.org_id, caller.user_id)
-    return list(live.roles), record
+    return roles, record

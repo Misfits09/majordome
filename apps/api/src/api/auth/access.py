@@ -25,7 +25,8 @@ logger = logging.getLogger(__name__)
 def _get_request_identity(request: Request) -> tuple[str, str, list[str]]:
     """Extract (org_id, user_id, roles) from the single identity resolver, or raise 401."""
     ctx = resolve_identity(request)
-    if ctx is None:
+    # Nobody without a role is a member: a session shared with the organization is not theirs.
+    if ctx is None or not ctx.roles:
         raise HTTPException(
             status_code=401,
             detail="Authentication required",

@@ -102,6 +102,10 @@ class UserModel(Base):
     must_change_password: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     failed_login_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     locked_until: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    # Carried by the person's session tokens: raising it ends every sign-in made before.
+    session_version: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
 
     organization: Mapped["OrganizationModel"] = relationship(back_populates="users")
     sessions: Mapped[list["SessionModel"]] = relationship(back_populates="user")
@@ -125,6 +129,24 @@ class MembershipModel(Base):
     created_at: Mapped[int] = mapped_column(
         BigInteger, default=lambda: int(time.time()), nullable=False
     )
+
+
+class FormerMemberModel(Base):
+    """Someone an administrator removed from the organization: they stay out until they are
+    invited again, whatever their identity provider says. Forced RLS."""
+
+    __tablename__ = "former_members"
+
+    org_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("organizations.id", ondelete="CASCADE"), primary_key=True
+    )
+    user_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    # The role they held.
+    role: Mapped[str] = mapped_column(String(50), nullable=False)
+    removed_by: Mapped[str] = mapped_column(String(64), nullable=False)
+    removed_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
 
 
 class TeamModel(Base):

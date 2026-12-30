@@ -1,6 +1,33 @@
 {
   "components": {
     "schemas": {
+      "AcceptInvitationRequest": {
+        "properties": {
+          "name": {
+            "maxLength": 255,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "password": {
+            "maxLength": 128,
+            "title": "Password",
+            "type": "string"
+          },
+          "token": {
+            "maxLength": 500,
+            "title": "Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "token",
+          "name",
+          "password"
+        ],
+        "title": "AcceptInvitationRequest",
+        "type": "object"
+      },
       "AcceptInviteRequest": {
         "properties": {
           "token": {
@@ -3828,6 +3855,70 @@
         "title": "ForkSessionRequest",
         "type": "object"
       },
+      "FormerMemberList": {
+        "properties": {
+          "former_members": {
+            "items": {
+              "$ref": "#/components/schemas/FormerMemberSummary"
+            },
+            "title": "Former Members",
+            "type": "array"
+          }
+        },
+        "required": [
+          "former_members"
+        ],
+        "title": "FormerMemberList",
+        "type": "object"
+      },
+      "FormerMemberSummary": {
+        "properties": {
+          "email": {
+            "title": "Email",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "owns": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "How many of each they still own: sessions, agents, skills, missions and other objects",
+            "title": "Owns",
+            "type": "object"
+          },
+          "removed_at": {
+            "title": "Removed At",
+            "type": "integer"
+          },
+          "removed_by": {
+            "title": "Removed By",
+            "type": "string"
+          },
+          "role": {
+            "description": "The role they held",
+            "title": "Role",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "email",
+          "name",
+          "role",
+          "removed_by",
+          "removed_at",
+          "owns"
+        ],
+        "title": "FormerMemberSummary",
+        "type": "object"
+      },
       "GitActionResult": {
         "properties": {
           "action": {
@@ -4741,6 +4832,83 @@
         "title": "InstallationList",
         "type": "object"
       },
+      "InvitationAccepted": {
+        "properties": {
+          "org_id": {
+            "title": "Org Id",
+            "type": "string"
+          },
+          "role": {
+            "title": "Role",
+            "type": "string"
+          },
+          "user_id": {
+            "title": "User Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "user_id",
+          "org_id",
+          "role"
+        ],
+        "title": "InvitationAccepted",
+        "type": "object"
+      },
+      "InvitationRequest": {
+        "properties": {
+          "token": {
+            "maxLength": 500,
+            "title": "Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "token"
+        ],
+        "title": "InvitationRequest",
+        "type": "object"
+      },
+      "InvitationView": {
+        "properties": {
+          "can_set_password": {
+            "description": "Whether `accept` makes an account with a password for the address",
+            "title": "Can Set Password",
+            "type": "boolean"
+          },
+          "email": {
+            "title": "Email",
+            "type": "string"
+          },
+          "expires_at": {
+            "title": "Expires At",
+            "type": "integer"
+          },
+          "has_account": {
+            "description": "The address has an account already: sign in with it to accept",
+            "title": "Has Account",
+            "type": "boolean"
+          },
+          "organization": {
+            "title": "Organization",
+            "type": "string"
+          },
+          "role": {
+            "title": "Role",
+            "type": "string"
+          }
+        },
+        "required": [
+          "organization",
+          "email",
+          "role",
+          "expires_at",
+          "has_account",
+          "can_set_password"
+        ],
+        "title": "InvitationView",
+        "type": "object"
+      },
       "InviteList": {
         "properties": {
           "invites": {
@@ -5217,6 +5385,53 @@
         "title": "KnowledgeQueryResultItem",
         "type": "object"
       },
+      "LeftObjectView": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "instructions": {
+            "default": "",
+            "description": "An agent's instructions",
+            "title": "Instructions",
+            "type": "string"
+          },
+          "kind": {
+            "description": "sessions, agents, skills, mcp_servers, knowledge_bases, missions, templates or external_sources",
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "name"
+        ],
+        "title": "LeftObjectView",
+        "type": "object"
+      },
+      "LeftObjects": {
+        "properties": {
+          "objects": {
+            "description": "At most 200 of each kind",
+            "items": {
+              "$ref": "#/components/schemas/LeftObjectView"
+            },
+            "title": "Objects",
+            "type": "array"
+          }
+        },
+        "required": [
+          "objects"
+        ],
+        "title": "LeftObjects",
+        "type": "object"
+      },
       "LiveOptionsBody": {
         "properties": {
           "allowed_misses": {
@@ -5283,6 +5498,13 @@
           "email": {
             "maxLength": 255,
             "title": "Email",
+            "type": "string"
+          },
+          "invitation": {
+            "default": "",
+            "description": "An invitation's token, accepted when the person belongs to no organization",
+            "maxLength": 500,
+            "title": "Invitation",
             "type": "string"
           },
           "password": {
@@ -7898,6 +8120,73 @@
           }
         },
         "title": "RejectRequest",
+        "type": "object"
+      },
+      "RemovedMember": {
+        "properties": {
+          "email": {
+            "title": "Email",
+            "type": "string"
+          },
+          "guest_tokens": {
+            "description": "Names of the guest API tokens they had made, which stopped working",
+            "items": {
+              "type": "string"
+            },
+            "title": "Guest Tokens",
+            "type": "array"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "paused_missions": {
+            "title": "Paused Missions",
+            "type": "integer"
+          },
+          "revoked": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "How many keys, tokens and links of each kind were deleted",
+            "title": "Revoked",
+            "type": "object"
+          },
+          "role": {
+            "description": "The role they held",
+            "title": "Role",
+            "type": "string"
+          },
+          "runners": {
+            "description": "How many runners were disconnected",
+            "title": "Runners",
+            "type": "integer"
+          },
+          "still_working": {
+            "description": "What could not be stopped; send the request again to retry",
+            "items": {
+              "type": "string"
+            },
+            "title": "Still Working",
+            "type": "array"
+          },
+          "stopped_sessions": {
+            "title": "Stopped Sessions",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "email",
+          "role",
+          "revoked",
+          "runners",
+          "guest_tokens",
+          "paused_missions",
+          "stopped_sessions",
+          "still_working"
+        ],
+        "title": "RemovedMember",
         "type": "object"
       },
       "RenameOrganizationRequest": {
@@ -13002,6 +13291,38 @@
         "title": "TranscriptSearchResult",
         "type": "object"
       },
+      "TransferRequest": {
+        "properties": {
+          "to_user_id": {
+            "description": "The member who gets everything",
+            "maxLength": 64,
+            "title": "To User Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "to_user_id"
+        ],
+        "title": "TransferRequest",
+        "type": "object"
+      },
+      "Transferred": {
+        "properties": {
+          "moved": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "How many of each kind changed hands",
+            "title": "Moved",
+            "type": "object"
+          }
+        },
+        "required": [
+          "moved"
+        ],
+        "title": "Transferred",
+        "type": "object"
+      },
       "TreeEntry": {
         "properties": {
           "is_dir": {
@@ -14005,6 +14326,12 @@
             "title": "Id",
             "type": "string"
           },
+          "must_change_password": {
+            "default": false,
+            "description": "Signed in with a temporary password: change it to go on",
+            "title": "Must Change Password",
+            "type": "boolean"
+          },
           "name": {
             "anyOf": [
               {
@@ -14718,6 +15045,90 @@
         ]
       }
     },
+    "/api/auth/invitations/accept": {
+      "post": {
+        "description": "Accept an invitation by choosing a name and a password for its address, and sign in. Needs\n`LOCAL_AUTH_ENABLED`; refused (409) when the address has an account already, which its own\nsign-in opens.",
+        "operationId": "accept_invitation_api_auth_invitations_accept_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AcceptInvitationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvitationAccepted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Accept Invitation",
+        "tags": [
+          "Authentication"
+        ]
+      }
+    },
+    "/api/auth/invitations/lookup": {
+      "post": {
+        "description": "What the invitation of a link is for; needs no sign-in. 410 when it was used, withdrawn or\nhas expired.",
+        "operationId": "look_up_invitation_api_auth_invitations_lookup_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InvitationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvitationView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Look Up Invitation",
+        "tags": [
+          "Authentication"
+        ]
+      }
+    },
     "/api/auth/local/login": {
       "post": {
         "description": "Sign in with an e-mail and password (self-hosted installs without an identity provider).",
@@ -14764,7 +15175,7 @@
     },
     "/api/auth/local/password": {
       "post": {
-        "description": "Change the signed-in member's password (also clears an administrator-issued one).",
+        "description": "Change the signed-in member's password (also clears an administrator-issued one). Every\nother sign-in of theirs ends; this browser stays signed in. Wrong guesses of the current\npassword count, and lock the account, as at sign-in.",
         "operationId": "change_local_password_api_auth_local_password_post",
         "requestBody": {
           "content": {
@@ -14829,6 +15240,32 @@
           }
         },
         "summary": "Logout",
+        "tags": [
+          "authentication"
+        ]
+      }
+    },
+    "/api/auth/logout-everywhere": {
+      "post": {
+        "description": "End every sign-in of the caller, on every device, this one included. Other browsers and\nopen pages are refused within 15 seconds; API tokens and runners are not sign-ins and stay.",
+        "operationId": "logout_everywhere_api_auth_logout_everywhere_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "title": "Response Logout Everywhere Api Auth Logout Everywhere Post",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Logout Everywhere",
         "tags": [
           "authentication"
         ]
@@ -15798,6 +16235,124 @@
         "summary": "Export Feedback",
         "tags": [
           "Feedback"
+        ]
+      }
+    },
+    "/v1/admin/former-members": {
+      "get": {
+        "description": "The people removed from the organization, the latest first (admin/owner only).",
+        "operationId": "list_former_members_v1_admin_former_members_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FormerMemberList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "List Former Members",
+        "tags": [
+          "Admin \u00b7 Users"
+        ]
+      }
+    },
+    "/v1/admin/former-members/{user_id}": {
+      "get": {
+        "description": "What a removed person left, with their agents' instructions (admin/owner only). Any of the\nsessions opens like another one.",
+        "operationId": "get_left_objects_v1_admin_former_members__user_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "title": "User Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LeftObjects"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Left Objects",
+        "tags": [
+          "Admin \u00b7 Users"
+        ]
+      }
+    },
+    "/v1/admin/former-members/{user_id}/transfer": {
+      "post": {
+        "description": "Give a removed person's sessions and objects to a member (admin/owner only). Their missions\nstay paused, their keys were deleted and their personal memories go to nobody.",
+        "operationId": "transfer_left_objects_v1_admin_former_members__user_id__transfer_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "title": "User Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TransferRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Transferred"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Transfer Left Objects",
+        "tags": [
+          "Admin \u00b7 Users"
         ]
       }
     },
@@ -17031,6 +17586,47 @@
       }
     },
     "/v1/admin/users/{user_id}": {
+      "delete": {
+        "description": "Remove a member from the organization (admin/owner only; an owner, by an owner).\n\nTheir sign-ins, API tokens, keys, connected accounts and runners stop working at once, their\npersonal missions are paused and their work is stopped. Their sessions, agents and other\nobjects are kept: see ``/v1/admin/former-members``. They come back only by an invitation.\nRefused (409) for yourself and for the last owner or administrator.",
+        "operationId": "remove_org_member_v1_admin_users__user_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "title": "User Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RemovedMember"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Remove Org Member",
+        "tags": [
+          "Admin \u00b7 Users"
+        ]
+      },
       "patch": {
         "description": "Change a member's role (admin/owner only). Applies to their open sessions within 15 seconds.",
         "operationId": "update_user_role_v1_admin_users__user_id__patch",

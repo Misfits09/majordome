@@ -47,7 +47,15 @@ auth:
     scopes: "" # default: "openid email profile"
     discoveryUrl: "" # only if the discovery document is not at <issuer>/.well-known/openid-configuration
     jwksUrl: ""
+    # Bearer tokens of this provider sent to the API are refused without the audience they must
+    # have been issued for; their person's membership says what they may do.
     audience: ""
+    # true: as before 0.21, no audience needed, and a bearer token has the organization and roles
+    # it claims.
+    trustBearerClaims: false
+    # true: for a provider that never sends email_verified (Microsoft Entra ID). Only when people
+    # cannot choose their address there: it decides their organization and who is an administrator.
+    assumeEmailVerified: false
     clientId: ""
     clientSecret: ""
     existingSecret: ""

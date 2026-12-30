@@ -38,9 +38,10 @@ def discover_jwks_uri(issuer: str) -> str:
     cached = _discovered_jwks_uris.get(issuer)
     if cached:
         return cached
+    published = os.getenv("OIDC_DISCOVERY_URL") or f"{issuer}/.well-known/openid-configuration"
     try:
         response = httpx.get(
-            f"{issuer}/.well-known/openid-configuration",
+            published,
             timeout=DISCOVERY_TIMEOUT_SECONDS,
             headers={"Accept": "application/json"},
         )
@@ -52,6 +53,10 @@ def discover_jwks_uri(issuer: str) -> str:
         raise JWTValidationError("OIDC discovery document does not match the configured issuer")
     _discovered_jwks_uris[issuer] = str(document["jwks_uri"])
     return _discovered_jwks_uris[issuer]
+
+
+def _keys_at(url: str) -> PyJWKClient:
+    return PyJWKClient(url, timeout=DISCOVERY_TIMEOUT_SECONDS)
 
 
 class JWTValidationError(Exception):
@@ -75,7 +80,7 @@ class JWTValidator:
 
         self._jwks_client: PyJWKClient | None = None
         if self.jwks_url:
-            self._jwks_client = PyJWKClient(self.jwks_url)
+            self._jwks_client = _keys_at(self.jwks_url)
 
     def _resolve_signing_key(self, token: str) -> Any:
         """Resolve public signing key from explicit configuration or remote JWKS."""
@@ -84,7 +89,7 @@ class JWTValidator:
 
         if self._jwks_client is None and self.issuer:
             # Only an issuer is configured: find its keys through OIDC discovery.
-            self._jwks_client = PyJWKClient(discover_jwks_uri(self.issuer))
+            self._jwks_client = _keys_at(discover_jwks_uri(self.issuer))
 
         if self._jwks_client:
             signing_key = self._jwks_client.get_signing_key_from_jwt(token)
@@ -93,7 +98,13 @@ class JWTValidator:
         raise JWTValidationError("No public key or JWKS URL configured for token verification")
 
     def validate_token(self, token: str) -> RequestContext:
-        """Validate token signature, expiration, and issuer; extract RequestContext."""
+        """The identity the token itself claims, once ``validated_claims`` accepted it."""
+        return self.claimed_identity(self.validated_claims(token))
+
+    def validated_claims(self, token: str) -> dict[str, Any]:
+        """Verify the signature, expiry, issuer and (when one is configured) audience.
+
+        Blocking: it may fetch the provider's keys."""
         try:
             key = self._resolve_signing_key(token)
             options: Any = {
@@ -110,7 +121,7 @@ class JWTValidator:
                 issuer=self.issuer if self.issuer else None,
                 options=options,
             )
-            return self._claims_to_context(claims)
+            return dict(claims)
         except jwt.ExpiredSignatureError as err:
             raise JWTValidationError("Token signature has expired") from err
         except jwt.InvalidTokenError as err:
@@ -118,7 +129,7 @@ class JWTValidator:
         except Exception as err:
             raise JWTValidationError(f"Token validation failed: {err}") from err
 
-    def _claims_to_context(self, claims: dict[str, Any]) -> RequestContext:
+    def claimed_identity(self, claims: dict[str, Any]) -> RequestContext:
         """Extract multi-tenant identity attributes from decoded JWT claims."""
         user_id = claims.get("sub") or claims.get("user_id") or claims.get("uid")
         if not user_id:

@@ -14,13 +14,14 @@ Open **Settings** from the sidebar (or the **View** menu in a session). The list
 ## Profile
 
 * **Display name.** Shown on your messages in shared sessions, and the commit author name when you set no git name.
-* **Password** (password accounts).
+* **Password** (password accounts). Changing it ends your other sign-ins; this browser stays signed in.
+* **Sign out everywhere** ends every sign-in of yours, on every device, this one included. Use it when you lost a device or left a browser open. API tokens and runners keep working: revoke those on their own pages.
 
 ## Organizations and invitations
 
 You can belong to several organizations, with a role in each. The organization menu at the top of the sidebar (and of Settings) shows the one you work in; pick another to switch. Your sessions, agents, keys and settings belong to one organization and are not shown in the others.
 
-An administrator invites you with a link for your e-mail address. Open it, sign in with an account that has that address, and choose **Accept the invitation**: the organization is added to yours and **Open** switches to it. A link works once and expires; ask for a new one if it no longer works.
+An administrator invites you with a link for your e-mail address. Open it and, if you have no account and the installation has password accounts, choose your name and a password. Otherwise sign in with an account that has that address, and choose **Accept the invitation**: the organization is added to yours and **Open** switches to it. A link works once and expires; ask for a new one if it no longer works.
 
 ## Preferences
 

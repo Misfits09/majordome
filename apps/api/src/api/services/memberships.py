@@ -4,9 +4,9 @@
 they belong to and their role in each. A person signs in to one organization at a time (the
 session token's ``org_id``) and switches with ``POST /v1/auth/switch-org``.
 
-For one release a person's *home* organization (``users.org_id``) still counts as a
-membership with ``users.role`` when no membership row exists, so an identity created by code
-that predates memberships keeps its rights.
+A person's *home* organization (``users.org_id``) still counts as a membership with ``users.role``
+when no membership row exists: chat and API token guests have only that. Someone an administrator
+removed has neither (``former_members``) until they are invited again.
 """
 
 from __future__ import annotations
@@ -16,14 +16,22 @@ import hmac
 import secrets
 import time
 import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.auth.roles import ADMIN, OWNER, canonical_role
-from api.db.models import MembershipModel, OrganizationModel, OrgInviteModel, UserModel
+from api.db.models import (
+    FormerMemberModel,
+    MembershipModel,
+    OrganizationModel,
+    OrgInviteModel,
+    UserModel,
+)
 
 INVITE_PREFIX = "rcinv_"
 INVITE_LIFETIME_DAYS = 7
@@ -59,6 +67,15 @@ class Invite:
     accepted_at: int | None
 
 
+class AccessEnded(Exception):
+    """An administrator removed the person from the organization."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "Your access to this organization was ended. Ask an administrator for an invitation."
+        )
+
+
 class InviteInvalid(Exception):
     """The invitation does not exist, was used, expired, or names another e-mail address."""
 
@@ -79,15 +96,61 @@ async def role_in(session: AsyncSession, user_id: str, org_id: str) -> str | Non
     if row is not None:
         return canonical_role(row)
     user = await session.get(UserModel, user_id)
-    if user is not None and user.org_id == org_id:
+    if (
+        user is not None
+        and user.org_id == org_id
+        and not await was_removed(session, user_id, org_id)
+    ):
         return canonical_role(user.role)
     return None
+
+
+async def was_removed(session: AsyncSession, user_id: str, org_id: str) -> bool:
+    """Whether an administrator removed the person from ``org_id``, and nobody invited them since."""
+    return await session.get(FormerMemberModel, (org_id, user_id)) is not None
+
+
+async def address_was_removed(session: AsyncSession, email: str, org_id: str) -> bool:
+    """Whether somebody with this address was removed from ``org_id``: another provider makes
+    another account for the same person, which is no way back in."""
+    former = (
+        select(FormerMemberModel.user_id)
+        .join(UserModel, UserModel.id == FormerMemberModel.user_id)
+        .where(FormerMemberModel.org_id == org_id, func.lower(UserModel.email) == email.lower())
+        .limit(1)
+    )
+    return (await session.execute(former)).scalar_one_or_none() is not None
+
+
+async def require_access(db_mgr: Any, org_id: str, user_id: str) -> None:
+    """Refuse (``AccessEnded``) to work for somebody who was removed: a wake, a queued message or
+    a schedule outlives their sign-in."""
+    if not _has_database(db_mgr):
+        return
+    async with db_mgr.session(tenant_org_id=org_id) as session:
+        if await was_removed(session, user_id, org_id):
+            raise AccessEnded
+
+
+async def let_back_in(session: AsyncSession, user_id: str, org_id: str) -> None:
+    """Forget that the person was removed from ``org_id``: an administrator invited them again."""
+    await session.execute(
+        delete(FormerMemberModel).where(
+            FormerMemberModel.org_id == org_id, FormerMemberModel.user_id == user_id
+        )
+    )
+
+
+def _at_home(org_id: str) -> Any:
+    """A ``users`` condition: their home organization is ``org_id`` and they were not removed."""
+    removed = select(FormerMemberModel.user_id).where(FormerMemberModel.org_id == org_id)
+    return and_(UserModel.org_id == org_id, UserModel.id.not_in(removed))
 
 
 def belongs_to(org_id: str) -> Any:
     """A ``users`` condition: the person is a member of ``org_id`` (a membership, or home)."""
     return or_(
-        UserModel.org_id == org_id,
+        _at_home(org_id),
         UserModel.id.in_(select(MembershipModel.user_id).where(MembershipModel.org_id == org_id)),
     )
 
@@ -151,7 +214,7 @@ async def _has_owner(session: AsyncSession, org_id: str) -> bool:
         or_(
             UserModel.id.in_(rows.where(MembershipModel.role == OWNER)),
             # A home organization still counts as a membership (see the module's docstring).
-            (UserModel.org_id == org_id) & (UserModel.role == OWNER) & UserModel.id.not_in(rows),
+            and_(_at_home(org_id), UserModel.role == OWNER, UserModel.id.not_in(rows)),
         )
     )
     return (await session.execute(owner.limit(1))).scalar_one_or_none() is not None
@@ -198,6 +261,24 @@ async def memberships_of(db_mgr: Any, user_id: str) -> list[Membership]:
             org = await session.get(OrganizationModel, org_id)
         memberships.append(Membership(org_id, org.name if org else org_id, canonical_role(role)))
     return memberships
+
+
+async def still_belongs(db_mgr: Any, user_id: str, org_id: str) -> bool:
+    """Whether the person is a member now. Without a database, memberships are not kept."""
+    if not _has_database(db_mgr):
+        return True
+    async with db_mgr.session(tenant_org_id=org_id) as session:
+        return await role_in(session, user_id, org_id) is not None
+
+
+async def organization_to_enter(db_mgr: Any, user_id: str, home: str) -> str | None:
+    """Where a person who signs in arrives: at home, else in the first organization they belong
+    to; ``None`` when they belong to none."""
+    async with db_mgr.session(tenant_org_id=home) as session:
+        if await role_in(session, user_id, home) is not None:
+            return home
+    elsewhere = await memberships_of(db_mgr, user_id)
+    return elsewhere[0].org_id if elsewhere else None
 
 
 async def members(
@@ -346,31 +427,65 @@ async def open_invite(db_mgr: Any, org_id: str, email: str, token: str = "") -> 
         return _invite(row) if row is not None else None
 
 
+async def _usable_invite(session: AsyncSession, token: str, *, lock: bool) -> OrgInviteModel:
+    parsed = parse_invite_token(token)
+    if parsed is None:
+        raise InviteInvalid("This invitation link is not valid.")
+    org_id, invite_id, secret = parsed
+    row = await session.get(OrgInviteModel, invite_id, with_for_update=lock or None)
+    if (
+        row is None
+        or row.org_id != org_id
+        or not hmac.compare_digest(row.token_hash, _hash(secret))
+    ):
+        raise InviteInvalid("This invitation link is not valid.")
+    if row.accepted_at is not None:
+        raise InviteInvalid("This invitation was already used.")
+    if row.expires_at <= int(time.time()):
+        raise InviteInvalid("This invitation has expired; ask for a new one.")
+    return row
+
+
+@asynccontextmanager
+async def held_invite(
+    db_mgr: Any, token: str
+) -> AsyncIterator[tuple[AsyncSession, OrgInviteModel]]:
+    """The invitation ``token`` is the link of, locked until the transaction it is given with
+    ends: two people opening one link together would each find it unused."""
+    parsed = parse_invite_token(token)
+    if parsed is None:
+        raise InviteInvalid("This invitation link is not valid.")
+    async with db_mgr.session(tenant_org_id=parsed[0]) as session:
+        yield session, await _usable_invite(session, token, lock=True)
+
+
+async def read_invite(db_mgr: Any, token: str) -> tuple[Invite, str]:
+    """The invitation ``token`` is the link of, and its organization's name."""
+    parsed = parse_invite_token(token)
+    if parsed is None:
+        raise InviteInvalid("This invitation link is not valid.")
+    async with db_mgr.session(tenant_org_id=parsed[0]) as session:
+        row = await _usable_invite(session, token, lock=False)
+        org = await session.get(OrganizationModel, row.org_id)
+        return _invite(row), org.name if org else row.org_id
+
+
+async def join_by_invite(session: AsyncSession, row: OrgInviteModel, user_id: str) -> str:
+    """Use up the invitation (``held_invite``) for the person; the role they have now."""
+    await let_back_in(session, user_id, row.org_id)
+    membership = await ensure_membership(session, user_id, row.org_id, row.role)
+    row.accepted_at, row.accepted_by = int(time.time()), user_id
+    return canonical_role(membership.role)
+
+
 async def accept_invite(db_mgr: Any, token: str, user_id: str, email: str) -> Membership:
     """Make the signed-in person a member of the invitation's organization.
 
     The invitation names an e-mail address; only the person signed in with it may use it, once.
     """
-    parsed = parse_invite_token(token)
-    if parsed is None:
-        raise InviteInvalid("This invitation link is not valid.")
-    org_id, invite_id, secret = parsed
-    now = int(time.time())
-    async with db_mgr.session(tenant_org_id=org_id) as session:
-        row = await session.get(OrgInviteModel, invite_id)
-        if (
-            row is None
-            or row.org_id != org_id
-            or not hmac.compare_digest(row.token_hash, _hash(secret))
-        ):
-            raise InviteInvalid("This invitation link is not valid.")
-        if row.accepted_at is not None:
-            raise InviteInvalid("This invitation was already used.")
-        if row.expires_at <= now:
-            raise InviteInvalid("This invitation has expired; ask for a new one.")
+    async with held_invite(db_mgr, token) as (session, row):
         if row.email != email.strip().lower():
             raise InviteInvalid("This invitation is for another e-mail address.")
-        membership = await ensure_membership(session, user_id, org_id, row.role)
-        row.accepted_at, row.accepted_by = now, user_id
-        org = await session.get(OrganizationModel, org_id)
-        return Membership(org_id, org.name if org else org_id, canonical_role(membership.role))
+        role = await join_by_invite(session, row, user_id)
+        org = await session.get(OrganizationModel, row.org_id)
+        return Membership(row.org_id, org.name if org else row.org_id, role)

@@ -1,8 +1,10 @@
 "use client";
 
-import React, { useState, useEffect, Suspense } from "react";
+import React, { useCallback, useState, useEffect, Suspense } from "react";
 import { useSearchParams } from "next/navigation";
 import { MajordomeRobot } from "../../components/brand/MajordomeRobot";
+import { Button } from "../../components/ui/Button";
+import { changePasswordUrl, invitationIn, safeReturnPath } from "../../lib/return-path";
 import { KeyRound, ShieldAlert, ArrowRight, Loader2 } from "lucide-react";
 
 interface AvailableProviders {
@@ -27,6 +29,8 @@ const ERROR_DESCRIPTIONS: Record<string, string> = {
     "This email is already associated with an account using a different sign-in method.",
   EmailNotVerified: "Your identity provider has not verified this e-mail address. Verify it there, then try again.",
   GithubSignInDisabled: "Signing in with GitHub is not enabled here.",
+  AccessEnded: "Your access to this organization was ended. Ask an administrator for an invitation.",
+  SignInUnavailable: "Sign-in is not available right now. Try again in a moment.",
   SessionRequired: "Please sign in to access this page.",
 };
 
@@ -39,6 +43,7 @@ function LoginForm() {
   const urlError = searchParams.get("error");
   // The page (an invitation, for instance) that sent the person here; the API checks it.
   const returnTo = searchParams.get("return_to") || "/";
+  const goBack = () => window.location.assign(safeReturnPath(returnTo));
 
   const [username, setUsername] = useState("developer");
   const [orgId, setOrgId] = useState("default_org");
@@ -52,24 +57,15 @@ function LoginForm() {
   const [providers, setProviders] = useState<AvailableProviders | null>(null);
   const [loadingProviders, setLoadingProviders] = useState(true);
 
-  useEffect(() => {
-    fetch("/api/auth/configured-providers")
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: AvailableProviders | null) => {
-        if (data) {
-          setProviders(data);
-        } else {
-          // Fallback if endpoint fails
-          setProviders({ google: false, github: false, oidc: false, devLogin: true, local: false });
-        }
-      })
-      .catch(() => {
-        setProviders({ google: false, github: false, oidc: false, devLogin: true, local: false });
-      })
-      .finally(() => {
-        setLoadingProviders(false);
-      });
+  const loadProviders = useCallback(async () => {
+    const res = await fetch("/api/auth/configured-providers").catch(() => null);
+    setProviders(res?.ok ? await res.json().catch(() => null) : null);
+    setLoadingProviders(false);
   }, []);
+
+  useEffect(() => {
+    void loadProviders();
+  }, [loadProviders]);
 
   const handleDevSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -86,7 +82,7 @@ function LoginForm() {
         }),
       });
       if (res.ok) {
-        window.location.href = "/";
+        goBack();
       } else {
         const data = await res.json().catch(() => ({}));
         setErrorMsg(data.detail || `Could not sign in (HTTP ${res.status}).`);
@@ -106,13 +102,14 @@ function LoginForm() {
       const res = await fetch("/api/auth/local/login", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, password }),
+        body: JSON.stringify({ email, password, invitation: invitationIn(safeReturnPath(returnTo)) }),
       });
       const data = await res.json().catch(() => ({}));
       if (res.ok) {
-        window.location.href = data.must_change_password
-          ? "/settings/user/profile?change_password=1"
-          : "/";
+        if (data.must_change_password) window.location.assign(changePasswordUrl(safeReturnPath(returnTo)));
+        // Used by this sign-in: its page would say that it does not work any more.
+        else if (data.invitation_accepted) window.location.assign("/");
+        else goBack();
       } else {
         setErrorMsg(typeof data.detail === "string" ? data.detail : "Could not sign in.");
       }
@@ -141,7 +138,10 @@ function LoginForm() {
       </div>
 
       {errorMsg && (
-        <div className="flex items-center gap-2 p-3 rounded-lg bg-rose-500/10 border border-rose-500/20 text-rose-400 text-xs">
+        <div
+          role="alert"
+          className="flex items-center gap-2 p-3 rounded-lg bg-rose-500/10 border border-rose-500/20 text-rose-700 dark:text-rose-300 text-xs"
+        >
           <ShieldAlert className="w-4 h-4 shrink-0" />
           <span>{errorMsg}</span>
         </div>
@@ -150,6 +150,18 @@ function LoginForm() {
       {loadingProviders ? (
         <div className="flex items-center justify-center py-8">
           <Loader2 className="w-6 h-6 animate-spin text-brand" />
+        </div>
+      ) : !providers ? (
+        <div role="alert" className="space-y-3 text-center" data-testid="providers-unavailable">
+          <p className="text-sm text-foreground">The server does not answer, so nobody can sign in now.</p>
+          <Button
+            onClick={() => {
+              setLoadingProviders(true);
+              void loadProviders();
+            }}
+          >
+            Try again
+          </Button>
         </div>
       ) : (
         <>

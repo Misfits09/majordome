@@ -5,6 +5,7 @@ from __future__ import annotations
 from sandbox_driver.exceptions import SandboxError
 
 from api.services.agent_access import AgentAccessDenied
+from api.services.memberships import AccessEnded
 from specifications.interfaces.event_payloads import TurnErrorKind
 from specifications.interfaces.harness import HARNESS_ERROR_KINDS, HarnessUnavailableError
 from specifications.interfaces.llm import (
@@ -38,10 +39,11 @@ def refusal_of(err: BaseException) -> CallRefusal | None:
 
 
 def classify_turn_error(err: BaseException) -> TurnErrorKind:
-    """``budget`` (a spend limit), ``access`` (the agent is not the person's to use),
+    """``budget`` (a spend limit), ``access`` (the agent is not the person's to use, or
+    they were removed),
     ``provider`` (keys, quota or an outage), ``model`` (the model is unknown or not allowed),
     ``sandbox`` (the workspace) or ``internal``."""
-    if isinstance(err, AgentAccessDenied):
+    if isinstance(err, (AgentAccessDenied, AccessEnded)):
         return "access"
     if isinstance(err, HarnessUnavailableError) and err.error_kind in HARNESS_ERROR_KINDS:
         return err.error_kind  # type: ignore[return-value]

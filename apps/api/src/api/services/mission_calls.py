@@ -17,9 +17,9 @@ from typing import Any
 from config_engine.crypto import CredentialCipher
 from fastapi import HTTPException, Request
 
-from api.auth.api_tokens import GUEST_ROLE, ApiTokens, is_api_token
+from api.auth.api_tokens import GUEST_ROLE
 from api.auth.context import RequestContext
-from api.auth.identity import resolve_token_identity
+from api.auth.identity import resolve_token_identity, token_member
 from api.auth.roles import can_write, with_live_roles
 from api.services.client_address import client_ip, in_ranges, parse_network
 from api.services.mission_delayed import DelayedRunStore
@@ -129,10 +129,7 @@ async def _member(request: Request, mission: Mission, access: TriggerAccess) -> 
     header = request.headers.get("authorization", "")
     raw = header[7:].strip() if header.startswith("Bearer ") else ""
     db_mgr = getattr(request.app.state, "db_manager", None)
-    if is_api_token(raw):
-        caller = await ApiTokens(db_mgr).authenticate(raw)
-    else:
-        caller = resolve_token_identity(raw)
+    caller = await token_member(raw, db_mgr) or resolve_token_identity(raw)
     if caller is not None:
         caller = await with_live_roles(caller, db_mgr)
     if caller is None or caller.org_id != mission.org_id:

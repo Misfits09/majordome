@@ -39,12 +39,14 @@ from api.routers.external_sources import router as external_sources_router
 from api.routers.feedback import router as feedback_router
 from api.routers.forge_credentials import router as forge_credentials_router
 from api.routers.fork import router as fork_router
+from api.routers.former_members import router as former_members_router
 from api.routers.git_gateway import router as git_gateway_router
 from api.routers.git_signing import router as git_signing_router
 from api.routers.github_app import router as github_app_router
 from api.routers.github_credentials import router as github_credentials_router
 from api.routers.goals import router as goals_router
 from api.routers.harness import router as harness_router
+from api.routers.invitations import router as invitations_router
 from api.routers.knowledge import router as knowledge_router
 from api.routers.live_missions import router as live_missions_router
 from api.routers.mcp_oauth import router as mcp_oauth_router
@@ -309,6 +311,8 @@ async def _provision_identity_if_enabled(request: Request, org_id: str, user_id:
 app.include_router(admin_audit_router)
 app.include_router(harness_router)
 app.include_router(admin_users_router)
+app.include_router(former_members_router)
+app.include_router(invitations_router)
 app.include_router(organizations_router)
 app.include_router(teams_router)
 app.include_router(ownership_router)

@@ -17,6 +17,44 @@ For live updates use the [WebSocket protocol](/api/websocket).
 
 ## Admin · Users
 
+### `GET /v1/admin/former-members`
+
+The people removed from the organization, the latest first (admin/owner only).
+
+**Responses:** `200`
+
+### `GET /v1/admin/former-members/{user_id}`
+
+What a removed person left, with their agents' instructions (admin/owner only). Any of the
+sessions opens like another one.
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| user_id | path | yes | string |
+
+**Responses:** `200`
+
+### `POST /v1/admin/former-members/{user_id}/transfer`
+
+Give a removed person's sessions and objects to a member (admin/owner only). Their missions
+stay paused, their keys were deleted and their personal memories go to nobody.
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| user_id | path | yes | string |
+
+**Request body**
+
+| Field | Type | Required | Description |
+| :--- | :--- | :--- | :--- |
+| to_user_id | string | yes | The member who gets everything |
+
+**Responses:** `200`
+
 ### `GET /v1/admin/users`
 
 List the organization's members (admin/owner only).
@@ -60,6 +98,23 @@ Change a member's role (admin/owner only). Applies to their open sessions within
 | Field | Type | Required | Description |
 | :--- | :--- | :--- | :--- |
 | role | string | yes | One of owner \| admin \| member \| viewer |
+
+**Responses:** `200`
+
+### `DELETE /v1/admin/users/{user_id}`
+
+Remove a member from the organization (admin/owner only; an owner, by an owner).
+
+Their sign-ins, API tokens, keys, connected accounts and runners stop working at once, their
+personal missions are paused and their work is stopped. Their sessions, agents and other
+objects are kept: see ``/v1/admin/former-members``. They come back only by an invitation.
+Refused (409) for yourself and for the last owner or administrator.
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| user_id | path | yes | string |
 
 **Responses:** `200`
 
@@ -542,6 +597,37 @@ Signed retrieval of an attachment's bytes for a preview or download.
 
 **Responses:** `200`
 
+## Authentication
+
+### `POST /api/auth/invitations/accept`
+
+Accept an invitation by choosing a name and a password for its address, and sign in. Needs
+`LOCAL_AUTH_ENABLED`; refused (409) when the address has an account already, which its own
+sign-in opens.
+
+**Request body**
+
+| Field | Type | Required | Description |
+| :--- | :--- | :--- | :--- |
+| token | string | yes |  |
+| name | string | yes |  |
+| password | string | yes |  |
+
+**Responses:** `200`
+
+### `POST /api/auth/invitations/lookup`
+
+What the invitation of a link is for; needs no sign-in. 410 when it was used, withdrawn or
+has expired.
+
+**Request body**
+
+| Field | Type | Required | Description |
+| :--- | :--- | :--- | :--- |
+| token | string | yes |  |
+
+**Responses:** `200`
+
 ## authentication
 
 ### `GET /api/auth/configured-providers`
@@ -574,12 +660,15 @@ Sign in with an e-mail and password (self-hosted installs without an identity pr
 | :--- | :--- | :--- | :--- |
 | email | string | yes |  |
 | password | string | yes |  |
+| invitation | string | no | An invitation's token, accepted when the person belongs to no organization |
 
 **Responses:** `200`
 
 ### `POST /api/auth/local/password`
 
-Change the signed-in member's password (also clears an administrator-issued one).
+Change the signed-in member's password (also clears an administrator-issued one). Every
+other sign-in of theirs ends; this browser stays signed in. Wrong guesses of the current
+password count, and lock the account, as at sign-in.
 
 **Request body**
 
@@ -593,6 +682,13 @@ Change the signed-in member's password (also clears an administrator-issued one)
 ### `POST /api/auth/logout`
 
 Terminate current user session by clearing the cookie.
+
+**Responses:** `200`
+
+### `POST /api/auth/logout-everywhere`
+
+End every sign-in of the caller, on every device, this one included. Other browsers and
+open pages are refused within 15 seconds; API tokens and runners are not sign-ins and stay.
 
 **Responses:** `200`
 

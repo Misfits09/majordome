@@ -1,8 +1,13 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { ShieldCheck, AlertCircle, RefreshCw } from "lucide-react";
+import { ShieldCheck, AlertCircle, RefreshCw, UserMinus } from "lucide-react";
 import { useAccess } from "../../lib/access";
+import { sendJson } from "../../lib/external-sources";
+import { useAuth } from "../AuthProvider";
+import { useConfirm } from "../ui/ConfirmDialog";
+import { IconButton } from "../ui/IconButton";
+import { FormerMembersPanel } from "./FormerMembersPanel";
 import { InvitesPanel } from "./InvitesPanel";
 import { CapabilitiesPanel } from "./CapabilitiesPanel";
 
@@ -23,6 +28,19 @@ const ROLE_LABEL: Record<string, string> = {
   viewer: "Viewer",
 };
 
+interface RemovedMember {
+  email: string;
+  guest_tokens: string[];
+  still_working: string[];
+}
+
+function removalNotice({ email, guest_tokens, still_working }: RemovedMember): string {
+  const parts = [`${email} was removed.`];
+  if (guest_tokens.length) parts.push(`The guest API tokens they had made stopped working: ${guest_tokens.join(", ")}.`);
+  if (still_working.length) parts.push(`Some of their work could not be stopped (${still_working.join(", ")}).`);
+  return parts.join(" ");
+}
+
 /** The organization's members and their roles, invitations, and what each role may do. */
 export function MembersPanel() {
   const { isAdmin } = useAccess();
@@ -32,6 +50,9 @@ export function MembersPanel() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [savingId, setSavingId] = useState<string | null>(null);
+  const [removals, setRemovals] = useState(0);
+  const [confirm, dialog] = useConfirm();
+  const me = useAuth().user?.user_id;
 
   const fetchUsers = async () => {
     setLoading(true);
@@ -76,8 +97,33 @@ export function MembersPanel() {
     }
   };
 
+  const remove = async (user: OrgUser) => {
+    const agreed = await confirm({
+      title: `Remove ${user.email}?`,
+      message:
+        "Their sign-ins, API tokens, keys, connected accounts and runners stop working at once, and their missions are paused. " +
+        "Their sessions and agents are kept: you can give them to somebody else under Former members.",
+      confirmLabel: "Remove",
+      tone: "danger",
+    });
+    if (!agreed) return;
+    setSavingId(user.id);
+    setError(null);
+    try {
+      const removed = await sendJson<RemovedMember>(`/v1/admin/users/${encodeURIComponent(user.id)}`, "DELETE");
+      setNotice(removalNotice(removed));
+      setRemovals((n) => n + 1);
+      await fetchUsers();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not remove the member");
+    } finally {
+      setSavingId(null);
+    }
+  };
+
   return (
     <div className="space-y-10">
+      {dialog}
       <div className="flex justify-end">
         <button
           type="button"
@@ -98,6 +144,7 @@ export function MembersPanel() {
       {notice && (
         <div
           data-testid="role-change-notice"
+          role="status"
           className="flex items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-800 dark:text-amber-300"
         >
           <ShieldCheck className="w-4 h-4 shrink-0" />
@@ -105,25 +152,28 @@ export function MembersPanel() {
         </div>
       )}
 
-      <div className="rounded-lg border border-border bg-surface-card overflow-hidden">
+      <div className="rounded-lg border border-border bg-surface-card relative overflow-x-auto">
         <table className="w-full text-xs">
           <thead className="bg-surface/60 text-muted-foreground text-[11px]">
             <tr>
               <th className="text-left px-4 py-2">Member</th>
               <th className="text-left px-4 py-2">Email</th>
               <th className="text-left px-4 py-2 w-48">Role</th>
+              <th className="px-4 py-2">
+                <span className="sr-only">Remove</span>
+              </th>
             </tr>
           </thead>
           <tbody>
             {loading && users.length === 0 ? (
               <tr>
-                <td colSpan={3} className="px-4 py-6 text-center text-muted-foreground">
+                <td colSpan={4} className="px-4 py-6 text-center text-muted-foreground">
                   Loading members…
                 </td>
               </tr>
             ) : users.length === 0 ? (
               <tr>
-                <td colSpan={3} className="px-4 py-6 text-center text-muted-foreground">
+                <td colSpan={4} className="px-4 py-6 text-center text-muted-foreground">
                   No members found.
                 </td>
               </tr>
@@ -148,6 +198,17 @@ export function MembersPanel() {
                       ))}
                     </select>
                   </td>
+                  <td className="px-4 py-2 text-right">
+                    {isAdmin && user.id !== me && (
+                      <IconButton
+                        label={`Remove ${user.email}`}
+                        disabled={savingId === user.id}
+                        onClick={() => void remove(user)}
+                      >
+                        <UserMinus className="h-4 w-4" aria-hidden="true" />
+                      </IconButton>
+                    )}
+                  </td>
                 </tr>
               ))
             )}
@@ -157,9 +218,11 @@ export function MembersPanel() {
 
       <p className="text-[12px] text-muted-foreground">
         A role change applies to the member&apos;s open sessions within 15 seconds. The last
-        administrator of an organization cannot be demoted, and only an owner can make an owner.
+        owner and administrator of an organization can be neither demoted nor removed, and only an owner
+        can make or remove an owner.
       </p>
 
+      <FormerMembersPanel recipients={users} version={removals} />
       <InvitesPanel />
       <CapabilitiesPanel />
     </div>

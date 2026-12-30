@@ -30,7 +30,7 @@ export const BrandLink: React.FC<{
   iconClassName?: string;
   className?: string;
 }> = ({ label = "Majordome", labelClassName, iconClassName = "h-8 w-8", className }) => (
-  <Link href="/" className={cn("group flex items-center gap-2", className)}>
+  <Link href="/" aria-label="Majordome: start page" className={cn("group flex items-center gap-2", className)}>
     <MajordomeIcon
       size={32}
       className={cn(

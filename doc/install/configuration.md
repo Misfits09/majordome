@@ -102,6 +102,7 @@ Read by `docker-compose.yml` (the trial) and `docker-compose.prod.yml` (a server
 | `OIDC_ISSUER` | string | `None` | The provider's issuer URL. Enterprise login and bearer-token validation find every endpoint and the signing keys through `<issuer>/.well-known/openid-configuration` (Okta, Azure AD / Entra, Google, Keycloak, Authentik, ...), and tokens must carry this `iss`. |
 | `OIDC_SCOPES` | string | `openid email profile` | Scopes requested at login. |
 | `OIDC_DISCOVERY_URL` | string | `<issuer>/.well-known/openid-configuration` | Override when the provider publishes its discovery document elsewhere. The document must still name `OIDC_ISSUER` as its issuer. |
+| `OIDC_ASSUME_EMAIL_VERIFIED` | bool | `false` | For a provider that never sends `email_verified`, such as Microsoft Entra ID: takes its addresses as verified. Otherwise such a sign-in is refused. Only when people cannot choose their address at the provider. Helm: `auth.oidc.assumeEmailVerified`. |
 | `OIDC_JWKS_URL` | string | discovered | JWKS endpoint for bearer-token validation. Only needed for providers without OIDC discovery; otherwise the `jwks_uri` from discovery is used. |
 | `OIDC_CLIENT_ID` | string | `None` | OAuth client ID for enterprise OpenID Connect. |
 | `OIDC_CLIENT_SECRET` | string | `None` | OAuth client secret for enterprise OpenID Connect. |
@@ -112,7 +113,8 @@ Read by `docker-compose.yml` (the trial) and `docker-compose.prod.yml` (a server
 | `GOOGLE_CLIENT_SECRET` | string | `None` | Google OAuth client secret. |
 | `GOOGLE_ALLOWED_DOMAIN` | string | `None` | Optional domain restriction for Google logins (e.g. `company.com`). |
 | `OIDC_PUBLIC_KEY` | string | `None` | Static PEM-formatted RSA public key for offline RS256 JWT signature verification. |
-| `OIDC_AUDIENCE` | string | `None` | Expected JWT audience (`aud` claim). |
+| `OIDC_AUDIENCE` | string | `None` | The audience (`aud`) a bearer token sent to the API must have been issued for. Unset, no bearer token of the provider is accepted. |
+| `OIDC_BEARER_TRUST_CLAIMS` | bool | `false` | Gives a bearer token the organization and roles it claims, instead of its person's membership, and accepts any audience when `OIDC_AUDIENCE` is not set (then with `OIDC_JWKS_URL` or `OIDC_PUBLIC_KEY`). As before 0.21. Helm: `auth.oidc.trustBearerClaims`. |
 | `ENVIRONMENT` | string | `development` | Set to `production` to fail closed: the API refuses to boot with a default/missing `SESSION_SECRET`/`ENCRYPTION_MASTER_KEY` or with `DEV_AUTH_BYPASS`, `MAJORDOME_DEV_LOGIN` or `ALLOW_DEV_LOGIN` enabled, and ignores the development identity. The Helm chart sets it to `production`. |
 | `MAJORDOME_CONTENT_SECURITY_POLICY` | `enforce` \| `report-only` \| `off` | `enforce` | Read by the **web app**. Pages carry a content security policy: only their own scripts run, they talk to Majordome alone, images come from Majordome alone, and no other site can show them in a frame. `report-only` refuses nothing and lists in the browser's console what would be; `off` sends no policy (needed to embed the cockpit in another site). Helm: `frontend.contentSecurityPolicy`. |
 | `MAJORDOME_DRAIN_TOKEN` | string | `None` | Lets a caller that sends it as a bearer token drain a replica (`POST /v1/drain`) from anywhere. Unset, only a Kubernetes pod may drain itself, as the Helm chart's hook does; with Docker Compose nobody can. |

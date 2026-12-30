@@ -19,6 +19,8 @@ export class SidebarSocket {
   private attempts = 0;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private closed = false;
+  /** The server accepted this connection's sign-in. */
+  private served = false;
 
   constructor(
     private readonly token: string,
@@ -34,11 +36,14 @@ export class SidebarSocket {
     const query = this.token ? `?token=${encodeURIComponent(this.token)}` : "";
     const ws = new WebSocket(`${getDefaultWsBaseUrl()}/v1/sidebar/ws${query}`);
     this.ws = ws;
+    this.served = false;
     ws.onmessage = (event) => this.handleMessage(event.data);
     ws.onclose = (event) => {
-      // Refused (signed out, no access): retrying would be refused again.
-      if (event.code === 1008) useMissionStore.getState().setLiveRefusal("signed_out");
-      if (event.code === 1008 || this.closed) return;
+      // Refused (signed out, no access): retrying would be refused again. One that was served ends
+      // so when a password is changed in another tab too, whose new cookie this page then has.
+      const refused = event.code === 1008 && !this.served;
+      if (refused) useMissionStore.getState().setLiveRefusal("signed_out");
+      if (refused || this.closed) return;
       this.attempts += 1;
       const delay = Math.min(500 * 2 ** this.attempts, MAX_RECONNECT_DELAY_MS);
       this.timer = setTimeout(() => this.connect(), delay);
@@ -56,6 +61,7 @@ export class SidebarSocket {
     }
     if (frame.type === "ready") {
       this.attempts = 0;
+      this.served = true;
       this.handlers.onReady();
       return;
     }

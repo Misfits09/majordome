@@ -4,12 +4,13 @@ import { contentSecurityPolicy, policyMode, setSecurityHeaders } from "./lib/sec
 /*
  * Reachable without a session:
  * - /login (authentication entry point)
+ * - /invite (an invitation's link: its token is the credential, and it makes the account)
  * - /shared/:token (a public session link: its signed token is the credential)
  * - /favicon.ico, /icon.svg, /apple-icon.png (Next.js convention icons)
  * - the public/ logo assets (components fetch these directly, e.g. MajordomeIcon)
  */
 const OPEN_PATHS =
-  /^\/(login|shared\/|favicon.ico|icon.svg|apple-icon.png|favicon.svg|favicon-16x16.png|favicon-32x32.png|apple-touch-icon.png|logo.svg)/;
+  /^\/(login|invite$|shared\/|favicon.ico|icon.svg|apple-icon.png|favicon.svg|favicon-16x16.png|favicon-32x32.png|apple-touch-icon.png|logo.svg)/;
 /** Passed on to the API, which sets its own headers. */
 const API_PATHS = /^\/(api|health)(\/|$)/;
 

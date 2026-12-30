@@ -52,8 +52,10 @@ The cockpit consumes this frame to repopulate its store after a reconnect, and s
 with code `1008` when the caller is not signed in, the session does not exist or the caller fails
 the session ACL. The connection is accepted first, so that a browser sees the code and the close
 `reason`, which starts with `Unauthorized`, `Session not found` or `Forbidden`: do not try again.
-It also closes later, when the caller may no longer read the session: it stopped being shared with them, their
-role changed, they left the team it is shared with, or the API token they connected with was revoked. Every frame that changes something is
+It also closes later, when the caller may no longer read the session: it stopped being shared with
+them, their role changed, they left the team it is shared with, the API token they connected with
+was revoked, or their sign-in ended. A changed password ends it too, and gives the browser a new
+cookie: the cockpit connects once more when a socket that was open closes with `Unauthorized`. Every frame that changes something is
 checked again when it arrives, by the same rule as the matching REST route: a refused one is
 answered with `{"type": "error", "detail": "Forbidden: ..."}` and does nothing.
 

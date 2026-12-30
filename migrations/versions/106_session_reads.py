@@ -20,7 +20,7 @@ from api.db.online_indexes import build_indexes_online, drop_indexes_online
 from sqlalchemy.dialects import postgresql
 
 revision: str = "106_session_reads"
-down_revision: str | None = "103_skill_sources"
+down_revision: str | None = "105_people_access"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

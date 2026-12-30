@@ -62,6 +62,10 @@ async def test_an_administrator_elsewhere_signs_in_here_as_a_member(
         memberships[(user_id, org_id)] = role
         return type("M", (), {"role": role})()
 
+    async def nobody_removed(*_: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(auth, "was_removed", nobody_removed)
     monkeypatch.setattr(auth, "_person", person)
     monkeypatch.setattr(auth, "membership_row", membership)
     monkeypatch.setattr(auth, "member_count", count)

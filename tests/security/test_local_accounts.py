@@ -270,6 +270,8 @@ def test_a_password_that_opens_another_organization_is_not_reset_from_here(
     created = client.post("/v1/admin/users", json=body, headers=ADMIN_HEADERS).json()
     signed_in = _login(client, email, created["temporary_password"])
     assert signed_in.status_code == 200  # type: ignore[attr-defined]
+    own = {"current_password": created["temporary_password"], "new_password": STRONG}
+    assert client.post("/api/auth/local/password", json=own).status_code == 200
     elsewhere = {**ADMIN_HEADERS, "X-Tenant-Org-Id": "usage_org", "X-User-Role": "owner"}
     invitation = client.post(
         "/v1/admin/invites", json={"email": email, "role": "owner"}, headers=elsewhere
@@ -281,7 +283,7 @@ def test_a_password_that_opens_another_organization_is_not_reset_from_here(
     refused = client.post(path, headers=ADMIN_HEADERS)
 
     assert refused.status_code == 409 and "temporary_password" not in refused.json()
-    still = _login(client, email, created["temporary_password"])
+    still = _login(client, email, STRONG)
     assert still.status_code == 200, "their own password still works"  # type: ignore[attr-defined]
 
     monkeypatch.setenv("LOCAL_AUTH_RESET_ACROSS_ORGS", "true")

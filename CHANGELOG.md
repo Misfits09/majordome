@@ -42,6 +42,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The reasoning effort chosen before the first message applies to it.
 - Reloading during an answer keeps the order of what came before it, and a conversation whose server restarted says that the work goes on.
 - An approval answered in Slack, in another tab or through the API leaves every other screen at once (`approval_decided` event), and does not come back after a reload.
+- `web`, `api`: a person invited to an installation with password accounts chooses a name and a password on the invitation's page. Before, only an administrator could make their account (`POST /api/auth/invitations/lookup` and `/accept`).
+- `api`: a bearer token of your OpenID Connect provider is accepted with an issuer and an audience alone, as documented: the signing keys are found through the provider's discovery document.
+- `api`: when the database cannot say who signs in, the sign-in is refused with a message instead of opening a session with a guessed role.
+- `web`: signing in with a password or as a trial leads back to the page that asked for it, such as an invitation, as single sign-on did; a link to another site leads to the start page.
+- `web`: when the server does not answer, the sign-in page says so and offers to try again, instead of showing a form that cannot work.
+- `web`: the home link has a name for screen readers on a phone, and the text of buttons that delete is easier to read in the light theme.
+- `docs`: the callback addresses to register at Google and GitHub were wrong in the single sign-on guide.
+
+### Security
+- `api`: administrators can remove a member (**Settings → Members & teams**, `DELETE /v1/admin/users/{id}`). Their sign-ins, API tokens, keys, connected accounts and runners stop working at once, their personal missions are paused and what works for them stops; only an invitation brings them back, whichever account of that address they sign in with. Their sessions, agents and other objects are kept, readable by administrators and transferable to a member (`/v1/admin/former-members`).
+- `api`: two owners removing or demoting each other at the same moment can no longer leave an organization without an owner.
+- `api`: changing a password, having it reset by an administrator and the new **Sign out everywhere** end every other sign-in of the person, on every device, within 15 seconds; the other tabs of the browser that changed it stay live. Sign-ins made before the upgrade keep working until then.
+- `api`: a person with a temporary password can do nothing but choose their own.
+- `api`: an open session list follows a change of role or team, and closes when the person's access ends.
+- `api`: guesses of the current password when changing it are counted, and lock the account, as at sign-in. Guesses sent at the same moment each count.
+- `api`: somebody who is not a member of an organization any more is refused everywhere; they could still read what was shared with the whole organization.
+- `api`: while the database does not answer, nobody has more rights than the role last read for them, or reading only.
+- `api`: **on upgrade**, bearer tokens of your OpenID Connect provider need `OIDC_AUDIENCE`, must belong to a person who signed in here, and give the role that person holds now, not the one the token claims. `OIDC_BEARER_TRUST_CLAIMS=true` (Helm: `auth.oidc.trustBearerClaims`) restores the earlier behaviour.
+- `api`: **on upgrade**, a sign-in through a provider that does not say the e-mail address is verified is refused. For a provider that never says it and assigns the addresses itself, such as Microsoft Entra ID, set `OIDC_ASSUME_EMAIL_VERIFIED=true` (Helm: `auth.oidc.assumeEmailVerified`).
+- `api`: someone invited to one organization no longer also becomes a member of the default one by signing in through single sign-on.
 
 ## [0.20.0] - 2026-12-29
 

@@ -270,6 +270,8 @@ export class MissionWebSocket {
   /** Removes the page listeners that reconnect at once when the tab or network comes back. */
   private detachWakeListeners: (() => void) | null = null;
   private isExplicitlyClosed = false;
+  /** The server accepted this connection's sign-in and sent its snapshot. */
+  private served = false;
   // The typed refusal (`budget_blocked`, `agent_access_denied`) the turn's `error` follows.
   private pendingRefusal: Pick<TurnErrorInfo, "limit" | "agent"> | null = null;
   /** Cursor this connection asked the server to replay from, if any. */
@@ -328,6 +330,7 @@ export class MissionWebSocket {
     try {
       this.ws = new WebSocket(this.url);
       let opened = false;
+      this.served = false;
       this.awaitReply(REACH_MS);
 
       this.ws.onopen = () => {
@@ -344,7 +347,10 @@ export class MissionWebSocket {
       this.ws.onclose = (event: CloseEvent) => {
         this.heard();
         useMissionStore.getState().setConnected(false);
-        if (event.code === 1008) {
+        // One that was served also loses its sign-in when a password is changed in another tab,
+        // whose new cookie this page then has: only a refusal to begin with is final.
+        const renewed = this.served && refusalOf(event.reason) === "signed_out";
+        if (event.code === 1008 && !renewed) {
           this.handleClosedForGood(event.reason);
           return;
         }
@@ -488,6 +494,7 @@ export class MissionWebSocket {
     }
 
     if (data.type === "sync") {
+      this.served = true;
       this.handleSyncFrame(data as unknown as SyncFrame);
       return;
     }

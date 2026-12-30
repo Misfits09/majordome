@@ -50,6 +50,7 @@ from api.services.harness.launch import note_thread_seen
 from api.services.interrupted_work import drop_saved_work
 from api.services.live.tools import is_live_run, link_of_turn, with_caller_tools
 from api.services.mcp_turn import _mcp_tools_for_turn, credentials_of_run
+from api.services.memberships import require_access
 from api.services.memory import others_answered, others_take_part
 from api.services.mission_records import forge_writes_of
 from api.services.queued_messages import QueuedMessageStore, turn_running
@@ -509,6 +510,9 @@ class TurnRunner:
         )
         await self._record_user_message(session)
         trace = await self._open_trace(session)
+        await require_access(
+            req.db_mgr, session.tenant_org_id, req.author_user_id or session.tenant_user_id
+        )
 
         # Governance: the redaction pipeline scrubs tool output before it is
         # stored in the trace/history, the audit trail records every sensitive action, and

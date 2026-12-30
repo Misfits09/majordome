@@ -296,9 +296,10 @@ async def complete_login(
         claims = await _verify_id_token(config, metadata, id_token, nonce, transport)
 
         email = claims.get("email")
+        verified = claims.get("email_verified")
         name = claims.get("name") or claims.get("preferred_username")
         if (
-            (not email or not name)
+            (not email or not name or verified is None)
             and metadata.get("userinfo_endpoint")
             and token.get("access_token")
         ):
@@ -309,6 +310,8 @@ async def complete_login(
             )
             if profile.get("sub") == claims["sub"]:
                 email = email or profile.get("email")
+                if verified is None and profile.get("email") == email:
+                    verified = profile.get("email_verified")
                 name = name or profile.get("name") or profile.get("preferred_username")
                 claims = {**profile, **claims}
 
@@ -316,10 +319,20 @@ async def complete_login(
     return OidcIdentity(
         subject=str(claims["sub"]),
         email=email_text,
-        email_verified=claims.get("email_verified"),
+        email_verified=_said(verified),
         name=str(name or email_text.split("@")[0]),
         claims=claims,
     )
+
+
+def _said(verified: object) -> bool | None:
+    """``email_verified`` as a boolean (some providers send it as text); ``None``: not said."""
+    return None if verified is None else str(verified).strip().lower() == "true"
+
+
+def email_verification_assumed() -> bool:
+    """For a provider that never says whether an address is verified, because it assigns them."""
+    return os.getenv("OIDC_ASSUME_EMAIL_VERIFIED", "").strip().lower() in ("true", "1", "yes")
 
 
 async def _fetch_userinfo(client: AsyncOAuth2Client, url: str, access_token: str) -> dict[str, Any]:

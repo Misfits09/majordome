@@ -202,6 +202,14 @@ services:
       OIDC_ISSUER: ${OIDC_ISSUER:-}
       OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
       OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
+      # "true" for a provider that never sends email_verified (Entra ID): its addresses are
+      # believed, and decide the organization and who is an administrator.
+      OIDC_ASSUME_EMAIL_VERIFIED: ${OIDC_ASSUME_EMAIL_VERIFIED:-false}
+      # Bearer tokens of the provider sent to the API: refused without the audience they were
+      # issued for. OIDC_BEARER_TRUST_CLAIMS=true takes the organization and role they claim.
+      OIDC_AUDIENCE: ${OIDC_AUDIENCE:-}
+      OIDC_JWKS_URL: ${OIDC_JWKS_URL:-}
+      OIDC_BEARER_TRUST_CLAIMS: ${OIDC_BEARER_TRUST_CLAIMS:-false}
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
       ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}

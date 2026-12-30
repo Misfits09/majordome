@@ -7,14 +7,15 @@ read as their successors (``developer`` -> ``member``, ``readonly`` and a human 
 
 A signed session token carries the roles it was minted with and lives for days. Trusting
 it alone means a demoted or removed admin keeps admin rights until the token expires, so
-the database role is re-read (with a short cache) and overrides the token's claim.
+the database role is re-read (with a short cache) and overrides the token's claim. The same
+read says whether the sign-in was ended since (``users.session_version``).
 """
 
 from __future__ import annotations
 
 import logging
 import time
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import Any
 
 from fastapi import HTTPException
@@ -24,8 +25,23 @@ from api.auth.context import RequestContext
 logger = logging.getLogger(__name__)
 
 ROLE_CACHE_TTL_SECONDS = 15.0
-# "org\0user" -> (expiry, (role in that org or "", org_id), or None when the person is unknown)
-_cache: dict[str, tuple[float, tuple[str, str] | None]] = {}
+
+
+@dataclass(frozen=True)
+class Standing:
+    """What the database says about a person in one organization."""
+
+    role: str | None
+    session_version: int = 0
+    must_change_password: bool = False
+
+
+# (organization, person) -> (when it was read, what it said). An entry past its age is read again,
+# and stands in while the database does not answer.
+_cache: dict[tuple[str, str], tuple[float, Standing]] = {}
+
+# Whose role is the membership's, not what their token says.
+_MEMBER_SOURCES = frozenset({"session", "oidc"})
 
 OWNER, ADMIN, MEMBER, VIEWER, GUEST = "owner", "admin", "member", "viewer", "guest"
 ROLES: tuple[str, ...] = (OWNER, ADMIN, MEMBER, VIEWER)
@@ -94,7 +110,7 @@ def require_writer(roles: list[str], action: str) -> None:
 
 
 def invalidate_role(user_id: str) -> None:
-    for key in [key for key in _cache if key.endswith(f"\x00{user_id}")]:
+    for key in [key for key in _cache if key[1] == user_id]:
         _cache.pop(key, None)
 
 
@@ -102,50 +118,84 @@ def clear_role_cache() -> None:
     _cache.clear()
 
 
-async def _stored_role(db_mgr: Any, user_id: str, org_id: str) -> tuple[bool, str | None]:
-    """``(person exists, their role in org_id or None)``, cached briefly."""
-    now = time.monotonic()
-    key = f"{org_id}\x00{user_id}"
-    cached = _cache.get(key)
-    if cached is not None and cached[0] > now:
-        stored = cached[1]
-        return (stored is not None, stored[0] if stored and stored[0] else None)
+async def _read_standing(db_mgr: Any, user_id: str, org_id: str) -> Standing | None:
     from api.db.models import UserModel
     from api.services.memberships import role_in
 
     async with db_mgr.session(tenant_org_id=org_id) as session:
-        exists = await session.get(UserModel, user_id) is not None
-        role = await role_in(session, user_id, org_id) if exists else None
-    if exists:
-        # Never that someone is missing: signing in creates them, and they were refused again.
-        _cache[key] = (now + ROLE_CACHE_TTL_SECONDS, (role or "", org_id))
-    return exists, role
+        user = await session.get(UserModel, user_id)
+        if user is None:
+            return None
+        role = await role_in(session, user_id, org_id)
+        return Standing(role, user.session_version, user.must_change_password)
 
 
-async def with_live_roles(ctx: RequestContext, db_mgr: Any) -> RequestContext | None:
+async def _standing(
+    db_mgr: Any, user_id: str, org_id: str, session_version: int
+) -> Standing | None:
+    """The person's standing, cached briefly; ``None`` when the installation has no such person."""
+    key = (org_id, user_id)
+    cached = _cache.get(key)
+    # A token of a newer version than the one remembered was made after another replica raised it.
+    if (
+        cached is not None
+        and cached[0] + ROLE_CACHE_TTL_SECONDS > time.monotonic()
+        and session_version <= cached[1].session_version
+    ):
+        return cached[1]
+    standing = await _read_standing(db_mgr, user_id, org_id)
+    if standing is not None and standing.role is not None:
+        # Never that someone is missing: signing in or an invitation lets them in, at once.
+        _cache[key] = (time.monotonic(), standing)
+    else:
+        _cache.pop(key, None)
+    return standing
+
+
+def _last_known(ctx: RequestContext) -> Standing:
+    """What stands while the database does not answer: the role last read here, else reading
+    only. The token may say more than the person still holds."""
+    cached = _cache.get((ctx.org_id, ctx.user_id))
+    if cached is None:
+        return Standing(VIEWER, ctx.session_version)
+    known = cached[1]
+    return replace(known, session_version=max(known.session_version, ctx.session_version))
+
+
+async def with_live_roles(
+    ctx: RequestContext, db_mgr: Any, *, changing_password: bool = False
+) -> RequestContext | None:
     """Return ``ctx`` with the role the person holds now in the token's organization, or ``None``
-    when the installation has no such person: the sign-in is from before it was reinstalled.
+    when the token opens nothing any more: they are not a member (removed since, or never), their
+    sign-ins were ended after this one, or the installation has no such person.
 
-    A role belongs to one organization (``memberships``): a person who is not a member of the
-    token's organization (removed since, or never) gets no role there at all.
+    A person who signed in with a temporary password may only change it: ``None`` too, unless the
+    caller handles ``must_change_password`` itself (``changing_password``).
     """
     if (
-        ctx.source != "session"
+        ctx.source not in _MEMBER_SOURCES
         or db_mgr is None
         or getattr(db_mgr, "session_factory", None) is None
     ):
         return ctx
     try:
-        exists, role = await _stored_role(db_mgr, ctx.user_id, ctx.org_id)
+        standing = await _standing(db_mgr, ctx.user_id, ctx.org_id, ctx.session_version)
     except Exception as err:
-        # A database blip must not lock everybody out; fall back to the token's roles.
+        # A database blip must not lock everybody out.
         logger.warning("Live role lookup failed for %s: %s", ctx.user_id, err)
-        return ctx
-    if not exists:
+        standing = _last_known(ctx)
+    if standing is None:
         from api.db.store import auto_provision_tenants_enabled
 
-        return ctx if auto_provision_tenants_enabled() else None
-    if role is None:
+        # Development makes people as they are first seen; a bearer token never makes one.
+        return ctx if auto_provision_tenants_enabled() and ctx.source == "session" else None
+    if standing.role is None:
         logger.warning("Person %s is not a member of their token's %s", ctx.user_id, ctx.org_id)
-        return replace(ctx, roles=[])
-    return replace(ctx, roles=roles_for(role))
+        return None
+    if ctx.source == "session" and ctx.session_version != standing.session_version:
+        return None
+    held = standing.must_change_password and ctx.password_sign_in is not False
+    must_change = ctx.source == "session" and held
+    if must_change and not changing_password:
+        return None
+    return replace(ctx, roles=roles_for(standing.role), must_change_password=must_change)

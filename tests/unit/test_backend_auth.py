@@ -210,6 +210,10 @@ class _Org:
             self.members[user_id] = role
             return _Membership(role)
 
+        async def nobody_removed(*_: object) -> bool:
+            return False
+
+        monkeypatch.setattr(auth, "was_removed", nobody_removed)
         monkeypatch.setattr(auth, "_person", person)
         monkeypatch.setattr(auth, "membership_row", membership)
         monkeypatch.setattr(auth, "member_count", count)
