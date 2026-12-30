@@ -146,6 +146,8 @@ services:
       MAJORDOME_WEB_FETCH_ALLOW_PRIVATE: ${MAJORDOME_WEB_FETCH_ALLOW_PRIVATE:-false}
       MAJORDOME_DEFAULT_MODEL: ${MAJORDOME_DEFAULT_MODEL:-}
       MAJORDOME_PROVIDER_WAIT_SECONDS: ${MAJORDOME_PROVIDER_WAIT_SECONDS:-600}
+      # true lets an administrator reset the password of someone who is also in another organization.
+      LOCAL_AUTH_RESET_ACROSS_ORGS: ${LOCAL_AUTH_RESET_ACROSS_ORGS:-false}
       # The gateway above is the proxy: its X-Forwarded-For says who is calling. An empty
       # MAJORDOME_TRUSTED_PROXIES= ignores the header, as before 0.21.
       MAJORDOME_TRUSTED_PROXIES: ${MAJORDOME_TRUSTED_PROXIES-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}

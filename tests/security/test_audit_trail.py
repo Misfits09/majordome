@@ -289,3 +289,16 @@ def test_a_session_created_already_shared_is_recorded(
         assert trail.events[-1].session_id == made["session_id"]
         assert trail.events[-1].actor_user_id == tenant.user("owner")
     assert SECRET_TEXT not in f"{trail.events}"
+
+
+def test_sharing_through_the_live_connection_is_recorded_too(
+    client: TestClient, tenant: Tenant, trail: Trail
+) -> None:
+    session = tenant.session(client)
+    with client.websocket_connect(f"/v1/sessions/{session}/ws", headers=tenant.owner) as socket:
+        socket.send_json({"type": "share", "is_shared": True, "collaborators": []})
+        while socket.receive_json().get("event_type") != "session_updated":
+            pass
+    shared = [event for event in trail.events if event.event_type == "session.shared"]
+    assert [event.session_id for event in shared] == [session]
+    assert shared[0].metadata == {"fields": ["collaborators", "is_shared"]}

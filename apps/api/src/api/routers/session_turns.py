@@ -53,9 +53,6 @@ async def start_session_turn(
     event_bus: EventBusProtocol = request.app.state.event_bus
     db_mgr = getattr(request.app.state, "db_manager", None)
     req_org, req_user, roles = _get_request_identity(request)
-    # Bounded before any work is dispatched; the Slack path has its own equivalent gate.
-    admit_turn(req_org, req_user)
-
     record = await store.get_session(session_id, include_history=False)
     if not record:
         # Sessions are created by POST /v1/sessions, which applies the caller's organization,
@@ -78,6 +75,9 @@ async def start_session_turn(
         record.tenant_org_id, session_id, message_id
     ):
         return known
+    # Bounded before any work is dispatched, and after the message is known to be a new one: one
+    # sent again must hear that it was taken. The Slack path has its own equivalent gate.
+    admit_turn(req_org, req_user)
     selection = (
         TurnSelection(agent_id=req.agent_id, raw=req.mode == "direct")
         if req.mode is not None or req.agent_id

@@ -29,6 +29,7 @@ from api.db.session import current_tenant_org_id
 from api.db.store import TurnTraceStore
 from api.models import MESSAGE_ID_PATTERN, message_text
 from api.services.accepted_turns import AcceptedTurnStore, TurnChoices
+from api.services.audit import AuditService
 from api.services.goals import active_goal
 from api.services.metrics import (
     websocket_connection_closed,
@@ -691,8 +692,18 @@ class SessionSocket:
             self._org_id,
             lambda current: apply_sharing(current, is_shared, collaborators),
         )
-        if updated is not None:
-            await publish_sharing_change(self._event_bus, updated)
+        if updated is None:
+            return
+        # The audit trail follows requests, not frames.
+        await AuditService(self._db).record(
+            "session.shared",
+            org_id=self._org_id,
+            actor_user_id=self._user_id,
+            session_id=self._session_id,
+            result_summary="session sharing changed",
+            metadata={"fields": sorted({"is_shared", "collaborators"} & data.keys())},
+        )
+        await publish_sharing_change(self._event_bus, updated)
 
     async def _on_ping(self, data: dict[str, Any]) -> None:
         await self._answer({"type": "pong"})

@@ -37,7 +37,12 @@ async function postOnce(url: string, body: Record<string, unknown>): Promise<Res
       signal: AbortSignal.timeout(15_000),
       body: JSON.stringify(body),
     });
-  const res = await post().catch(post).catch(() => {
+  let unheard = false;
+  const again = () => {
+    unheard = true;
+    return post();
+  };
+  const res = await post().catch(again).catch(() => {
     throw new Error("the server did not answer. Sending it again does not start it twice.");
   });
   if (res.ok) return res;
@@ -46,12 +51,15 @@ async function postOnce(url: string, body: Record<string, unknown>): Promise<Res
       ? "you are signed out. Sign in again."
       : await detailOf(res, `the server answered with an error (${res.status}).`);
   // An error of the server, or of what stands before it, does not say that nothing was started.
-  throw res.status < 500 ? new Refused(reason) : new Error(reason);
+  // Nor does a refusal of the second request, of the first one nobody heard about.
+  throw res.status < 500 && !unheard ? new Refused(reason) : new Error(reason);
 }
+
+/** Sessions whose first turn may have started without the page hearing so: never deleted from here. */
+const maybeStarted = new Set<string>();
 
 /** Upload the files chosen before the session existed, then start its first turn with them. */
 async function startFirstTurnWithFiles(sessionId: string, files: File[], turn: Record<string, unknown>): Promise<void> {
-  let keepsSession = false;
   try {
     const uploaded = await Promise.all(files.map((file) => postAttachment(sessionId, file)));
     await postOnce(`/v1/sessions/${sessionId}/turns`, {
@@ -59,12 +67,12 @@ async function startFirstTurnWithFiles(sessionId: string, files: File[], turn: R
       attachment_ids: uploaded.map((item) => item.attachment_id),
     }).catch((err: unknown) => {
       // The turn may be running: the conversation stays, and sending again finds it.
-      if (!(err instanceof Refused)) keepsSession = true;
+      if (!(err instanceof Refused)) maybeStarted.add(sessionId);
       throw err;
     });
   } catch (err) {
     // The empty session would otherwise stay in the list with nothing in it.
-    if (!keepsSession) await fetch(`/v1/sessions/${sessionId}`, { method: "DELETE" }).catch(() => {});
+    if (!maybeStarted.has(sessionId)) await fetch(`/v1/sessions/${sessionId}`, { method: "DELETE" }).catch(() => {});
     throw err;
   }
 }
@@ -424,7 +432,8 @@ export const createSessionsSlice: StateCreator<MissionStore, [], [], SessionsSli
   },
   createSessionWithPrompt: async (prompt: string, model?: string, messageId?: string, files: File[] = []) => {
     const active = get().activeAgent;
-    const targetAgentId = active.id;
+    // Before the agents are listed, the one shown is a placeholder: the server knows the default.
+    const targetAgentId = get().agentsLoaded ? active.id : undefined;
     const cleanPrompt = prompt.trim();
     const promptMessageId = messageId || newMessageId();
     const rawModel = get().inferenceMode === "direct" ? model || get().selectedModel : undefined;

@@ -77,9 +77,11 @@ async def create_snapshot(session_id: str, body: SnapshotRequest, request: Reque
 async def restore(session_id: str, snapshot_id: str, request: Request) -> SnapshotView:
     """Replace the workspace with a snapshot; the sandbox restarts on it at the next command.
     Refused while a turn runs."""
-    caller = await session_for_request(request, session_id, require_write=True)
+    await session_for_request(request, session_id, require_write=True)
     # Under the session's lock: no replica starts a turn on a workspace being replaced.
     async with between_turns(request.app.state, session_id):
+        # As it stands now: a turn may have ended while this waited.
+        caller = await session_for_request(request, session_id, require_write=True)
         try:
             snapshot = await restore_snapshot(
                 getattr(request.app.state, "sandbox_driver", None), caller.record, snapshot_id

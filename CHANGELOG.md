@@ -64,6 +64,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A question chooses only what the agent recommends in advance, and your own answer no longer carries an option you did not choose.
 - A refused change of agent, model, supervision mode or reasoning effort is taken back with the reason. A collaborator can change the agent and model of a shared conversation.
 - The reasoning effort chosen before the first message applies to it.
+- A message sent before the page has listed the agents goes to the conversation's own agent (or to the default one), no longer to the agent of the conversation open before.
+- A first message with files whose answer was lost keeps its conversation: the page could delete it while the agent was working in it.
 - Reloading during an answer keeps the order of what came before it, and a conversation whose server restarted says that the work goes on.
 - An approval answered in Slack, in another tab or through the API leaves every other screen at once (`approval_decided` event), and does not come back after a reload.
 - `web`, `api`: a person invited to an installation with password accounts chooses a name and a password on the invitation's page. Before, only an administrator could make their account (`POST /api/auth/invitations/lookup` and `/accept`).

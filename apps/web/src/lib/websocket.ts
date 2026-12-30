@@ -67,6 +67,12 @@ function refusalOf(reason: string): "signed_out" | "no_access" | "missing" {
 /** States the server sends without a sentence of their own (the page says "Working…" for none). */
 const UNWORDED_STATES: Record<string, string> = { paused_for_input: "Waiting for your answer", running: "" };
 
+/** The agent on screen. Until the agents are listed that is a placeholder, or the one of the
+ *  conversation open before: the conversation's own is named then, or none, for the server to say. */
+function agentToAsk({ agentsLoaded, activeAgent, session }: ReturnType<typeof useMissionStore.getState>): string | undefined {
+  return agentsLoaded ? activeAgent?.id : session?.agent_id || (session?.metadata?.agent_id as string | undefined);
+}
+
 /** Why a message is back in the composer after a Stop. */
 const STOPPED_FIRST = "you stopped it first.";
 
@@ -1529,7 +1535,7 @@ export class MissionWebSocket {
     const choice =
       store.inferenceMode === "direct"
         ? { mode: "direct" as const, model: model ?? store.selectedModel }
-        : { mode: "agent" as const, model, agent_id: store.activeAgent?.id };
+        : { mode: "agent" as const, model, agent_id: agentToAsk(store) };
     this.outbox.keepTurn({
       messageId,
       content,

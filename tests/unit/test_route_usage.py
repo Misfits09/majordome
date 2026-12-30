@@ -33,7 +33,6 @@ UNREFERENCED = {
     "/v1/sessions/{session_id}/artifacts/{artifact_id}/raw": _BUILT_FROM_PARTS,
     "/v1/sessions/{session_id}/attachments/{attachment_id}": _BUILT_FROM_PARTS,
     "/v1/sessions/{session_id}/goals": _API_ONLY,
-    "/v1/sessions/{session_id}/questions/{question_id}": _BUILT_FROM_PARTS,
     "/v1/sessions/{session_id}/snapshots/{snapshot_id}": _BUILT_FROM_PARTS,
     "/v1/sessions/{session_id}/snapshots/{snapshot_id}/restore": _BUILT_FROM_PARTS,
     "/v1/teams/{team_id}/candidates": _BUILT_FROM_PARTS,

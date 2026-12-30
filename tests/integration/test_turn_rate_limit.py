@@ -63,3 +63,21 @@ def test_every_way_to_ask_for_a_turn_is_refused_past_the_limit(
     # Somebody else has their own allowance.
     theirs = client.post("/v1/sessions", json={"initial_prompt": "hello"}, headers=tenant.colleague)
     assert theirs.status_code == 200, theirs.text
+
+
+def test_a_message_sent_again_past_the_limit_hears_that_it_was_taken(
+    client: TestClient, tenant: Tenant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A page that never heard the first answer asks again: told "refused", it would call a turn
+    that runs a failure, and drop its session."""
+    session = tenant.session(client)
+    monkeypatch.setattr(shared, "_api_rate_limiter", GovernanceRateLimiter(per_user_per_minute=1))
+    turn = {"prompt": "hello", "message_id": f"msg_unheard_{tenant.org}"}
+
+    def ask(**body: str) -> Any:
+        return client.post(f"/v1/sessions/{session}/turns", json=body, headers=tenant.owner)
+
+    assert ask(**turn).json()["status"] == "started"
+    assert ask(prompt="another").status_code == 429
+    again = ask(**turn)
+    assert (again.status_code, again.json().get("status")) == (200, "duplicate"), again.text

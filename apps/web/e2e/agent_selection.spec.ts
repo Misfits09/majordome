@@ -138,3 +138,44 @@ test("a message to an agent names no model: the server's default applies", async
   await expect.poll(() => frames.some((frame) => frame.includes('"second"'))).toBe(true);
   expect(frames.find((frame) => frame.includes('"second"'))).not.toMatch(/"model":\s*"/);
 });
+
+test("a message sent before the agents are listed goes to the conversation's own agent", async ({ page, request }) => {
+  const id = `own-agent-${Date.now()}`;
+  const created = await request.post(`${API_URL}/v1/agents`, {
+    data: { id, name: `Own ${id}`, role_title: "Helper", model: "openrouter/deepseek/deepseek-v4.1-flash", system_prompt: "Help." },
+  });
+  expect(created.ok()).toBeTruthy();
+  const session = await request.post(`${API_URL}/v1/sessions`, { data: { title: "Early message", agent_id: id } });
+  const sessionId = (await session.json()).session_id as string;
+  let list = () => {};
+  const listed = new Promise<void>((resolve) => (list = resolve));
+  await page.route(/\/v1\/agents$/, async (route) => {
+    await listed;
+    await route.fallback().catch(() => {});
+  });
+  const started: Record<string, unknown>[] = [];
+  page.on("request", (r) => {
+    if (r.method() === "POST" && /\/v1\/sessions$/.test(r.url())) started.push(r.postDataJSON());
+  });
+  const frames: string[] = [];
+  page.on("websocket", (ws) => ws.on("framesent", ({ payload }) => frames.push(String(payload))));
+  try {
+    await page.goto(`/chat/${sessionId}`);
+    await page.getByTestId("instruction-input").fill("early");
+    await page.getByTestId("ignite-button").click();
+    await expect.poll(() => frames.find((frame) => frame.includes('"early"')) ?? "").toContain(`"agent_id":"${id}"`);
+    await expect(page.getByText(/Stub answer/).first()).toBeVisible();
+    expect((await (await request.get(`${API_URL}/v1/sessions/${sessionId}`)).json()).agent_id).toBe(id);
+
+    // A new conversation names none: the server knows whose default applies.
+    await page.goto("/chat/draft");
+    await page.getByTestId("instruction-input").fill("first of all");
+    await page.getByTestId("ignite-button").click();
+    await expect(page).toHaveURL(/\/chat\/session_/);
+    expect(started[0]).not.toHaveProperty("agent_id");
+  } finally {
+    list();
+    await page.unrouteAll({ behavior: "ignoreErrors" });
+    await request.delete(`${API_URL}/v1/agents/${id}`);
+  }
+});

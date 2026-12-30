@@ -219,6 +219,42 @@ test.describe("Attachment upload", () => {
     await expect(page).not.toHaveURL(/\/chat\/session_/);
   });
 
+  test("a first message with files whose answer was lost keeps its conversation, whatever fails next", async ({ page }) => {
+    const deleted: string[] = [];
+    page.on("request", (r) => {
+      if (r.method() === "DELETE" && /\/v1\/sessions\/[^/]+$/.test(r.url())) deleted.push(r.url());
+    });
+    // The server takes the message, the page never hears so, and its second request is refused.
+    let asked = 0;
+    let sessionId = "";
+    await page.route(/\/v1\/sessions\/[^/]+\/turns$/, async (route) => {
+      asked += 1;
+      sessionId = route.request().url().split("/").at(-2) ?? "";
+      if (asked > 1) return route.fulfill({ status: 429, json: { detail: "Rate limit exceeded" } });
+      expect((await route.fetch()).ok()).toBe(true);
+      await route.abort();
+    });
+    await page.goto("/chat/draft");
+    await page.getByTestId("attachment-input").setInputFiles({
+      name: "kept.log",
+      mimeType: "text/plain",
+      buffer: Buffer.from("ERROR kept\n", "utf-8"),
+    });
+    await page.getByTestId("instruction-input").fill("read the kept log");
+    await page.getByTestId("ignite-button").click();
+    await expect(page.getByText(/Could not send with attachments/)).toContainText("Rate limit exceeded");
+    expect(asked).toBe(2);
+
+    // Sent again, its file does not even reach the server.
+    await page.route(/\/v1\/sessions\/[^/]+\/attachments/, (route) => route.fulfill({ status: 500, json: { detail: "Storage is away" } }));
+    await page.getByTestId("ignite-button").click();
+    await expect(page.getByText(/Could not send with attachments/)).toContainText("Storage is away");
+
+    expect(deleted).toEqual([]);
+    const kept = await page.request.get(`${API_URL}/v1/sessions/${sessionId}`);
+    expect((await kept.json()).conversation_history[0].content).toBe("read the kept log");
+  });
+
   test("a sent file is still named and opened after a reload, and in a fork", async ({ page, request }) => {
     const sessionId = await createSession(request, "Files that stay");
     await openLoadedSession(page, sessionId, "bootstrap turn");
