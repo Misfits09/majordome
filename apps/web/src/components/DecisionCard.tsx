@@ -5,6 +5,7 @@ import { HelpCircle, Send } from "lucide-react";
 import { DecisionQuestion } from "../types/mission";
 import { useAuth } from "./AuthProvider";
 import { Button } from "./ui/Button";
+import { isComposing } from "../lib/composing";
 
 interface DecisionCardProps {
   decision: DecisionQuestion;
@@ -38,6 +39,7 @@ export const DecisionCard: React.FC<DecisionCardProps> = ({ decision, onSubmit }
   };
 
   const onKeyDown = (event: React.KeyboardEvent<HTMLFormElement>) => {
+    if (isComposing(event)) return;
     if (event.target instanceof HTMLInputElement && event.target.type === "text") return;
     const index = Number.parseInt(event.key, 10);
     if (index >= 1 && index <= decision.options.length) {

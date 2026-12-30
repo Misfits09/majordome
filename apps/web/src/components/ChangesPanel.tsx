@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useState, useRef } from "react";
 import dynamic from "next/dynamic";
 import "../lib/monaco";
 import { useMonacoTheme } from "../lib/theme";
@@ -9,6 +9,8 @@ import { useShallow } from "zustand/react/shallow";
 import { useMissionStore } from "../lib/store";
 import { FileCode, FilePlus2, FileX2, FileEdit, RefreshCw, Split, Undo2 } from "lucide-react";
 import type { FileDiffItem } from "../types/mission";
+
+type DiffOnMount = NonNullable<React.ComponentProps<typeof import("@monaco-editor/react").DiffEditor>["onMount"]>;
 
 // Dynamically import Monaco DiffEditor to avoid SSR issues
 const INLINE_KEY = "changes_diff_layout";
@@ -236,6 +238,20 @@ export const ChangesPanel: React.FC = () => {
     }
   };
 
+  // The line a person clicked in the diff, to comment on; a new object for each click.
+  const [picked, setPicked] = useState<{ path: string; line: number } | null>(null);
+  const pickedPath = useRef("");
+  pickedPath.current = selected?.path ?? "";
+  const pickLines: DiffOnMount = useCallback((editor, monaco) => {
+    const after = editor.getModifiedEditor();
+    after.onMouseDown((event) => {
+      const line = event.target.position?.lineNumber;
+      if (line && event.target.type === monaco.editor.MouseTargetType.GUTTER_LINE_NUMBERS) {
+        setPicked({ path: pickedPath.current, line });
+      }
+    });
+  }, []);
+
   const reportedDiff: FileDiffItem | undefined =
     selected && selected.repository === "" ? fileDiffs.find((d) => d.path === selected.path) : undefined;
   const sides = reportedDiff ? sidesOfUnifiedDiff(reportedDiff.diff_content) : null;
@@ -336,6 +352,8 @@ export const ChangesPanel: React.FC = () => {
             <p className="p-4 text-xs text-muted-foreground">This is a binary file; there is no text to compare.</p>
           ) : selected ? (
             <DiffEditor
+              onMount={pickLines}
+              className={selected.repository ? "[&_.line-numbers]:cursor-pointer" : ""}
               original={original}
               modified={modified}
               language={languageOf(selected.path)}
@@ -363,6 +381,7 @@ export const ChangesPanel: React.FC = () => {
           path={selected.path}
           scope={scope}
           onChanged={() => void load()}
+          picked={picked?.path === selected.path ? picked : null}
         />
       )}
 

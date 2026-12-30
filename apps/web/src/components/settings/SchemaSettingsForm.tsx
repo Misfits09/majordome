@@ -70,6 +70,8 @@ export interface CustomControl {
   value: string;
   disabled: boolean;
   onChange: (value: string) => void;
+  /** For a boolean field, whose ``value`` reads "true" or "false". */
+  onChecked?: (checked: boolean) => void;
 }
 
 type FieldValues = Record<string, unknown>;
@@ -413,7 +415,7 @@ export function SchemaSettingsForm({
     const testId = `settings-field-${key}-${field.key}`;
     const custom = controls?.[field.key];
     if (custom) {
-      return custom({ id: testId, value: String(value ?? ""), disabled, onChange: set });
+      return custom({ id: testId, value: String(value ?? ""), disabled, onChange: set, onChecked: set });
     }
     switch (field.kind) {
       case "bool":

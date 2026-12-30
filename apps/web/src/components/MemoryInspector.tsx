@@ -1,8 +1,9 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Brain, RefreshCw, Trash2, X } from "lucide-react";
 import { useMissionStore } from "../lib/store";
+import { useDialogFocus } from "./ui/useDialogFocus";
 
 interface Memory {
   memory_id: string;
@@ -46,6 +47,8 @@ function formatEpoch(epoch: number | null): string {
 export const MemoryInspector: React.FC = () => {
   const isOpen = useMissionStore((state) => state.isMemoryInspectorOpen);
   const setIsOpen = useMissionStore((state) => state.setIsMemoryInspectorOpen);
+  const panelRef = useRef<HTMLElement>(null);
+  const close = useCallback(() => setIsOpen(false), [setIsOpen]);
   const [memories, setMemories] = useState<Memory[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -86,6 +89,7 @@ export const MemoryInspector: React.FC = () => {
   useEffect(() => {
     if (isOpen) void loadMemories();
   }, [isOpen, loadMemories]);
+  useDialogFocus(panelRef, isOpen, close);
 
   const forget = useCallback(async (memoryId: string) => {
     setForgetting(memoryId);
@@ -124,6 +128,8 @@ export const MemoryInspector: React.FC = () => {
     <>
       {isOpen && (
         <aside
+          ref={panelRef}
+          tabIndex={-1}
           role="dialog"
           aria-label="Memory inspector"
           data-testid="memory-inspector"
@@ -167,7 +173,7 @@ export const MemoryInspector: React.FC = () => {
             {isLoading && memories.length === 0 && (
               <p className="text-xs text-neutral-500 font-mono">Loading memories…</p>
             )}
-            {error && <p className="text-xs text-amber-300 font-sans">{error}</p>}
+            {error && <p className="text-xs text-amber-800 dark:text-amber-300 font-sans">{error}</p>}
             {pending.length > 0 && (
               <section aria-label="Awaiting approval" className="space-y-2.5">
                 <h2 className="text-[11px] font-mono uppercase tracking-wide text-neutral-500">

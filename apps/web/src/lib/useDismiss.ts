@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, type RefObject } from "react";
+import { isComposing } from "./composing";
 
 /**
  * Close a popover (menu, dropdown, tooltip) on a press outside `ref` or on Escape, while `open`.
@@ -17,7 +18,7 @@ export function useDismiss(ref: RefObject<HTMLElement | null>, open: boolean, di
       if (ref.current && !ref.current.contains(event.target as Node)) latest.current();
     };
     const escape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") latest.current();
+      if (event.key === "Escape" && !isComposing(event)) latest.current();
     };
     document.addEventListener("mousedown", away);
     document.addEventListener("keydown", escape);

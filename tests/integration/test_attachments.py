@@ -24,7 +24,7 @@ from fastapi import UploadFile
 from llm_gateway.gateway import LiteLLMGateway
 from sandbox_driver.exceptions import SandboxNotFoundError
 from sandbox_driver.fake_driver import FakeSandboxDriver
-from sqlalchemy import text
+from sqlalchemy import delete, text
 
 from specifications.interfaces.llm import LLMGatewayProtocol, ModelRequest, StreamChunk
 from specifications.interfaces.sandbox import ExecResult, WorkspaceSpec
@@ -319,3 +319,50 @@ async def test_a_file_an_earlier_release_failed_to_copy_is_copied_when_sent_agai
 
     await service.store(file=_upload("a.png", "image/png", _PNG_BYTES), **upload)
     assert len(copied) == written
+
+
+@pytest.mark.parametrize("database", [False, True], ids=["memory", "postgres"])
+async def test_a_fork_keeps_its_own_record_of_a_file_and_outlives_the_parent(
+    database: bool,
+) -> None:
+    """The fork's messages open their files after the parent is gone, under row-level security."""
+    url = os.getenv("TEST_DATABASE_URL")
+    if database and not url:
+        pytest.skip("needs a disposable PostgreSQL")
+    manager = DatabaseSessionManager(url) if database else None
+    suffix = uuid.uuid4().hex[:8]
+    org, parent, child = f"org_fork_{suffix}", f"s-parent-{suffix}", f"s-child-{suffix}"
+    if manager is not None:
+        async with manager.session(tenant_org_id=org) as db:
+            db.add(OrganizationModel(id=org, name=org, slug=f"fork-{suffix}"))
+            db.add(
+                UserModel(id=f"u_{suffix}", org_id=org, email=f"{suffix}@example.invalid", name="t")
+            )
+            await db.flush()
+            for session_id in (parent, child):
+                db.add(SessionModel(id=session_id, org_id=org, user_id=f"u_{suffix}", title="t"))
+    service = AttachmentService(manager)
+    sent = await service.store(
+        session_id=parent, org_id=org, file=_upload("kept.log", "text/plain", b"kept bytes")
+    )
+    await service.store(
+        session_id=parent, org_id=org, file=_upload("other.log", "text/plain", b"not named")
+    )
+
+    copies = await service.records_for_fork(parent, child, org, {sent.id})
+    await service.keep_fork_records(list(copies.values()))
+    if manager is not None:
+        async with manager.session(tenant_org_id=org) as db:
+            await db.execute(delete(SessionModel).where(SessionModel.id == parent))
+
+    (copy,) = await service.list_for_session(child, org)
+    assert (copy.id, copy.name, copy.created_at) == (
+        copies[sent.id].id,
+        "kept.log",
+        sent.created_at,
+    )
+    assert copy.id != sent.id
+    assert await service.read_bytes(copy) == b"kept bytes"
+    assert await service.get(copy.id, "another_org") is None
+    if manager is not None:
+        await manager.close()

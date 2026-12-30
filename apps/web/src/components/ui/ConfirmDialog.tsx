@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Button } from "./Button";
+import { isComposing } from "../../lib/composing";
 
 export interface ConfirmOptions {
   title: string;
@@ -36,6 +37,7 @@ const ConfirmDialog: React.FC<{ pending: Pending; onDone: (confirmed: boolean) =
   }, []);
 
   const onKeyDown = (event: React.KeyboardEvent) => {
+    if (isComposing(event)) return;
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();

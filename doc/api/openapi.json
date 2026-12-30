@@ -23271,7 +23271,7 @@
     },
     "/v1/sessions/{session_id}/attachments": {
       "get": {
-        "description": "List the attachments already stored for a session (cockpit reload).",
+        "description": "List the attachments already stored for a session, each with a fresh retrieval token\n(how a reloaded conversation opens the files its messages name).",
         "operationId": "list_session_attachments_v1_sessions__session_id__attachments_get",
         "parameters": [
           {

@@ -9,6 +9,7 @@ import { EmptyState } from "../ui/EmptyState";
 import { Field, Input, Select } from "../ui/Field";
 import { IconButton } from "../ui/IconButton";
 import { useDelete } from "../../lib/useDelete";
+import { copyText } from "../../lib/clipboard";
 
 export type TokenScope = "personal" | "guest";
 
@@ -125,8 +126,7 @@ export const ApiTokensPanel: React.FC<{ scope: TokenScope }> = ({ scope }) => {
 
   const copy = async () => {
     if (!created) return;
-    await navigator.clipboard.writeText(created.token);
-    setCopied(true);
+    setCopied(await copyText(created.token));
   };
 
   return (

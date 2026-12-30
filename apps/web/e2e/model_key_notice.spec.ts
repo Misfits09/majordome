@@ -1,5 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
-import { expectAccessible } from "./support/a11y";
+import { expectPartAccessible } from "./support/accessibility";
 import { asMember } from "./support/access";
 
 /** The deterministic backend answers without keys, so the check's answer is given here. */
@@ -10,7 +10,7 @@ test("an administrator of an installation without a key is told before the first
   await page.goto("/chat/draft");
   const notice = page.getByTestId("model-key-notice");
   await expect(notice).toContainText("No model provider key");
-  await expectAccessible(page, '[data-testid="model-key-notice"]');
+  await expectPartAccessible(page, '[data-testid="model-key-notice"]');
   await notice.getByRole("link", { name: "Add a provider key" }).click();
   await expect(page).toHaveURL(/\/settings\/org\/models/);
 });

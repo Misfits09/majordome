@@ -1,9 +1,11 @@
 "use client";
 
-import React, { useEffect, useId, useRef, useState } from "react";
+import React, { useId, useRef, useState } from "react";
 import { Check, Copy, KeyRound } from "lucide-react";
 import { Button } from "../ui/Button";
 import { callExample, type CallSecrets, type Mission } from "../../lib/missions";
+import { copyText } from "../../lib/clipboard";
+import { useDialogFocus } from "../ui/useDialogFocus";
 
 export interface ShownSecrets {
   mission: Mission;
@@ -18,13 +20,9 @@ export interface ShownSecrets {
 export const CopyBlock: React.FC<{ label: string; text: string; testId: string }> = ({ label, text, testId }) => {
   const [copied, setCopied] = useState(false);
   const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    } catch {
-      setCopied(false);
-    }
+    if (!(await copyText(text))) return;
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1500);
   };
   return (
     <div className="space-y-1">
@@ -52,15 +50,11 @@ export const SecretDialog: React.FC<{ secrets: ShownSecrets; onClose: () => void
     ["webhook", "Calling its webhook"],
     ["live", "Opening a live run"],
   ] as const).filter(([source]) => Object.keys(secrets.caller).length > 0 && secrets.mission.triggers.some((t) => t.source === source));
-  useEffect(() => {
-    closeRef.current?.focus();
-    const onKey = (event: KeyboardEvent) => event.key === "Escape" && onClose();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  const panelRef = useRef<HTMLDivElement>(null);
+  useDialogFocus(panelRef, true, onClose, closeRef);
   return (
     <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
-      <div role="dialog" aria-modal="true" aria-labelledby={titleId} data-testid="mission-secret-dialog" className="max-h-[92dvh] w-full max-w-xl space-y-4 overflow-y-auto rounded-2xl border border-surface-border bg-surface-base p-5 shadow-2xl">
+      <div ref={panelRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby={titleId} data-testid="mission-secret-dialog" className="max-h-[92dvh] w-full max-w-xl space-y-4 overflow-y-auto rounded-2xl border border-surface-border bg-surface-base p-5 shadow-2xl">
         <h2 id={titleId} className="flex items-center gap-2 text-sm font-semibold text-foreground">
           <KeyRound className="h-4 w-4 text-brand" aria-hidden="true" /> Secrets of &quot;{secrets.mission.name}&quot;
         </h2>

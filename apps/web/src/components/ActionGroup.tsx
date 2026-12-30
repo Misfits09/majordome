@@ -32,6 +32,7 @@ import { SubagentExecutionCard } from "./SubagentExecutionCard";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import { Badge } from "./ui/Badge";
 import { cn } from "./ui/cn";
+import { showMoment } from "../lib/time";
 
 interface ActionGroupProps {
   id: string;
@@ -239,7 +240,7 @@ export const ActionGroup: React.FC<ActionGroupProps> = ({ entries, isActive = fa
                   meta={
                     entry.timestamp ? (
                       <span suppressHydrationWarning className="font-mono text-[11px] text-neutral-600 dark:text-neutral-400">
-                        {entry.timestamp}
+                        {showMoment(entry.timestamp)}
                       </span>
                     ) : undefined
                   }
@@ -264,7 +265,7 @@ export const ActionGroup: React.FC<ActionGroupProps> = ({ entries, isActive = fa
                   meta={
                     entry.timestamp ? (
                       <span suppressHydrationWarning className="font-mono text-[11px] text-neutral-600 dark:text-neutral-400">
-                        {entry.timestamp}
+                        {showMoment(entry.timestamp)}
                       </span>
                     ) : undefined
                   }
@@ -309,7 +310,7 @@ export const ActionGroup: React.FC<ActionGroupProps> = ({ entries, isActive = fa
                       {entry.subagent.duration_ms ? <span>{formatElapsed(entry.subagent.duration_ms)}</span> : null}
                       {entry.timestamp ? (
                         <span suppressHydrationWarning className="font-mono text-[11px] text-neutral-600 dark:text-neutral-400">
-                          {entry.timestamp}
+                          {showMoment(entry.timestamp)}
                         </span>
                       ) : null}
                     </>
@@ -374,7 +375,7 @@ const ToolRow: React.FC<{
           )}
           {timestamp && (
             <span suppressHydrationWarning className="font-mono text-[11px] text-neutral-600 dark:text-neutral-400">
-              {timestamp}
+              {showMoment(timestamp)}
             </span>
           )}
         </>

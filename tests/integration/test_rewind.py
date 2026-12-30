@@ -585,9 +585,12 @@ async def test_the_conversation_says_which_files_came_with_a_message(platform: P
 
     sent = {"id": file_id, "name": "notes.txt", "mime": "text/plain", "size": 9}
     assert await files() == [[sent], None]
-    # Only the session a file was sent to can send it again.
+    # Only the session that holds a file can send it: the fork has its own record of it.
     platform.session_id = forked.json()["session_id"]
-    assert await files() == [[{**sent, "id": None}], None]
+    [[copy], nothing] = await files()
+    assert nothing is None
+    assert copy == {**sent, "id": copy["id"]}
+    assert copy["id"] not in (None, file_id)
 
 
 async def test_restoring_files_needs_a_running_sandbox_and_changes_nothing_without(

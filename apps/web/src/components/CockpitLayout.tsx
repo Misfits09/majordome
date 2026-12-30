@@ -67,8 +67,19 @@ export const CockpitLayout: React.FC<CockpitLayoutProps> = ({ sessionId }) => {
   const [isMobile, setIsMobile] = React.useState(false);
   const [accessDenied, setAccessDenied] = React.useState<string | null>(null);
   const [missing, setMissing] = React.useState(false);
+  // The read of the conversation failed (the socket, which keeps retrying, may still bring it).
+  const [unread, setUnread] = React.useState<string | null>(null);
+  const [openAttempt, setOpenAttempt] = React.useState(0);
+  const openFailed = opening && unread === sessionId;
+  const retryOpen = useCallback(() => {
+    setUnread(null);
+    setOpenAttempt((attempt) => attempt + 1);
+    wsRef.current?.connect();
+  }, []);
 
   const setIsLeftSidebarOpen = useMissionStore((s) => s.setIsLeftSidebarOpen);
+  const restoreLayoutPreferences = useMissionStore((s) => s.restoreLayoutPreferences);
+  useEffect(() => restoreLayoutPreferences(), [restoreLayoutPreferences]);
 
   useEffect(() => {
     const checkMobile = () => {
@@ -112,13 +123,19 @@ export const CockpitLayout: React.FC<CockpitLayoutProps> = ({ sessionId }) => {
 
     // The socket's snapshot is the baseline (it alone carries a running turn); this read only
     // shows the transcript sooner when the socket is slow, so it asks for the recent tail.
-    fetch(`/v1/sessions/${sessionId}?tail=50`)
+    let failure: ReturnType<typeof setTimeout> | undefined;
+    // Said after a moment: the socket usually brings the conversation in that time.
+    const failed = () => {
+      failure = setTimeout(() => setUnread(sessionId), 1500);
+    };
+    fetch(`/v1/sessions/${sessionId}?tail=50`, { signal: AbortSignal.timeout(20000) })
       .then((res) => {
         if (res.status === 403) setAccessDenied(sessionId);
         if (res.status === 404) {
           forgetSession(sessionId);
           setMissing(true);
         }
+        if (!res.ok && res.status !== 403 && res.status !== 404) failed();
         return res.ok ? res.json() : null;
       })
       .then((data) => {
@@ -131,12 +148,13 @@ export const CockpitLayout: React.FC<CockpitLayoutProps> = ({ sessionId }) => {
           setSession(data);
         }
       })
-      .catch(() => {});
-  }, [sessionId, session, hydratedSessionId, setSession, initDraftSession]);
+      .catch(failed);
+    return () => clearTimeout(failure);
+  }, [sessionId, session, hydratedSessionId, openAttempt, setSession, initDraftSession]);
 
   const { user, refreshUser } = useAuth();
   const token = user?.accessToken || "";
-  useSessionStatusPolling(token);
+  useSessionStatusPolling(token, user?.user_id ?? "");
   useTurnAttention(session?.title ? `${session.title} · Majordome` : "Majordome");
   const activeSessionId = sessionId || session?.session_id;
   const isDraft = !activeSessionId || activeSessionId === "draft" || activeSessionId === "new" || session?.is_draft;
@@ -257,6 +275,17 @@ export const CockpitLayout: React.FC<CockpitLayoutProps> = ({ sessionId }) => {
 
   return (
     <div className="h-full w-full flex flex-col bg-surface-base text-foreground font-sans overflow-hidden">
+      {/* First in the tab order: the conversations and the header come before the composer. */}
+      <a
+        href="#instruction-input"
+        onClick={(event) => {
+          event.preventDefault();
+          document.getElementById("instruction-input")?.focus();
+        }}
+        className="sr-only z-[70] rounded-md border border-brand bg-surface-base px-3 py-1.5 text-sm font-medium text-foreground focus:not-sr-only focus:absolute focus:left-2 focus:top-2"
+      >
+        Skip to the message field
+      </a>
       <CommandPalette />
       {/* Top Application Header */}
       <FlightTelemetryHeader />
@@ -280,6 +309,7 @@ export const CockpitLayout: React.FC<CockpitLayoutProps> = ({ sessionId }) => {
                   onReject={handleReject}
                   onRetryTurn={handleRetryTurn}
                   opening={opening}
+                  onRetryOpen={openFailed ? retryOpen : undefined}
                 />
               <IgnitionConsole
                 onIgnite={handleIgnite}
@@ -337,6 +367,7 @@ export const CockpitLayout: React.FC<CockpitLayoutProps> = ({ sessionId }) => {
                   onReject={handleReject}
                   onRetryTurn={handleRetryTurn}
                   opening={opening}
+                  onRetryOpen={openFailed ? retryOpen : undefined}
                 />
                 <IgnitionConsole
                 onIgnite={handleIgnite}

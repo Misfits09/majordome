@@ -4,6 +4,7 @@ import React from "react";
 import { Field, Input, Select } from "../ui/Field";
 import { Button } from "../ui/Button";
 import { AuditFilters, NO_AUDIT_FILTERS } from "../../lib/audit-filters";
+import { isComposing } from "../../lib/composing";
 
 interface Props {
   filters: AuditFilters;
@@ -53,7 +54,7 @@ export const AuditFilterBar: React.FC<Props> = ({ filters, eventTypes, actors, o
             key={filters.session}
             defaultValue={filters.session}
             onBlur={(e) => set("session")(e.target.value.trim())}
-            onKeyDown={(e) => e.key === "Enter" && set("session")(e.currentTarget.value.trim())}
+            onKeyDown={(e) => e.key === "Enter" && !isComposing(e) && set("session")(e.currentTarget.value.trim())}
             data-testid="audit-session-filter"
           />
         )}

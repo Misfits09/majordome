@@ -7,6 +7,7 @@ import { describeToolCall, synthesizeDiff } from "../lib/activity";
 import { InlineDiff } from "./InlineDiff";
 import { Disclosure } from "./ui/Disclosure";
 import { cn } from "./ui/cn";
+import { copyText } from "../lib/clipboard";
 
 const OUTPUT_PREVIEW_LINES = 12;
 
@@ -25,9 +26,10 @@ const CopyButton: React.FC<{ text: string; label: string }> = ({ text, label }) 
       aria-label={label}
       title={label}
       onClick={() => {
-        void navigator.clipboard.writeText(text);
-        setCopied(true);
-        setTimeout(() => setCopied(false), 1500);
+        void copyText(text).then((done) => {
+          setCopied(done);
+          if (done) setTimeout(() => setCopied(false), 1500);
+        });
       }}
       className="cursor-pointer rounded p-1 text-neutral-500 hover:text-foreground"
     >

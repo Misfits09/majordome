@@ -6,6 +6,9 @@ import remarkGfm from "remark-gfm";
 import { Check, Copy } from "lucide-react";
 import { ImageLink, MarkdownImage } from "./MarkdownImage";
 import { holdsImage, separateLinkedImages } from "../lib/linked-images";
+import { copyText } from "../lib/clipboard";
+import { splitMarkdownBlocks } from "../lib/markdown-blocks";
+import { useHighlighted } from "../lib/useHighlighted";
 
 interface MarkdownRendererProps {
   content: string;
@@ -20,18 +23,15 @@ interface CodeBlockProps {
 
 const CodeBlock: React.FC<CodeBlockProps> = ({ children, className, inline }) => {
   const [copied, setCopied] = useState(false);
-  const match = /language-(\w+)/.exec(className || "");
+  const match = /language-([\w+#-]+)/.exec(className || "");
   const language = match ? match[1] : "";
   const codeString = String(children || "").replace(/\n$/, "");
+  const highlighted = useHighlighted(codeString, inline ? "" : language);
 
   const handleCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(codeString);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    } catch {
-      // Clipboard write fallback
-    }
+    if (!(await copyText(codeString))) return;
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
   };
 
   if (inline) {
@@ -44,32 +44,38 @@ const CodeBlock: React.FC<CodeBlockProps> = ({ children, className, inline }) =>
 
   return (
     <div className="my-3 max-w-full rounded-lg border border-surface-border bg-neutral-950 shadow-sm overflow-hidden">
-      <div className="flex items-center justify-between px-3.5 py-1.5 bg-neutral-900/90 border-b border-white/[0.08] text-[12px] font-mono text-neutral-400">
-        <span className="font-mono lowercase tracking-normal text-neutral-400">
+      <div className="flex items-center justify-between px-3.5 py-1.5 bg-neutral-900/90 border-b border-white/[0.08] text-[12px] font-mono text-slate-400">
+        <span className="font-mono lowercase tracking-normal text-slate-400">
           {language || "code"}
         </span>
         <button
           type="button"
           onClick={handleCopy}
-          className="flex items-center gap-1.5 text-[12px] text-neutral-400 hover:text-neutral-200 px-2 py-0.5 rounded border border-white/10 hover:border-white/20 bg-white/[0.04] transition-colors cursor-pointer"
+          className="flex items-center gap-1.5 text-[12px] text-slate-400 hover:text-slate-200 px-2 py-0.5 rounded border border-white/10 hover:border-white/20 bg-white/[0.04] transition-colors cursor-pointer"
           title="Copy code"
         >
           {copied ? (
             <>
-              <Check className="w-3 h-3 text-emerald-400" />
-              <span className="text-emerald-400">Copied</span>
+              <Check className="w-3 h-3 text-emerald-300" />
+              <span className="text-emerald-300">Copied</span>
             </>
           ) : (
             <>
-              <Copy className="w-3 h-3 text-neutral-400" />
+              <Copy className="w-3 h-3 text-slate-400" />
               <span>Copy</span>
             </>
           )}
         </button>
       </div>
-      <div className="p-3.5 overflow-x-auto text-[13px] font-mono text-neutral-200 leading-relaxed">
+      <div
+        tabIndex={0}
+        role="group"
+        aria-label={`${language || "plain"} code block`}
+        className="p-3.5 overflow-x-auto text-[13px] font-mono text-slate-200 leading-relaxed focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand"
+      >
         <pre className="!bg-transparent !p-0 !m-0">
-          <code>{children}</code>
+          {/* The highlighter escapes what it is given: the HTML holds only its own spans. */}
+          {highlighted === null ? <code>{children}</code> : <code dangerouslySetInnerHTML={{ __html: highlighted }} />}
         </pre>
       </div>
     </div>
@@ -177,13 +183,22 @@ const MARKDOWN_COMPONENTS: Components = {
 const REMARK_PLUGINS = [remarkGfm];
 const REHYPE_PLUGINS = [separateLinkedImages];
 
-/** Memoised: a long conversation re-renders while a turn streams, and only the streaming text changes. */
+const MarkdownBlock = React.memo(function MarkdownBlock({ text }: { text: string }) {
+  return (
+    <ReactMarkdown remarkPlugins={REMARK_PLUGINS} rehypePlugins={REHYPE_PLUGINS} components={MARKDOWN_COMPONENTS}>
+      {text}
+    </ReactMarkdown>
+  );
+});
+
+/** Memoised: a long conversation re-renders while a turn streams, and only the streaming text changes,
+ * of which only the last block. */
 export const MarkdownRenderer = React.memo(function MarkdownRenderer({ content, className }: MarkdownRendererProps) {
   return (
     <div className={`prose-avionics min-w-0 max-w-full font-sans text-sm leading-relaxed [overflow-wrap:anywhere] ${className || ""}`}>
-      <ReactMarkdown remarkPlugins={REMARK_PLUGINS} rehypePlugins={REHYPE_PLUGINS} components={MARKDOWN_COMPONENTS}>
-        {content}
-      </ReactMarkdown>
+      {splitMarkdownBlocks(content).map((text, index) => (
+        <MarkdownBlock key={index} text={text} />
+      ))}
     </div>
   );
 });

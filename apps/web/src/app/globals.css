@@ -242,6 +242,8 @@ body {
   :where(:root:not(.dark)) .text-neutral-400 { color: #595959; }
   :where(:root:not(.dark)) .text-neutral-300 { color: #595959; }
   :where(:root:not(.dark)) .text-emerald-400 { color: #047857; }
+  /* rose-600 falls under 4.5:1 on the light cards. */
+  :where(:root:not(.dark)) .text-rose-600 { color: #be123c; }
   :where(.dark) .text-neutral-500 { color: #a3a3a3; }
   :where(:root:not(.dark)) .bg-cyan.text-slate-950 { color: #ffffff; }
   .dark .bg-brand.text-white { color: #1a0a03; }
@@ -266,3 +268,32 @@ body {
     font-size: max(16px, 1em) !important;
   }
 }
+
+/* Code colours in the conversation. A code block is dark in both themes, so there is one set,
+   each at 4.5:1 or more on it. */
+.hljs-comment,
+.hljs-quote { color: #94a3b8; font-style: italic; }
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-section,
+.hljs-doctag { color: #c4b5fd; }
+.hljs-string,
+.hljs-regexp,
+.hljs-addition { color: #86efac; }
+.hljs-number,
+.hljs-literal,
+.hljs-symbol,
+.hljs-bullet { color: #fdba74; }
+.hljs-title,
+.hljs-name,
+.hljs-selector-id,
+.hljs-selector-class { color: #7dd3fc; }
+.hljs-type,
+.hljs-built_in,
+.hljs-attr,
+.hljs-attribute,
+.hljs-variable,
+.hljs-template-variable { color: #fde68a; }
+.hljs-meta,
+.hljs-link { color: #f9a8d4; }
+.hljs-deletion { color: #fca5a5; }

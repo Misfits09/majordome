@@ -97,12 +97,13 @@ export function ownPromptEntry(message: OwnUserMessage): FlightLogEntry {
   };
 }
 
+/** The moment of a conversation entry, as `showMoment` reads it: epoch milliseconds in text. */
 export function formatTimestamp(ts?: number | string | null): string {
   if (!ts) return "";
   const num = typeof ts === "string" ? parseInt(ts, 10) : ts;
   if (!num || isNaN(num)) return "";
   const ms = num < 1e11 ? num * 1000 : num;
-  return new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return String(ms);
 }
 
 export function formatEventTime(ts?: number | string | null): string {
@@ -110,7 +111,7 @@ export function formatEventTime(ts?: number | string | null): string {
     const formatted = formatTimestamp(ts);
     if (formatted) return formatted;
   }
-  return new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return String(Date.now());
 }
 
 export function convertHistoryToFlightLogs(

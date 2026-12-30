@@ -8,6 +8,8 @@ import { Field, Select, Textarea } from "./ui/Field";
 import { Badge } from "./ui/Badge";
 import { CHECKBOX_CLASS } from "./ui/checkbox";
 import { useTeams } from "../lib/teams";
+import { copyText } from "../lib/clipboard";
+import { useDialogFocus } from "./ui/useDialogFocus";
 
 interface Member {
   user_id: string;
@@ -77,12 +79,7 @@ export const ShareDialog: React.FC<ShareDialogProps> = ({
     };
   }, [sessionId, adopt]);
 
-  useEffect(() => {
-    dialogRef.current?.focus();
-    const onKey = (event: KeyboardEvent) => event.key === "Escape" && onClose();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  useDialogFocus(dialogRef, true, onClose);
 
   const JSON_HEADERS = { "Content-Type": "application/json" };
 
@@ -145,13 +142,9 @@ export const ShareDialog: React.FC<ShareDialogProps> = ({
     : "";
 
   const copyLink = async () => {
-    try {
-      await navigator.clipboard.writeText(linkUrl);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    } catch {
-      setError("Copy failed; select the link and copy it manually.");
-    }
+    if (!(await copyText(linkUrl))) return;
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
   };
 
   // Portaled to <body>: the header that opens this dialog has a backdrop-filter, which would

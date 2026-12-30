@@ -1,5 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
-import { expectAccessible } from "./support/a11y";
+import { expectPartAccessible } from "./support/accessibility";
 import { API_URL } from "./support/env";
 
 /** A list that cannot be read says so and can be read again; it never passes for an empty one. */
@@ -65,7 +65,7 @@ test.describe("A list that cannot be read", () => {
     await card.getByTestId("mission-runs-toggle").click();
     await expect(card.getByTestId("load-error")).toContainText("The database is away.");
     await expect(card.getByText("No run yet.")).toHaveCount(0);
-    await expectAccessible(page, '[data-testid="load-error"]');
+    await expectPartAccessible(page, '[data-testid="load-error"]');
     api.heal();
     await card.getByRole("button", { name: "Retry" }).click();
     await expect(card.getByText("No run yet.")).toBeVisible();

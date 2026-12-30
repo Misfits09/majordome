@@ -561,7 +561,8 @@ Every version the artifact has had, oldest first.
 
 ### `GET /v1/sessions/{session_id}/attachments`
 
-List the attachments already stored for a session (cockpit reload).
+List the attachments already stored for a session, each with a fresh retrieval token
+(how a reloaded conversation opens the files its messages name).
 
 **Parameters**
 

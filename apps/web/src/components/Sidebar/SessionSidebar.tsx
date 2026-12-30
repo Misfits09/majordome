@@ -49,6 +49,8 @@ import { buttonClass } from "../ui/Button";
 import { SIDE_NAV_TOP_SECTION_GAP } from "../ui/layout";
 import { useSessionSearch } from "../../lib/useSessionSearch";
 import { ago, groupSessions, STATUS_LABEL, statusOf, type SessionStatus } from "../../lib/session-groups";
+import { copyText } from "../../lib/clipboard";
+import { isComposing } from "../../lib/composing";
 
 interface SessionSidebarProps {
   onSelectSession?: (session: SessionData) => void;
@@ -92,6 +94,7 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({ onSelectSession 
     if (!(await renameSession(sessionId, title))) updateSessionTitle(sessionId, previous);
   };
   const [clearError, setClearError] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const [confirm, confirmDialog] = useConfirm();
   const serverMatches = useSessionSearch(query, { archived: showArchived, scope: sessionsScope });
   const { data: authSession } = useSession();
@@ -135,8 +138,11 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({ onSelectSession 
     });
     if (confirmed) {
       const remaining = sessions.filter((s) => s.session_id !== sessionId);
-      await deleteSession(sessionId);
-      if (session?.session_id === sessionId) {
+      setDeleteError(null);
+      const refusal = await deleteSession(sessionId);
+      if (refusal) {
+        setDeleteError(refusal);
+      } else if (session?.session_id === sessionId) {
         if (remaining.length > 0) {
           router.push(`/chat/${remaining[0].session_id}`);
         } else {
@@ -471,6 +477,15 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({ onSelectSession 
             )}
           </div>
 
+          {deleteError && (
+            <p role="alert" data-testid="delete-session-error" className="flex items-start gap-2 border-t border-surface-border px-3 py-2 text-[12px] text-rose-700 dark:text-rose-300">
+              <span className="min-w-0 flex-1">{deleteError}</span>
+              <button type="button" aria-label="Dismiss" onClick={() => setDeleteError(null)} className="shrink-0 rounded px-1 hover:bg-surface-elevated">
+                ×
+              </button>
+            </p>
+          )}
+
           {/* Navigation footer: the places outside the conversation */}
           <div className="space-y-1 border-t border-surface-border bg-surface-sidebar/50 p-2">
             <div className="grid grid-cols-2 gap-1">
@@ -590,6 +605,15 @@ const SessionRow: React.FC<SessionRowProps> = ({ session: s, selected, showOwner
         e.preventDefault();
         onMenu(e.clientX, e.clientY);
       }}
+      // One tab stop a conversation: the arrows reach its buttons, Shift+F10 its menu.
+      aria-keyshortcuts="ArrowRight Shift+F10"
+      onKeyDown={(e) => {
+        if (renaming || (e.key !== "ArrowRight" && e.key !== "ArrowLeft")) return;
+        e.preventDefault();
+        const stops = [e.currentTarget, ...e.currentTarget.querySelectorAll<HTMLElement>("button")];
+        const at = stops.indexOf(document.activeElement as HTMLElement);
+        stops[Math.max(0, Math.min(stops.length - 1, at + (e.key === "ArrowRight" ? 1 : -1)))].focus();
+      }}
       className={`group flex items-center justify-between rounded-md px-2.5 py-1.5 text-xs transition-colors ${
         selected ? NAV_ACTIVE_CLASSES : "text-neutral-700 hover:bg-surface-card hover:text-foreground dark:text-neutral-300 dark:hover:text-neutral-100"
       }`}
@@ -613,6 +637,7 @@ const SessionRow: React.FC<SessionRowProps> = ({ session: s, selected, showOwner
                     title={`Open in ${binding.label}`}
                     aria-label={`Open in ${binding.label}`}
                     data-testid="open-thread-from-row"
+                    tabIndex={-1}
                     onClick={(e) => {
                       e.preventDefault();
                       e.stopPropagation();
@@ -647,6 +672,7 @@ const SessionRow: React.FC<SessionRowProps> = ({ session: s, selected, showOwner
                 maxLength={120}
                 onClick={(e) => e.preventDefault()}
                 onKeyDown={(e) => {
+                  if (isComposing(e)) return;
                   if (e.key === "Enter") onRenamed(e.currentTarget.value);
                   if (e.key === "Escape") onRenamed(null);
                 }}
@@ -670,10 +696,11 @@ const SessionRow: React.FC<SessionRowProps> = ({ session: s, selected, showOwner
           {detail && <div className="truncate text-[11px] font-normal text-neutral-500 dark:text-neutral-400">{detail}</div>}
         </div>
       </div>
-      <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
+      <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100">
         <button
           type="button"
           data-testid="pin-session-btn"
+          tabIndex={-1}
           aria-label={s.is_pinned ? "Unpin session" : "Pin session"}
           title={s.is_pinned ? "Unpin session" : "Pin session"}
           onClick={(e) => onFlag(e, s.session_id, { is_pinned: !s.is_pinned })}
@@ -684,6 +711,7 @@ const SessionRow: React.FC<SessionRowProps> = ({ session: s, selected, showOwner
         <button
           type="button"
           data-testid="archive-session-btn"
+          tabIndex={-1}
           aria-label={s.is_archived ? "Unarchive session" : "Archive session"}
           title={s.is_archived ? "Unarchive session" : "Archive session"}
           onClick={(e) => onFlag(e, s.session_id, { is_archived: !s.is_archived })}
@@ -694,6 +722,7 @@ const SessionRow: React.FC<SessionRowProps> = ({ session: s, selected, showOwner
         <button
           type="button"
           data-testid="delete-session-btn"
+          tabIndex={-1}
           aria-label="Delete session"
           title="Delete session"
           onClick={(e) => onDelete(e, s.session_id)}
@@ -757,7 +786,7 @@ const SessionContextMenu: React.FC<{
           role="menuitem"
           type="button"
           className={item}
-          onClick={() => void navigator.clipboard?.writeText(`${window.location.origin}/chat/${session.session_id}`)}
+          onClick={() => void copyText(`${window.location.origin}/chat/${session.session_id}`)}
         >
           <Copy className="h-3.5 w-3.5" /> Copy link
         </button>

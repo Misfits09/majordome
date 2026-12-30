@@ -257,7 +257,9 @@ function GitHubSettingsContent() {
                 <button
                   type="button"
                   onClick={() => setShowPat(!showPat)}
-                  className="absolute right-3 top-2 text-neutral-400 hover:text-white"
+                  aria-label={showPat ? "Hide the token" : "Show the token"}
+                  aria-pressed={showPat}
+                  className="absolute right-3 top-2 text-neutral-500 hover:text-foreground"
                 >
                   {showPat ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
                 </button>

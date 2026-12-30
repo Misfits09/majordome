@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { test, expect, type Page } from "@playwright/test";
 import { API_URL } from "./support/env";
+import { expectAccessibleInBothThemes, PHONE } from "./support/accessibility";
 
 /**
  * Attachment upload flow.
@@ -216,5 +217,37 @@ test.describe("Attachment upload", () => {
     await expect(page.getByText(/Could not send with attachments/)).toBeVisible();
     await expect(page.getByTestId("attachment-chip").filter({ hasText: "payload.exe" })).toBeVisible();
     await expect(page).not.toHaveURL(/\/chat\/session_/);
+  });
+
+  test("a sent file is still named and opened after a reload, and in a fork", async ({ page, request }) => {
+    const sessionId = await createSession(request, "Files that stay");
+    await openLoadedSession(page, sessionId, "bootstrap turn");
+    await page.getByTestId("attachment-input").setInputFiles({ name: "init.sql", mimeType: "text/plain", buffer: Buffer.from("select 1;") });
+    await expect(page.getByTestId("attachment-chip").filter({ hasText: "init.sql" })).toHaveAttribute("data-status", "ready");
+    await page.getByTestId("instruction-input").fill("read this file");
+    await page.getByTestId("ignite-button").click();
+    await expect(page.getByTestId("flight-log-stream")).toContainText("read this file");
+    await expect(page.getByTestId("fork-from-here").last()).toBeVisible();
+
+    const opens = async () => {
+      const download = page.waitForEvent("download");
+      await page.getByRole("button", { name: "Download init.sql" }).click();
+      const saved = await download;
+      expect(saved.suggestedFilename()).toBe("init.sql");
+      const content = await (await saved.createReadStream()).toArray();
+      expect(Buffer.concat(content).toString()).toBe("select 1;");
+    };
+    await opens();
+    await page.reload();
+    await opens();
+
+    await page.getByTestId("fork-from-here").last().click();
+    await expect(page).not.toHaveURL(new RegExp(sessionId));
+    await expect(page.getByTestId("user-message").filter({ hasText: "read this file" })).toBeVisible();
+    await opens();
+
+    await page.setViewportSize(PHONE);
+    await expect(page.getByRole("button", { name: "Download init.sql" })).toBeVisible();
+    await expectAccessibleInBothThemes(page);
   });
 });

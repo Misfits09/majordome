@@ -89,7 +89,8 @@ export interface SessionsSlice {
     files?: File[]
   ) => Promise<SessionData | null>;
   createSession: (title?: string, agentId?: string) => Promise<SessionData | null>;
-  deleteSession: (sessionId: string) => Promise<boolean>;
+  /** Null once deleted, else what the server said, for the person to read. */
+  deleteSession: (sessionId: string) => Promise<string | null>;
   /** Deletes every session the caller owns; null when the API refused. */
   resetAllSessions: () => Promise<SessionData | null>;
   updateSessionTitle: (sessionId: string, newTitle: string) => void;

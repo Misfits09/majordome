@@ -4,6 +4,7 @@ import React, { useCallback, useState } from "react";
 import { RotateCcw, Save } from "lucide-react";
 import { getJson, UNREACHABLE, useLoad } from "../lib/useLoad";
 import { LoadError } from "./ui/LoadError";
+import { formatMoment } from "../lib/time";
 
 interface Checkpoint {
   name: string;
@@ -22,7 +23,8 @@ export const CheckpointsPanel: React.FC<{ sessionId: string }> = ({ sessionId })
     [sessionId],
   );
   const { data, error, reload } = useLoad(load);
-  const available = data ? Boolean(data.available) : true;
+  // null until the server has said: nothing is offered that may be taken away under the focus.
+  const available = data ? Boolean(data.available) : null;
   const checkpoints = data?.checkpoints ?? [];
 
   const call = async (url: string, body: unknown, success: (answer: { saved_as?: string }) => string) => {
@@ -65,7 +67,7 @@ export const CheckpointsPanel: React.FC<{ sessionId: string }> = ({ sessionId })
           <Save className="w-3 h-3" /> Save now
         </button>
       </div>
-      {!available && (
+      {available === false && (
         <p className="text-[12px] text-neutral-500">
           Available once the sandbox is running a git workspace.
         </p>
@@ -85,7 +87,7 @@ export const CheckpointsPanel: React.FC<{ sessionId: string }> = ({ sessionId })
           >
             <span className="truncate" title={`${c.name} @ ${c.sha}`}>
               {c.name.replace("majordome-checkpoint-", "#")} ·{" "}
-              {new Date(c.created_at * 1000).toLocaleTimeString()}
+              {formatMoment(c.created_at * 1000)}
             </span>
             {confirming === c.name ? (
               <span className="flex gap-1">
@@ -101,7 +103,7 @@ export const CheckpointsPanel: React.FC<{ sessionId: string }> = ({ sessionId })
                         `Files restored.${saved_as ? ` What they were is saved in ${saved_as}.` : ""}`,
                     )
                   }
-                  className="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-200 cursor-pointer"
+                  className="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-800 dark:text-amber-200 cursor-pointer"
                 >
                   Restore files
                 </button>
@@ -129,7 +131,7 @@ export const CheckpointsPanel: React.FC<{ sessionId: string }> = ({ sessionId })
         ))}
       </ul>
       {message && (
-        <p role="status" className="text-[12px] text-sky-300">
+        <p role="status" className="text-[12px] text-sky-800 dark:text-sky-300">
           {message}
         </p>
       )}

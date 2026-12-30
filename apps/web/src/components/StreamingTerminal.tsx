@@ -25,6 +25,7 @@ export const StreamingTerminal: React.FC<{ collapsed?: boolean; onToggle?: () =>
 
   useEffect(() => {
     let isMounted = true;
+    let observer: ResizeObserver | null = null;
 
     async function initXterm() {
       if (!terminalRef.current || xtermInstanceRef.current) return;
@@ -75,21 +76,19 @@ export const StreamingTerminal: React.FC<{ collapsed?: boolean; onToggle?: () =>
       writtenRef.current = initial.terminalBase + initial.terminalLogs.length;
       epochRef.current = initial.terminalEpoch;
 
-      const handleResize = () => {
-        try {
-          fitAddon.fit();
-        } catch {
-          // Ignore resize errors when unmounted
-        }
-      };
-
-      window.addEventListener("resize", handleResize);
+      // The panel is resized by dragging it, by the panels beside it and by the window alike.
+      observer = new ResizeObserver(([entry]) => {
+        // Hidden (the Shell tab, a collapsed terminal), there is no size to fit.
+        if (entry.contentRect.width > 0 && entry.contentRect.height > 0) fitAddon.fit();
+      });
+      observer.observe(terminalRef.current);
     }
 
     initXterm();
 
     return () => {
       isMounted = false;
+      observer?.disconnect();
       if (xtermInstanceRef.current) {
         xtermInstanceRef.current.dispose();
         xtermInstanceRef.current = null;
@@ -141,7 +140,7 @@ export const StreamingTerminal: React.FC<{ collapsed?: boolean; onToggle?: () =>
           </button>
         )}
       </div>
-      <div ref={terminalRef} className={`flex-1 p-2 overflow-hidden ${tab === "agent" && !collapsed ? "" : "hidden"}`} />
+      <div ref={terminalRef} data-testid="agent-terminal" className={`flex-1 p-2 overflow-hidden ${tab === "agent" && !collapsed ? "" : "hidden"}`} />
       <div className={`flex-1 min-h-0 ${tab === "shell" && !collapsed ? "" : "hidden"}`}>
         <InteractiveTerminal active={tab === "shell"} />
       </div>

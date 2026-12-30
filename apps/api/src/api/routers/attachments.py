@@ -8,6 +8,8 @@ attachment id can never be used to read another tenant's bytes.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from dataclasses import replace
 from typing import Annotated, Any
 
 from fastapi import APIRouter, File, HTTPException, Request, UploadFile
@@ -21,6 +23,7 @@ from api.services.attachments import (
     record_response,
 )
 from api.services.untrusted_content import untrusted_response
+from specifications.interfaces.llm import ChatMessage
 from specifications.interfaces.session import SessionStoreProtocol
 
 router = APIRouter(prefix="/v1", tags=["Attachments"])
@@ -50,7 +53,7 @@ class AttachmentListResponse(BaseModel):
     attachments: list[AttachmentResponse]
 
 
-def _get_attachment_service(request: Request) -> AttachmentService:
+def get_attachment_service(request: Request) -> AttachmentService:
     """Return the app-wide service, lazily constructing it when main.py did not wire one.
 
     Lazy construction keeps the router self-sufficient for tests and E2E (where no
@@ -64,6 +67,28 @@ def _get_attachment_service(request: Request) -> AttachmentService:
         )
         request.app.state.attachment_service = service
     return service
+
+
+async def with_file_ids(
+    request: Request, session_id: str, org_id: str, messages: Sequence[ChatMessage]
+) -> list[ChatMessage]:
+    """``messages`` with an id for each file named without one: a document recorded before its
+    reference carried the id is found by name and size among the session's records."""
+    if all(file.get("id") for m in messages for file in m.files or []):
+        return list(messages)
+    records = await get_attachment_service(request).list_for_session(session_id, org_id)
+
+    def named(message: ChatMessage, file: dict[str, Any]) -> dict[str, Any]:
+        # Oldest first: the last one uploaded by the time of the message is the one it sent.
+        ids = [
+            r.id
+            for r in records
+            if (r.name, r.size) == (file.get("name"), file.get("size"))
+            and r.created_at <= message.created_at
+        ]
+        return file if file.get("id") or not ids else {**file, "id": ids[-1]}
+
+    return [replace(m, files=[named(m, f) for f in m.files]) if m.files else m for m in messages]
 
 
 async def _require_session(request: Request, session_id: str, *, require_write: bool) -> Any:
@@ -85,7 +110,7 @@ async def upload_session_attachment(
 ) -> AttachmentResponse:
     """Validate and store one uploaded file for the current turn."""
     record = await _require_session(request, session_id, require_write=True)
-    service = _get_attachment_service(request)
+    service = get_attachment_service(request)
     try:
         stored = await service.store(
             session_id=session_id,
@@ -116,7 +141,7 @@ async def download_session_attachment(
 ) -> Response:
     """Signed retrieval of an attachment's bytes for a preview or download."""
     record = await _require_session(request, session_id, require_write=False)
-    service = _get_attachment_service(request)
+    service = get_attachment_service(request)
     if not service.verify_token(token, attachment_id, record.tenant_org_id):
         raise HTTPException(status_code=403, detail="Invalid or expired attachment token")
     stored = await service.get(attachment_id, record.tenant_org_id)
@@ -134,13 +159,15 @@ async def list_session_attachments(
     session_id: str,
     request: Request,
 ) -> AttachmentListResponse:
-    """List the attachments already stored for a session (cockpit reload)."""
+    """List the attachments already stored for a session, each with a fresh retrieval token
+    (how a reloaded conversation opens the files its messages name)."""
     record = await _require_session(request, session_id, require_write=False)
-    service = _get_attachment_service(request)
+    service = get_attachment_service(request)
     records = await service.list_for_session(session_id, record.tenant_org_id)
     attachments = [
         AttachmentResponse(
             **record_response(stored, await service.preview_data_url(stored)),
+            retrieval_token=service.issue_token(stored.id, stored.org_id),
         )
         for stored in records
     ]

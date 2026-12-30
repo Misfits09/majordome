@@ -22,7 +22,8 @@ import os
 import re
 import time
 import uuid
-from dataclasses import dataclass
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -357,6 +358,36 @@ class AttachmentService:
                 if model is not None:
                     model.workspace_path = path
 
+    # -- forks -------------------------------------------------------------------
+
+    async def records_for_fork(
+        self, session_id: str, fork_id: str, org_id: str, attachment_ids: set[str]
+    ) -> dict[str, AttachmentRecord]:
+        """By their id in ``session_id``, the records a fork needs for the files its messages
+        name: the same bytes under the fork's own ids, to keep once the fork exists. Each keeps
+        its date, so that it expires with the file it came from."""
+        if not attachment_ids:
+            return {}
+        return {
+            record.id: replace(
+                record,
+                id=f"att_{uuid.uuid4().hex[:16]}",
+                session_id=fork_id,
+                workspace_path=_workspace_path(record.sha256, record.name),
+            )
+            for record in await self.list_for_session(session_id, org_id)
+            if record.id in attachment_ids
+        }
+
+    async def keep_fork_records(self, records: Sequence[AttachmentRecord]) -> None:
+        """Keep them, and give the fork's sandbox the files if it already runs."""
+        for record in records:
+            await self._persist(record)
+        if records:
+            await self.copy_to_sandbox(
+                records[0].session_id, records[0].session_id, records[0].org_id
+            )
+
     # -- persistence -----------------------------------------------------------
 
     def _model_to_record(self, model: AttachmentModel) -> AttachmentRecord:
@@ -507,6 +538,7 @@ class AttachmentService:
         return AttachmentRef(
             name=record.name,
             mime=record.mime,
+            attachment_id=record.id,
             sha256=record.sha256,
             size=record.size,
             workspace_path=record.workspace_path,
@@ -561,7 +593,12 @@ class AttachmentService:
         """A data URL for image previews; ``None`` when the bytes are not an image."""
         if record.mime not in IMAGE_MIME_TYPES:
             return None
-        data = await self._read_blob(record)
+        try:
+            data = await self._read_blob(record)
+        except AttachmentError:
+            # Its bytes are gone (expired): the record is still listed.
+            logger.warning("No preview for %s: its bytes are unavailable", record.id)
+            return None
         encoded = base64.b64encode(data).decode("ascii")
         return f"data:{record.mime};base64,{encoded}"
 

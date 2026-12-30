@@ -54,7 +54,7 @@ export function UserHeaderCapsule() {
         onClick={() => setOpen((value) => !value)}
         className="flex items-center gap-1.5 rounded-lg p-1 transition-colors hover:bg-surface-elevated"
       >
-        <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-brand/40 bg-brand/20 text-xs font-bold text-brand">
+        <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-brand/40 bg-brand/20 text-xs font-bold text-orange-800 dark:text-brand">
           {userInitials}
         </div>
         <div className="hidden min-w-0 flex-col text-left md:flex">

@@ -9,8 +9,8 @@ import type {
   SessionData,
 } from "../../types/mission";
 import { NO_GATES } from "./gates";
-import { convertHistoryToFlightLogs, earlierEntries, ownPromptEntry, unrecordedPrompts, usableDefaultAgent } from "./helpers";
-import { hearUpdate, readSessions, withUpdate } from "./listing";
+import { convertHistoryToFlightLogs, earlierEntries, formatEventTime, ownPromptEntry, unrecordedPrompts, usableDefaultAgent } from "./helpers";
+import { hearDelete, hearUpdate, readSessions, refreshedList, withUpdate } from "./listing";
 import type { MissionStore, SessionsScope, SessionsSlice, SessionsView } from "./types";
 
 // Listing requests overlap (switching scope or the archived view while a CLEAR re-lists): only
@@ -337,6 +337,9 @@ export const createSessionsSlice: StateCreator<MissionStore, [], [], SessionsSli
   refreshSessionStatuses: async () => {
     const { sessionsIncludeArchived, sessionsScope, sessionsView } = get();
     const ticket = latestListing;
+    // Only what was shown when the list was asked for can be missing from it: a conversation
+    // created since is not one that was deleted.
+    const shown = new Set(get().sessions.map((s) => s.session_id));
     try {
       const params = listingParams(sessionsScope, sessionsView);
       if (sessionsIncludeArchived) params.set("archived", "true");
@@ -344,11 +347,7 @@ export const createSessionsSlice: StateCreator<MissionStore, [], [], SessionsSli
       // An explicit listing started meanwhile (another scope, a reload) wins.
       if (ticket !== latestListing || !page) return;
       set((state) => {
-        const listed = new Set(page.sessions.map((s) => s.session_id));
-        // The first page in the server's order, then the pages already loaded further down: a
-        // refresh must not forget "load more".
-        const loadedLater = state.sessions.filter((s) => !listed.has(s.session_id));
-        const sessions = [...page.sessions, ...loadedLater];
+        const sessions = refreshedList(state.sessions, page, shown);
         // The cache seeds the next page load, which opens on the person's own sessions.
         if (state.sessionsScope === "mine" && state.sessionsView === "personal") writeCachedSessions(sessions);
         return { sessions };
@@ -460,7 +459,7 @@ export const createSessionsSlice: StateCreator<MissionStore, [], [], SessionsSli
           id: promptMessageId,
           role: "USER",
           content: cleanPrompt,
-          timestamp: new Date().toLocaleTimeString(),
+          timestamp: formatEventTime(),
           messageId: promptMessageId,
           authorUserId: null,
         },
@@ -581,31 +580,27 @@ export const createSessionsSlice: StateCreator<MissionStore, [], [], SessionsSli
     }
   },
   deleteSession: async (sessionId: string) => {
+    const failed = "The conversation could not be deleted. Check your connection and try again.";
+    let res: Response;
     try {
-      const res = await fetch(`/v1/sessions/${sessionId}`, {
-        method: "DELETE",
-        signal: AbortSignal.timeout(8000),
-      });
-      if (res.ok) {
-        const current = get().session;
-        const remaining = get().sessions.filter((s) => s.session_id !== sessionId);
-        set({
-          sessions: remaining,
-          session: current?.session_id === sessionId ? (remaining[0] || null) : current,
-        });
-        return true;
-      }
+      // Its sandbox is torn down before the server answers.
+      res = await fetch(`/v1/sessions/${sessionId}`, { method: "DELETE", signal: AbortSignal.timeout(60000) });
     } catch {
-      // Optimistic local deletion
-      const current = get().session;
-      const remaining = get().sessions.filter((s) => s.session_id !== sessionId);
-      set({
-        sessions: remaining,
-        session: current?.session_id === sessionId ? (remaining[0] || null) : current,
-      });
-      return true;
+      // Whether it went through is unknown: the list says, not this page.
+      void get().refreshSessionStatuses();
+      return failed;
     }
-    return false;
+    // Already gone (deleted in another tab) is what was asked for.
+    if (!res.ok && res.status !== 404) return detailOf(res, failed);
+    hearDelete(sessionId);
+    forgetSession(sessionId);
+    const current = get().session;
+    const remaining = get().sessions.filter((s) => s.session_id !== sessionId);
+    set({
+      sessions: remaining,
+      session: current?.session_id === sessionId ? (remaining[0] || null) : current,
+    });
+    return null;
   },
   resetAllSessions: async () => {
     try {

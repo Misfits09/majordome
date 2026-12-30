@@ -10,6 +10,7 @@ import { OutboundWebhookRow, type Webhook } from "./OutboundWebhookRow";
 import { useDelete } from "../../lib/useDelete";
 import { LoadError } from "../ui/LoadError";
 import { getJson, useLoad } from "../../lib/useLoad";
+import { copyText } from "../../lib/clipboard";
 
 const EVENTS: { value: string; label: string }[] = [
   { value: "turn.completed", label: "A turn completed" },
@@ -109,7 +110,7 @@ export const OutboundWebhooksPanel: React.FC = () => {
           <div className="font-medium text-foreground">Signing secret (shown once)</div>
           <div className="flex items-center gap-2">
             <code className="break-all">{secret}</code>
-            <button type="button" aria-label="Copy the secret" onClick={() => navigator.clipboard?.writeText(secret)}>
+            <button type="button" aria-label="Copy the secret" onClick={() => void copyText(secret)}>
               <Copy className="h-3.5 w-3.5" aria-hidden="true" />
             </button>
           </div>

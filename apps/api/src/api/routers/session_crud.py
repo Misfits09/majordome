@@ -32,6 +32,7 @@ from api.models import (
     ShareSessionRequest,
     UpdateSessionRequest,
 )
+from api.routers.attachments import with_file_ids
 from api.services.agent_access import AgentAccessDenied, require_usable_agent
 from api.services.audit import AuditService
 from api.services.default_agent import resolve_default_agent
@@ -276,17 +277,18 @@ async def get_session(
 
     history = record.conversation_history or []
     total = len(history)
-    if tail is not None:
-        sliced, has_older = slice_history_tail(history, tail=tail)
-        if has_older:
-            return _to_response(
-                record,
-                history_override=sliced,
-                has_older_history=True,
-                total_messages=total,
-                user_turns_before=user_turns_in(history[: total - len(sliced)]),
-            )
-    return _to_response(record, total_messages=total)
+    sliced, has_older = (
+        slice_history_tail(history, tail=tail) if tail is not None else (history, False)
+    )
+    return _to_response(
+        record,
+        history_override=await with_file_ids(
+            request, session_id, record.tenant_org_id, sliced if has_older else history
+        ),
+        has_older_history=has_older,
+        total_messages=total,
+        user_turns_before=user_turns_in(history[: total - len(sliced)]) if has_older else 0,
+    )
 
 
 @router.get("/sessions/{session_id}/messages", response_model=SessionMessagesPage)
@@ -312,7 +314,7 @@ async def get_session_messages(
     end = before_index if before_index is not None else total
     end = max(0, min(end, total))
     start = max(0, end - limit)
-    slice_items = history[start:end]
+    slice_items = await with_file_ids(request, session_id, record.tenant_org_id, history[start:end])
     formatted = [
         {
             "role": m.role,

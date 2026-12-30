@@ -7,6 +7,7 @@ import { filesLeftBehind, laterTurns, rewindSession } from "../lib/turns";
 import type { AttachmentInfo } from "../types/mission";
 import { Button } from "./ui/Button";
 import { useConfirm } from "./ui/ConfirmDialog";
+import { isComposing } from "../lib/composing";
 
 const BUTTON = "cursor-pointer rounded-md p-1.5 text-neutral-600 hover:bg-surface-elevated hover:text-foreground disabled:opacity-50 dark:text-neutral-400";
 
@@ -227,7 +228,7 @@ export const AnswerActions: React.FC<{
             placeholder="What was wrong? (optional)"
             value={comment}
             onChange={(e) => setComment(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && void rate("down", comment)}
+            onKeyDown={(e) => e.key === "Enter" && !isComposing(e) && void rate("down", comment)}
             className="w-48 rounded border border-border bg-surface-base px-1.5 py-0.5 text-xs"
           />
           <button type="button" onClick={() => void rate("down", comment)} className="rounded border border-border px-1.5 py-0.5 text-xs">

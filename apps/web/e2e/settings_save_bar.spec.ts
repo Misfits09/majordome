@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { expectAccessible } from "./support/a11y";
+import { expectPartAccessible } from "./support/accessibility";
 import { API_URL } from "./support/env";
 
 test.describe("Settings: one save bar, search and grouped fields", () => {
@@ -71,7 +71,7 @@ test.describe("Settings: one save bar, search and grouped fields", () => {
     await expect(field).toHaveValue("42");
     await page.getByTestId("settings-default-budgets-max_turn_cost_usd").click();
     await expect(page.getByTestId("settings-reverted-budgets-max_turn_cost_usd")).toBeVisible();
-    await expectAccessible(page, '[data-testid="settings-form-budgets"]');
+    await expectPartAccessible(page, '[data-testid="settings-form-budgets"]');
     await page.getByTestId("settings-save-all").click();
     await expect(page.getByRole("status").filter({ hasText: "All changes saved" })).toBeVisible();
     await page.reload();

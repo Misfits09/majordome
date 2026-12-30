@@ -1671,8 +1671,9 @@ _DOMAINS: dict[str, tuple[SettingSpec, ...]] = {
             False,
             "member",
             _TURN_ATTENTION,
-            "Show a browser notification when a turn ends, or waits for an approval or an answer, "
-            "while its tab is in the background. The browser asks for permission once.",
+            "Show a browser notification when a turn of one of your conversations ends, or waits "
+            "for an approval or an answer, while you are not looking at it. The browser asks for "
+            "permission when you switch this on.",
             label="Browser notifications",
         ),
         _spec(
@@ -1681,8 +1682,8 @@ _DOMAINS: dict[str, tuple[SettingSpec, ...]] = {
             False,
             "member",
             _TURN_ATTENTION,
-            "Play a short sound when a turn ends, or waits for an approval or an answer, while its "
-            "tab is in the background.",
+            "Play a short sound when a turn of one of your conversations ends, or waits for an "
+            "approval or an answer, while you are not looking at it.",
             label="Notification sound",
         ),
     ),

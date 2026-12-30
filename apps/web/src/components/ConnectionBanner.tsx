@@ -7,11 +7,13 @@ import { signInUrl } from "../lib/return-path";
 
 /** How long the live connection may be down before the banner says so (a reconnect is usually faster). */
 const GRACE_MS = 1500;
+/** The same for a conversation whose connection never opened: a first one takes longer. */
+const FIRST_GRACE_MS = 5000;
 
 /**
  * Says when the live view is not receiving updates: "Offline" while the browser has no
- * network, "Reconnecting…" while the socket retries. Hidden until the socket has connected
- * once, so opening a session does not flash it. A connection the server refused is not retried:
+ * network, "Reconnecting…" while the socket retries. Opening a session does not flash it: a
+ * first connection is given longer. A connection the server refused is not retried:
  * the banner says why at once, and how to go on.
  */
 const BANNER =
@@ -40,8 +42,7 @@ export const ConnectionBanner: React.FC = () => {
       setVisible(false);
       return;
     }
-    if (!everConnected) return;
-    const timer = setTimeout(() => setVisible(true), GRACE_MS);
+    const timer = setTimeout(() => setVisible(true), everConnected ? GRACE_MS : FIRST_GRACE_MS);
     return () => clearTimeout(timer);
   }, [connected, everConnected]);
 

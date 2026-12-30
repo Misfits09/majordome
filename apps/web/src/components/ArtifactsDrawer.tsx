@@ -12,6 +12,7 @@ import {
   Code2,
   FileCode,
 } from "lucide-react";
+import { copyText } from "../lib/clipboard";
 
 export const ArtifactsPanel: React.FC = () => {
   const session = useMissionStore((s) => s.session);
@@ -118,9 +119,8 @@ export const ArtifactsPanel: React.FC = () => {
     };
   }, [selectedId, sessionId, currentVersion]);
 
-  const handleCopy = () => {
-    if (selectedContent) {
-      navigator.clipboard.writeText(selectedContent);
+  const handleCopy = async () => {
+    if (selectedContent && (await copyText(selectedContent))) {
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     }

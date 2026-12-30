@@ -22,6 +22,7 @@ import { ComposerHints } from "./composer/ComposerHints";
 import { ModelKeyNotice } from "./composer/ModelKeyNotice";
 import { IconButton } from "./ui/IconButton";
 import { mentionAt, useMentions, type MentionItem } from "./composer/useMentions";
+import { isComposing } from "../lib/composing";
 
 interface IgnitionConsoleProps {
   onIgnite: (
@@ -163,7 +164,6 @@ export const IgnitionConsole: React.FC<IgnitionConsoleProps> = ({
   }, [prompt]);
 
   const {
-    flightLog,
     isExecuting,
     appendOwnUserMessage,
     session,
@@ -187,7 +187,7 @@ export const IgnitionConsole: React.FC<IgnitionConsoleProps> = ({
     pendingMessages,
     addPendingMessage,
   } = useMissionStore(
-    useShallow((state) => ({ flightLog: state.flightLog, isExecuting: state.isExecuting, appendOwnUserMessage: state.appendOwnUserMessage, session: state.session, clearReasoning: state.clearReasoning, setIsExecuting: state.setIsExecuting, setStatusMessage: state.setStatusMessage, selectedModel: state.selectedModel, availableModels: state.availableModels, activeAgent: state.activeAgent, availableAgents: state.availableAgents, inferenceMode: state.inferenceMode, selectAgent: state.selectAgent, selectDirectModel: state.selectDirectModel, suggestedFollowup: state.suggestedFollowup, setSuggestedFollowup: state.setSuggestedFollowup, pendingAttachments: state.pendingAttachments, attachmentError: state.attachmentError, uploadAttachment: state.uploadAttachment, removeAttachment: state.removeAttachment, clearAttachments: state.clearAttachments, pendingMessages: state.pendingMessages, addPendingMessage: state.addPendingMessage }))
+    useShallow((state) => ({ isExecuting: state.isExecuting, appendOwnUserMessage: state.appendOwnUserMessage, session: state.session, clearReasoning: state.clearReasoning, setIsExecuting: state.setIsExecuting, setStatusMessage: state.setStatusMessage, selectedModel: state.selectedModel, availableModels: state.availableModels, activeAgent: state.activeAgent, availableAgents: state.availableAgents, inferenceMode: state.inferenceMode, selectAgent: state.selectAgent, selectDirectModel: state.selectDirectModel, suggestedFollowup: state.suggestedFollowup, setSuggestedFollowup: state.setSuggestedFollowup, pendingAttachments: state.pendingAttachments, attachmentError: state.attachmentError, uploadAttachment: state.uploadAttachment, removeAttachment: state.removeAttachment, clearAttachments: state.clearAttachments, pendingMessages: state.pendingMessages, addPendingMessage: state.addPendingMessage }))
   );
   const setReasoningEffort = useMissionStore((state) => state.setReasoningEffort);
   const readOnlyReason = useMissionStore((state) => state.readOnlyReason);
@@ -289,7 +289,8 @@ export const IgnitionConsole: React.FC<IgnitionConsoleProps> = ({
     // next turn when it cannot): the running turn's state is left as it is.
     if (!isExecuting) {
       // Rocky flies from the Run button to the conversation on its first message
-      const hasUserMessages = flightLog.some((e) => e.role === "USER");
+      // Read now: subscribing to the log would redraw the composer at every streamed fragment.
+      const hasUserMessages = useMissionStore.getState().flightLog.some((e) => e.role === "USER");
       if (!hasUserMessages) {
         const run = document.querySelector('[data-testid="ignite-button"]')?.getBoundingClientRect();
         if (run) launchAnimation({ x: run.left + run.width / 2, y: run.top + run.height / 2 });
@@ -343,8 +344,18 @@ export const IgnitionConsole: React.FC<IgnitionConsoleProps> = ({
     clearAttachments();
   };
 
+  // A new conversation is there to be written in. Not on a touch screen, where focusing would
+  // raise the keyboard over the page.
+  // The terminal's epoch moves with each new conversation, and not when the draft's agent, model
+  // or mode is chosen: that must not pull the focus out of where the person is.
+  const newConversation = useMissionStore((state) => (state.session?.is_draft ? state.terminalEpoch : null));
+  useEffect(() => {
+    if (newConversation !== null && window.matchMedia("(pointer: fine)").matches) textareaRef.current?.focus();
+  }, [newConversation]);
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     // Tab key: Autocomplete LLM-suggested follow-up question into composer
+    if (isComposing(e)) return;
     if (e.key === "Tab" && !prompt && suggestedFollowup && !isExecuting) {
       e.preventDefault();
       setPrompt(suggestedFollowup);
@@ -458,7 +469,7 @@ export const IgnitionConsole: React.FC<IgnitionConsoleProps> = ({
                 data-status={att.status}
                 className={`group flex items-center gap-2 pl-1.5 pr-1 py-1 rounded-xl border text-xs ${
                   att.status === "error"
-                    ? "border-rose-500/40 bg-rose-500/10 text-rose-300"
+                    ? "border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300"
                     : att.status === "uploading"
                     ? "border-border bg-surface text-muted-foreground"
                     : "border-border bg-surface text-foreground"
@@ -566,6 +577,7 @@ export const IgnitionConsole: React.FC<IgnitionConsoleProps> = ({
           )}
           <textarea
             ref={textareaRef}
+            id="instruction-input"
             data-testid="instruction-input"
             readOnly={loading || readOnlyReason !== null}
             aria-busy={loading}

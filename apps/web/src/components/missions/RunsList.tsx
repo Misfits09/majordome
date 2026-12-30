@@ -10,8 +10,9 @@ import { deliveryLabel, RUN_FILTERS, runIsOpen, RUNS_PER_PAGE, sourceLabel, type
 import { RunDialog, type RunRequest } from "./RunDialog";
 import { LoadError } from "../ui/LoadError";
 import { getJson, useLoad } from "../../lib/useLoad";
+import { formatMoment } from "../../lib/time";
 
-export const formatTime = (epoch: number | null) => (epoch ? new Date(epoch * 1000).toLocaleString() : "—");
+export const formatTime = (epoch: number | null) => (epoch ? formatMoment(epoch * 1000) : "—");
 
 const STATUS_TONE: Record<string, BadgeTone> = {
   scheduled: "neutral",

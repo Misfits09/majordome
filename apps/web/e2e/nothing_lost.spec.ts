@@ -1,6 +1,6 @@
 import { test, expect, type Page, type WebSocketRoute } from "@playwright/test";
 import { API_URL } from "./support/env";
-import { expectAccessible } from "./support/a11y";
+import { expectPartAccessible } from "./support/accessibility";
 import { openConversation } from "./support/conversation";
 
 type Frame = Record<string, unknown>;
@@ -235,7 +235,7 @@ test("every request that waits is shown, also after a reload, and leaves with it
   const question = page.getByTestId("decision-card");
   await expect(approvals).toHaveCount(2);
   await expect(question).toHaveCount(1);
-  await expectAccessible(page, '[data-testid="gate-dock"]');
+  await expectPartAccessible(page, '[data-testid="gate-dock"]');
 
   wire.emit("status_changed", { state: "paused_for_input", action_id: "ap_1" });
   await expect(page.getByText("paused_for_input")).toHaveCount(0);
@@ -314,7 +314,7 @@ test("an answer of one's own is sent without an option nobody chose", async ({ p
     await expect(card.getByTestId("decision-both")).toContainText("Sent with your choice, “No”");
   };
   await details();
-  await expectAccessible(page, '[data-testid="gate-dock"]');
+  await expectPartAccessible(page, '[data-testid="gate-dock"]');
   // (Another layout, on a phone, starts the card again.)
   await details();
   await card.getByTestId("decision-submit").click();
@@ -330,7 +330,7 @@ test("someone who can only read is told so instead of writing for nothing", asyn
   await expect(input).not.toBeEditable();
   await expect(input).toHaveAccessibleDescription("You can read this conversation, not write in it.");
   await expect(page.getByTestId("ignite-button")).toBeDisabled();
-  await expectAccessible(page, '[data-testid="composer"]');
+  await expectPartAccessible(page, '[data-testid="composer"]');
 
   // The run that nobody could write in has ended.
   reason = null;
@@ -363,7 +363,7 @@ test("a page whose sign-in ended says so and leads back, one that lost access do
   await page.waitForTimeout(4500); // longer than a second retry would wait
   expect(wire.sockets).toHaveLength(again + 1);
   await expect(banner.getByRole("link", { name: "Sign in again" })).toHaveAttribute("href", `/login?return_to=${encodeURIComponent(`/chat/${id}`)}`);
-  await expectAccessible(page, '[data-testid="connection-refused"]');
+  await expectPartAccessible(page, '[data-testid="connection-refused"]');
 });
 
 test("a refused change of mode or model is taken back, with the reason", async ({ page }) => {

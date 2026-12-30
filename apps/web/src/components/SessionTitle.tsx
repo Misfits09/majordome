@@ -4,6 +4,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { Pencil } from "lucide-react";
 import { renameSession } from "../lib/channels";
 import { useMissionStore } from "../lib/store";
+import { isComposing } from "../lib/composing";
 
 /** The session's title in the header; click it (or the pencil) to rename the session. */
 export const SessionTitle: React.FC<{ title: string; sessionId: string | null }> = ({ title, sessionId }) => {
@@ -46,6 +47,7 @@ export const SessionTitle: React.FC<{ title: string; sessionId: string | null }>
         onChange={(e) => setDraft(e.target.value)}
         onBlur={() => void save()}
         onKeyDown={(e) => {
+          if (isComposing(e)) return;
           if (e.key === "Enter") void save();
           if (e.key === "Escape") setEditing(false);
         }}

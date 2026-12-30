@@ -1,7 +1,7 @@
 import { test, expect } from "@playwright/test";
 import { routeSessionSocket } from "./support/session-socket";
 import { API_URL } from "./support/env";
-import { expectAccessible } from "./support/a11y";
+import { expectPartAccessible } from "./support/accessibility";
 
 test.describe("Provider credentials and spend limits", () => {
   test.describe.configure({ mode: "serial" });
@@ -115,7 +115,7 @@ test("a key is stored for a provider the list does not name", async ({ page }) =
   await panel.getByTestId("credential-provider-name-user").fill("Azure");
   await panel.getByRole("textbox", { name: "Label" }).fill(label);
   await panel.getByTestId("credential-key-user").fill("not-a-real-key-000000");
-  await expectAccessible(page, '[data-testid="credential-form-user"]');
+  await expectPartAccessible(page, '[data-testid="credential-form-user"]');
   await panel.getByTestId("credential-save-user").click();
   await page.reload();
   const row = page.getByTestId("credentials-panel-user").getByRole("listitem").filter({ hasText: label });

@@ -74,10 +74,9 @@ export const SubagentsPanel: React.FC = () => {
     }
   }, [sessionId]);
 
-  const flightLog = useMissionStore((s) => s.flightLog);
-  const completedSubagentsCount = flightLog.filter(
-    (e) => e.subagent && e.subagent.status !== "running"
-  ).length;
+  const completedSubagentsCount = useMissionStore(
+    (s) => s.flightLog.filter((e) => e.subagent && e.subagent.status !== "running").length
+  );
 
   useEffect(() => {
     void loadSubagents();

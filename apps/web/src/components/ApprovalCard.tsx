@@ -8,6 +8,7 @@ import { InlineDiff } from "./InlineDiff";
 import { PLAN_APPROVAL_ACTION, PlanCard } from "./PlanCard";
 import { Field, Input } from "./ui/Field";
 import { useAuth } from "./AuthProvider";
+import { isComposing } from "../lib/composing";
 
 interface ApprovalCardProps {
   approval: ApprovalRequestInfo;
@@ -51,6 +52,7 @@ const GateCard: React.FC<ApprovalCardProps> = ({ approval, onApprove, onReject }
   // anywhere else on the page (the composer, the sidebar, a dialog) must never answer a gate.
   // An irreversible action is never approved by a key alone: the word has to be typed.
   const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (isComposing(event)) return;
     if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
     if (event.key === "Escape") {
       event.preventDefault();

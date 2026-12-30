@@ -44,4 +44,44 @@ test.describe("Cockpit panel widths", () => {
     const inspector = await widthOfInspector(page);
     expect(inspector / (conversation + inspector)).toBeCloseTo(0.3, 1);
   });
+
+  test("the terminal is fitted again when its panel is resized", async ({ page }) => {
+    await openInspector(page);
+    await page.getByRole("button", { name: "Show the terminal" }).click();
+    const terminal = page.getByTestId("agent-terminal");
+    const screen = terminal.locator(".xterm-screen");
+    await expect(screen).toBeVisible();
+    /** The room left beside the terminal's columns, which a fit keeps under one column or two. */
+    const unused = async () => (await terminal.boundingBox())!.width - (await screen.boundingBox())!.width;
+    const separator = page.getByRole("separator", { name: "Resize the inspector" });
+    const before = (await screen.boundingBox())!.width;
+    await expect.poll(unused).toBeLessThan(48);
+
+    // Widen the inspector, which holds the terminal.
+    const box = (await separator.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x - 250, box.y + box.height / 2, { steps: 10 });
+    await page.mouse.up();
+
+    await expect.poll(async () => (await screen.boundingBox())!.width).toBeGreaterThan(before + 100);
+    await expect.poll(unused).toBeLessThan(48);
+
+    // And narrow again: columns that no longer fit would be cut off.
+    await separator.dblclick();
+    await expect.poll(unused).toBeGreaterThanOrEqual(0);
+    await expect.poll(unused).toBeLessThan(48);
+  });
+});
+
+test("a closed sidebar and the chosen inspector tab are still so after a reload", async ({ page }) => {
+  await openInspector(page);
+  await page.getByTestId("tab-files").click();
+  await page.getByRole("button", { name: "Collapse sidebar" }).click();
+  await expect(page.getByTestId("session-rail")).toBeVisible();
+
+  await page.reload();
+  await expect(page.getByTestId("session-rail")).toBeVisible();
+  await page.getByRole("button", { name: "Expand Right Panel (Inspector / Terminal)" }).click();
+  await expect(page.getByTestId("tab-files")).toHaveAttribute("aria-selected", "true");
 });

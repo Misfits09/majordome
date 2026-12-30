@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `settings`:
 - `git`:
 - `helm`: `MAJORDOME_DB_POOL_SIZE`, `MAJORDOME_DB_MAX_OVERFLOW` and `MAJORDOME_DB_COMMAND_TIMEOUT_SECONDS` size the API's database pools and end a query the server never answers (after two minutes by default; `0`: never). The production guide says how many connections a replica uses.
+- Code in a conversation is coloured by its language, and clicking a line number in the Changes tab starts a review comment on that line.
 
 ### Changed
 - **Session retention days** keeps shared sessions, chat threads and the runs of team missions included, until someone deletes them. To delete them too, as before, turn on **Session retention includes shared** in the governance settings.
@@ -80,6 +81,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The usage ledger, code embeddings and spend counters no longer grow without end: model calls older than 13 months are summed up per day with the same totals (**Usage detail months**), embeddings no search has used for 60 days are deleted (**Code embedding retention days**), and counters go with their window or session.
 - On Kubernetes, starting a sandbox no longer makes every file of the workspace group-writable: the volume's group is set once, when the volume is new, so files keep their modes (a private key stays `0600`) and large workspaces start faster. `sandbox.fsGroupChangePolicy: Always` restores the previous behaviour.
 - Knowledge base searches use a vector index, on PostgreSQL with pgvector 0.8 or later, instead of comparing the question with every stored chunk, and importing or searching documents holds no database connection while the embedding model answers.
+- A conversation that could not be deleted (network down, not allowed) stays in the list and the list says why, instead of disappearing until the next reload. Conversations deleted elsewhere leave the list at its next refresh.
+- Typing Japanese, Chinese or Korean: the Enter that accepts a word no longer sends the message or saves the field.
+- The copy buttons work on a cockpit served over plain HTTP, and say so when the browser refuses to copy, showing the text to copy by hand.
+- The agent's terminal fits its panel again after the panel is resized.
+- A closed conversation list and the chosen inspector tab are still so after a reload.
+- A conversation that cannot be opened says so and offers to retry, instead of loading for ever; a live connection that never opens is announced too.
+- An open Git tab follows the agent's changes and what other participants publish from theirs, and the conversation shows each publication. While a turn edits, it is read again at most every 15 seconds.
+- Turn notifications cover every conversation of yours, not only the open one. The browser is asked for permission when you switch them on (not when a page loads), and Settings shows whether it allows them. Several open tabs tell you once, and not about a conversation one of them shows.
+- Messages, steps, checkpoints and runs of another day show their date, not only the time.
+- Files sent with a message can be downloaded from the conversation, also after a reload and in a fork, which now keeps its own copy of them (binary documents included, also those sent before this change).
+- Keyboard use: a new conversation is ready to type in, a skip link reaches the message field, each conversation of the list is one tab stop, dialogs keep the focus inside and give it back, and the model list follows the arrow keys.
+- On a touch screen the conversation list shows its buttons instead of hiding them, and several texts and buttons that were unreadable or unnamed in the light theme or to a screen reader are fixed.
+- A long answer no longer makes the page stutter while it streams.
+- Scrolled up in a conversation, what you are reading stays where it is while an answer grows below it.
 
 ### Security
 - `web`: removing a key, token, webhook, limit, invitation or other item in Settings asks first, and a refusal is shown.

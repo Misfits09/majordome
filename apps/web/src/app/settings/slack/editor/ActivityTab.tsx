@@ -3,6 +3,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { RefreshCw } from "lucide-react";
 import type { RouteDecisionItem } from "../types";
+import { formatMoment } from "../../../../lib/time";
 
 /** The bot's recent routing decisions, newest first. */
 export const ActivityTab: React.FC<{ botId: string }> = ({ botId }) => {
@@ -50,7 +51,7 @@ export const ActivityTab: React.FC<{ botId: string }> = ({ botId }) => {
             <tbody className="divide-y divide-border/60">
               {decisions.map((decision) => (
                 <tr key={decision.id} className="hover:bg-surface-elevated/40">
-                  <td className="whitespace-nowrap p-2.5 text-muted-foreground">{new Date(decision.created_at * 1000).toLocaleTimeString()}</td>
+                  <td className="whitespace-nowrap p-2.5 text-muted-foreground">{formatMoment(decision.created_at * 1000)}</td>
                   <td className="p-2.5 font-medium text-brand">{decision.applied || decision.route}</td>
                   <td className="p-2.5">{Math.round(decision.confidence * 100)}%</td>
                   <td className="max-w-xs truncate p-2.5" title={decision.excerpt}>

@@ -22,6 +22,7 @@ export const metadata: Metadata = {
 import { AuthProvider } from "../components/AuthProvider";
 import { LaunchAnimationHost } from "../components/LaunchAnimation";
 import { ViewportSync } from "../components/ViewportSync";
+import { CopyFailedNotice } from "../components/CopyFailedNotice";
 
 // next/font downloads the font files at build time and serves them from this app, so the
 // cockpit makes no request to Google at runtime (it must work with no internet access).
@@ -73,6 +74,7 @@ export default async function RootLayout({
         <ViewportSync />
         <AuthProvider>{children}</AuthProvider>
         <LaunchAnimationHost />
+        <CopyFailedNotice />
       </body>
     </html>
   );

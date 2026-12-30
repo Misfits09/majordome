@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { asMember } from "./support/access";
-import { expectAccessible } from "./support/a11y";
+import { expectPartAccessible } from "./support/accessibility";
 import { routeSessionSocket } from "./support/session-socket";
 import { API_URL } from "./support/env";
 
@@ -72,5 +72,5 @@ test("a member is told who can fix it instead of being sent to a page they canno
   const card = page.getByTestId("turn-error-card");
   await expect(card.getByTestId("turn-error-ask")).toContainText("Ask an administrator");
   await expect(card.getByTestId("turn-error-settings")).toHaveCount(0);
-  await expectAccessible(page, '[data-testid="turn-error-card"]');
+  await expectPartAccessible(page, '[data-testid="turn-error-card"]');
 });

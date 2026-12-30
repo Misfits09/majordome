@@ -6,6 +6,7 @@ import { Field, Input, Select } from "../ui/Field";
 import { useDelete } from "../../lib/useDelete";
 import { LoadError } from "../ui/LoadError";
 import { getJson, useLoad } from "../../lib/useLoad";
+import { copyText } from "../../lib/clipboard";
 
 interface Invite {
   id: string;
@@ -123,7 +124,7 @@ export const InvitesPanel: React.FC = () => {
           <span className="min-w-0 flex-1 truncate font-mono text-foreground">{link}</span>
           <button
             type="button"
-            onClick={() => void navigator.clipboard?.writeText(link)}
+            onClick={() => void copyText(link)}
             className="inline-flex items-center gap-1 text-brand hover:underline"
           >
             <Copy className="h-3.5 w-3.5" aria-hidden="true" /> Copy

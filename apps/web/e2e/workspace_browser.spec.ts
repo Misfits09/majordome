@@ -1,5 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
-import { expectAccessible } from "./support/a11y";
+import { expectPartAccessible } from "./support/accessibility";
 import { openConversation } from "./support/conversation";
 import { API_URL } from "./support/env";
 
@@ -103,7 +103,7 @@ test("a save does not replace what the agent wrote since the file was opened", a
   const conflict = page.getByTestId("ws-conflict");
   await expect(conflict).toContainText("changed since you opened");
   expect(await stored()).toBe("# the agent's work\n");
-  await expectAccessible(page, '[data-testid="workspace-browser"] [data-testid="ws-conflict"]');
+  await expectPartAccessible(page, '[data-testid="workspace-browser"] [data-testid="ws-conflict"]');
 
   await page.getByTestId("ws-overwrite").click();
   await expect(conflict).toHaveCount(0);

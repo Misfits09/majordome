@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useKept } from "../lib/useKept";
 import { CheckCircle2, CircleDashed, ExternalLink, GitBranch, GitCommit, MessageSquare, RefreshCw, XCircle } from "lucide-react";
 import { useMissionStore } from "../lib/store";
@@ -56,11 +56,16 @@ const CheckIcon: React.FC<{ check: Check }> = ({ check }) => {
   return <CircleDashed className="h-3.5 w-3.5 text-amber-700 dark:text-amber-400" aria-label={check.status} />;
 };
 
+// A read also asks the forge, with the person's token: while a turn edits, one now and then.
+const READ_EVERY_MS_IN_A_TURN = 15_000;
+
 /** The active repository's branch, its pull request (checks, review threads) and the buttons
  * that publish it the way the agent would for you. */
 export const GitPanel: React.FC = () => {
   const session = useMissionStore((s) => s.session);
   const busyTurn = useMissionStore((s) => s.isExecuting);
+  // Rises with each file the agent changes and each publication from this tab, by anyone.
+  const changesVersion = useMissionStore((s) => s.changesVersion);
   const sessionId = session && !session.is_draft ? session.session_id : null;
   const [state, setState] = useState<GitState | null>(null);
   const [error, setError] = useState("");
@@ -71,24 +76,41 @@ export const GitPanel: React.FC = () => {
   const [result, setResult] = useState("");
   const [running, setRunning] = useState<Action | null>(null);
 
+  // Only the latest read is shown: an earlier one may answer after it.
+  const reads = useRef(0);
+  const readAt = useRef(0);
   const load = useCallback(async () => {
     if (!sessionId) return;
+    const read = ++reads.current;
+    readAt.current = Date.now();
     setLoading(true);
     const res = await fetch(`/v1/sessions/${sessionId}/git`).catch(() => null);
+    const answer = res ? ((await res.json().catch(() => null)) as (GitState & { detail?: unknown }) | null) : null;
+    if (read !== reads.current) return;
     setLoading(false);
-    if (!res || !res.ok) {
-      const detail = res ? ((await res.json().catch(() => ({}))) as { detail?: string }).detail : undefined;
-      setError(typeof detail === "string" ? detail : "Could not read the repository.");
+    if (!res?.ok || !answer) {
+      setError(typeof answer?.detail === "string" ? answer.detail : "Could not read the repository.");
       setState(null);
       return;
     }
     setError("");
-    setState(await res.json());
+    setState(answer);
   }, [sessionId]);
 
+  // Another conversation's repository is not this one's.
   useEffect(() => {
-    void load();
-  }, [load]);
+    setState(null);
+    setError("");
+    setResult("");
+  }, [sessionId]);
+
+  // Read again after the agent's changes and when its turn ends (a commit or a branch change
+  // shows in no file event), with a short wait so that a burst of edits is one read.
+  useEffect(() => {
+    const due = busyTurn ? readAt.current + READ_EVERY_MS_IN_A_TURN - Date.now() : 0;
+    const timer = setTimeout(() => void load(), Math.max(400, due));
+    return () => clearTimeout(timer);
+  }, [load, changesVersion, busyTurn]);
 
   const act = async (action: Action, payload: Record<string, unknown> = {}) => {
     if (!sessionId) return;

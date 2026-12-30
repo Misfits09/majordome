@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { expectAccessible } from "./support/a11y";
+import { expectPartAccessible } from "./support/accessibility";
 import { API_URL } from "./support/env";
 
 /**
@@ -212,7 +212,7 @@ test("retrying an old turn sends its own message, with older turns a page away",
 
   const failed = page.locator('[data-testid="turn-inspector-item"][data-turn-status="error"]');
   await expect(failed).toContainText("$120");
-  await expectAccessible(page, '[data-testid="turn-inspector"]');
+  await expectPartAccessible(page, '[data-testid="turn-inspector"]');
   await failed.getByTestId("turn-retry").click();
   await page.getByLabel("Close turn inspector").click();
   await expect(page.getByText("the message of turn five").first()).toBeVisible();

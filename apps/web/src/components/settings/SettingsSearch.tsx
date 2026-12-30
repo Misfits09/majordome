@@ -8,6 +8,7 @@ import { askToLeave, leavesPage } from "../../lib/useUnsavedGuard";
 import { settingLabel } from "../../lib/settings-labels";
 import { Kbd } from "../ui/Kbd";
 import { buttonClass } from "../ui/Button";
+import { isComposing } from "../../lib/composing";
 
 interface SchemaField {
   key: string;
@@ -159,6 +160,7 @@ export const SettingsSearchButton: React.FC = () => {
                   setActive(0);
                 }}
                 onKeyDown={(event) => {
+                  if (isComposing(event)) return;
                   if (event.key === "Escape") setOpen(false);
                   else if (event.key === "ArrowDown") {
                     event.preventDefault();

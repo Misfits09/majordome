@@ -22,6 +22,7 @@ import { OwnerBadge, OwnerSelect, useMoveConfirmation } from "../../../component
 import { useOwnedSections } from "../../../lib/useOwnedSections";
 import { canManageOwner, ownerFields, ownerKey, ownerLabel, type OwnerKey } from "../../../lib/ownership";
 import { getJson, useLoad } from "../../../lib/useLoad";
+import { isComposing } from "../../../lib/composing";
 
 interface ChunkResult {
   id: string;
@@ -303,7 +304,7 @@ export default function KnowledgeSettingsPage() {
                       placeholder="Enter query to test cosine similarity search..."
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
-                      onKeyDown={(e) => e.key === "Enter" && handleQuery()}
+                      onKeyDown={(e) => e.key === "Enter" && !isComposing(e) && handleQuery()}
                       className="w-full pl-9 pr-3 py-1.5 rounded-lg border border-border bg-void text-xs text-foreground focus:outline-none focus:border-cyan"
                     />
                   </div>

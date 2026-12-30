@@ -107,4 +107,23 @@ test.describe("Following the stream", () => {
     await pushStep(socket, page);
     await expect.poll(async () => (await scrollState(page)).distanceFromBottom).toBeLessThan(80);
   });
+
+  test("an answer that grows below what is being read does not move it", async ({ page }) => {
+    const socket = await openLongSession(page);
+    await pushStep(socket, page);
+    const stream = page.getByTestId("flight-log-stream");
+    await stream.evaluate((el) => el.scrollBy({ top: -500 }));
+    await expect(page.getByTestId("scroll-to-latest")).toBeVisible();
+    await expect.poll(async () => (await scrollState(page)).distanceFromBottom).toBeGreaterThan(300);
+    // The rows the jump up brought in have been measured.
+    let held = -1;
+    await expect.poll(async () => held === (held = (await scrollState(page)).top)).toBe(true);
+
+    const delta = "A further finding.\n\n".repeat(60) + "That is all.";
+    socket.send(JSON.stringify({ event_type: "token", session_id: page.url().split("/chat/")[1], payload: { delta } }));
+    await expect(stream).toContainText("That is all.");
+    await expect.poll(async () => (await scrollState(page)).distanceFromBottom).toBeGreaterThan(1500);
+
+    expect(Math.abs((await scrollState(page)).top - held)).toBeLessThan(5);
+  });
 });

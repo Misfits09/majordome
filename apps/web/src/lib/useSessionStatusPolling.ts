@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { useMissionStore } from "./store";
+import { watchAttention } from "./session-attention";
 import { SidebarSocket } from "./sidebar-socket";
 
 /** How often the list is re-read while the live connection is down and the page is in view. */
@@ -11,14 +12,19 @@ export const SESSION_STATUS_POLL_MS = 6000;
  * read again whenever that socket (re)connects, and re-read on a timer only while it is down, so a
  * dropped connection degrades to the old polling rather than to a stale list.
  */
-export function useSessionStatusPolling(token: string): void {
+export function useSessionStatusPolling(token: string, userId: string): void {
   const refresh = useMissionStore((state) => state.refreshSessionStatuses);
   const applySessionUpdate = useMissionStore((state) => state.applySessionUpdate);
 
   useEffect(() => {
+    const attention = watchAttention(userId);
     const socket = new SidebarSocket(token, {
       onReady: () => void refresh(),
-      onUpdate: applySessionUpdate,
+      onUpdate: (sessionId, update) => {
+        // Before the list takes it, so that what the conversation was is still known.
+        attention.heard(sessionId, update);
+        applySessionUpdate(sessionId, update);
+      },
     });
     socket.connect();
     const pollWhileDisconnected = () => {
@@ -33,9 +39,10 @@ export function useSessionStatusPolling(token: string): void {
     window.addEventListener("focus", refreshIfVisible);
     return () => {
       socket.disconnect();
+      attention.stop();
       clearInterval(timer);
       document.removeEventListener("visibilitychange", refreshIfVisible);
       window.removeEventListener("focus", refreshIfVisible);
     };
-  }, [token, refresh, applySessionUpdate]);
+  }, [token, userId, refresh, applySessionUpdate]);
 }

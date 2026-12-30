@@ -8,6 +8,7 @@ import { getJson, useLoad } from "../../lib/useLoad";
 import { AlertCircle, CheckCircle2, Copy, ExternalLink, KeyRound, Trash2 } from "lucide-react";
 import { Button } from "../ui/Button";
 import { Field, Input, Textarea } from "../ui/Field";
+import { copyText } from "../../lib/clipboard";
 
 interface GitSigningStatus {
   available: boolean;
@@ -96,13 +97,9 @@ export const GitSigningPanel: React.FC = () => {
 
   const handleCopy = async () => {
     if (!status.public_key) return;
-    try {
-      await navigator.clipboard.writeText(status.public_key);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    } catch {
-      setError("Copy failed; select the key and copy it manually.");
-    }
+    if (!(await copyText(status.public_key))) return;
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
   };
 
   const usesKeys = status.mode === "member_gpg";

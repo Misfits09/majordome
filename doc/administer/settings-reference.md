@@ -219,5 +219,5 @@ Every setting declares who decides it (**Policy**), its type, its default and th
 | `git_branch_prefix` | Org default, member override | str | `majordome/` | Prefix the agent uses for the branches it creates. |
 | `preferred_model` | Org default, member override | str | empty | Preferred model (below the agent, above the organization default); empty uses the organization default. |
 | `suggest_next_questions` | Org default, member override | bool | `True` | Suggest a probable next prompt after each turn. |
-| `turn_notifications` | Member | bool | `False` | Show a browser notification when a turn ends, or waits for an approval or an answer, while its tab is in the background. The browser asks for permission once. |
-| `notification_sound` | Member | bool | `False` | Play a short sound when a turn ends, or waits for an approval or an answer, while its tab is in the background. |
+| `turn_notifications` | Member | bool | `False` | Show a browser notification when a turn of one of your conversations ends, or waits for an approval or an answer, while you are not looking at it. The browser asks for permission when you switch this on. |
+| `notification_sound` | Member | bool | `False` | Play a short sound when a turn of one of your conversations ends, or waits for an approval or an answer, while you are not looking at it. |

@@ -39,6 +39,9 @@ function recall(key: string): string | null {
 /** A phone opens and closes the sidebar as a drawer: that says nothing about the wide layout. */
 const isWide = () => typeof window !== "undefined" && window.innerWidth >= 768;
 
+// Once per page load: a later screen keeps what is on screen (a tab the agent opened).
+let restored = false;
+
 export const createLayoutSlice: StateCreator<MissionStore, [], [], LayoutSlice> = (set, get) => ({
   isLeftSidebarOpen: true,
   isSettingsNavOpen: false,
@@ -56,6 +59,8 @@ export const createLayoutSlice: StateCreator<MissionStore, [], [], LayoutSlice> 
   },
   // Read after the first render, so the server's markup and the browser's first one agree.
   restoreLayoutPreferences: () => {
+    if (restored) return;
+    restored = true;
     const tab = recall(TAB_KEY);
     const sidebar = recall(SIDEBAR_KEY);
     set({

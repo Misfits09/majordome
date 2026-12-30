@@ -622,7 +622,7 @@ export class MissionWebSocket {
 
   private addNotice(notice: Parameters<typeof noticeEntry>[1]): void {
     const store = useMissionStore.getState();
-    const entry = noticeEntry(`refusal-${Date.now()}-${store.flightLog.length}`, notice, new Date().toLocaleTimeString());
+    const entry = noticeEntry(`refusal-${Date.now()}-${store.flightLog.length}`, notice, formatEventTime());
     if (store.flightLog[store.flightLog.length - 1]?.content !== entry.content) store.appendFlightLog(entry);
   }
 
@@ -1155,6 +1155,16 @@ export class MissionWebSocket {
         break;
       }
 
+      case "git_published": {
+        // Someone published from the Git tab: what both inspector tabs read has changed.
+        store.bumpChanges();
+        const action = String(payload.action ?? "").replaceAll("_", " ");
+        const answer = String(payload.summary ?? "").split("\n")[0];
+        const text = `Git tab, ${action} in ${String(payload.repository ?? "the repository")}: ${answer}`;
+        store.appendFlightLog(noticeEntry(`git-${eventKey}`, { kind: "info", text }, eventTime));
+        break;
+      }
+
       case "tool_started": {
         if (payload.subagent_id) {
           store.upsertSubagentStep(payload.subagent_id, subagentStep(payload, false));
@@ -1628,7 +1638,7 @@ export class MissionWebSocket {
     store.setIsExecuting(false);
     store.setIsReasoningActive(false);
     store.setStatusMessage("Turn stopped.");
-    store.appendFlightLog(noticeEntry(`cancel-${Date.now()}`, { kind: "turn_stopped" }, new Date().toLocaleTimeString()));
+    store.appendFlightLog(noticeEntry(`cancel-${Date.now()}`, { kind: "turn_stopped" }, formatEventTime()));
 
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       try {

@@ -1,5 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
-import { expectAccessible } from "./support/a11y";
+import { expectPartAccessible } from "./support/accessibility";
 import { API_URL } from "./support/env";
 
 const dialog = (page: Page) => page.getByTestId("confirm-dialog");
@@ -15,7 +15,7 @@ test("moving through the settings menu with unsaved changes asks first", async (
   const elsewhere = page.getByRole("link", { name: "Profile" }).first();
   await elsewhere.click();
   await expect(dialog(page)).toContainText("Discard your unsaved changes?");
-  await expectAccessible(page, '[data-testid="confirm-dialog"]');
+  await expectPartAccessible(page, '[data-testid="confirm-dialog"]');
   await page.setViewportSize({ width: 1280, height: 720 });
   await page.getByRole("button", { name: "Cancel" }).click();
   await expect(page).toHaveURL(/\/settings\/org\/spend/);

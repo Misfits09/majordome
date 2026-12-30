@@ -95,3 +95,40 @@ test("a sandbox that is not running is said so", async ({ page, request }) => {
 
   await expect(page.getByTestId("changes-empty")).toContainText("The sandbox is not running", { timeout: 15000 });
 });
+
+test("clicking a line number in the diff comments on that line", async ({ page, request }) => {
+  const created = await request.post(`${API_URL}/v1/sessions`, { data: { title: "Click to comment" } });
+  const sessionId: string = (await created.json()).session_id;
+  await page.route(`**/v1/sessions/${sessionId}/changes?**`, (route) =>
+    route.fulfill({
+      json: {
+        available: true,
+        scope: "session",
+        repositories: [
+          { path: "/workspace/app", name: "app", base_label: "since it branched from main", truncated: false, files: [{ path: "src/app.py", status: "modified", additions: 1, deletions: 1, binary: false }] },
+        ],
+      },
+    })
+  );
+  await page.route(`**/v1/sessions/${sessionId}/changes/file?**`, (route) =>
+    route.fulfill({ json: { original: "def run():\n    return 1\n", modified: "def run():\n    return 2\n", binary: false, truncated: false } })
+  );
+
+  await page.goto(`/chat/${sessionId}`);
+  await page.getByTestId("right-panel-toggle").click();
+  await page.getByTestId("tab-changes").click();
+  const after = page.locator(".monaco-diff-editor .editor.modified");
+  await after.locator(".line-numbers").filter({ hasText: /^2$/ }).click();
+
+  const review = page.getByTestId("changes-review");
+  await expect(review.getByLabel("Line")).toHaveValue("2");
+  await expect(page.getByTestId("review-comment-input")).toBeFocused();
+  await page.keyboard.type("Return a constant here.");
+  await page.keyboard.press("Enter");
+  await page.getByTestId("review-send").click();
+
+  const sent = page.getByTestId("user-message").filter({ hasText: "src/app.py:2: Return a constant here." });
+  await expect(sent).toBeVisible();
+  await page.reload();
+  await expect(sent).toBeVisible();
+});

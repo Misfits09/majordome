@@ -1,5 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
-import { expectAccessible } from "./support/a11y";
+import { expectPartAccessible } from "./support/accessibility";
 import { API_URL } from "./support/env";
 
 /** Every removal in settings asks first, and says why when it did not happen. */
@@ -157,7 +157,7 @@ test.describe("Removing something in settings", () => {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto("/settings/user/keys");
     await page.getByRole("button", { name: `Delete ${label}` }).click();
-    await expectAccessible(page, '[data-testid="confirm-dialog"]');
+    await expectPartAccessible(page, '[data-testid="confirm-dialog"]');
     await page.getByTestId("confirm-accept").click();
     await expect(page.getByRole("button", { name: `Delete ${label}` })).toHaveCount(0);
     await page.reload();

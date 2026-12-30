@@ -21,7 +21,7 @@ export const ArtifactCard: React.FC<{ mention: ArtifactMention }> = ({ mention }
     <>
       <span
         aria-hidden="true"
-        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-amber-500/30 bg-amber-500/10 text-amber-500"
+        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-500"
       >
         {state === "saving" ? (
           <Loader2 className="h-4 w-4 animate-spin" />

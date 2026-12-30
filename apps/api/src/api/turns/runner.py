@@ -1222,8 +1222,10 @@ class TurnRunner:
             ("save the trace", self._save_trace),
             ("settle its record", self._settle_record),
             ("record the metrics", self._record_metrics),
-            ("clear the session's busy flag", self._clear_processing),
+            # Before the flag: whoever hears that the session is free must already know how the
+            # turn ended, or one paused for CI reads as finished.
             ("mark how it ended", self._mark_ending),
+            ("clear the session's busy flag", self._clear_processing),
             ("start what follows", self._start_what_follows),
         ):
             try:

@@ -3,7 +3,7 @@
 import { CheckpointsPanel } from "./CheckpointsPanel";
 import { useConfirm } from "./ui/ConfirmDialog";
 import { Badge } from "./ui/Badge";
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useMissionStore } from "../lib/store";
 import { laterTurns, numberTurns, rewindSession, type RestoredRepository } from "../lib/turns";
 import { CHECKBOX_CLASS } from "./ui/checkbox";
@@ -26,6 +26,8 @@ import {
   Wrench,
   X,
 } from "lucide-react";
+import { formatMoment } from "../lib/time";
+import { useDialogFocus } from "./ui/useDialogFocus";
 
 interface TurnInspectorProps {
   /** Re-dispatches an interrupted turn's prompt as a fresh turn. */
@@ -60,7 +62,7 @@ function formatBytes(bytes: number): string {
 
 function formatEpoch(epoch: number | null): string {
   if (typeof epoch !== "number" || !Number.isFinite(epoch) || epoch <= 0) return "—";
-  return new Date(epoch * 1000).toLocaleTimeString();
+  return formatMoment(epoch * 1000);
 }
 
 function formatDuration(started: number, ended: number | null): string {
@@ -201,7 +203,7 @@ const TurnRow: React.FC<{
             <span
               data-testid="turn-resumed"
               title="The server restarted mid-task; the agent continued from the saved conversation."
-              className="text-[11px] font-mono uppercase tracking-wide text-sky-300"
+              className="text-[11px] font-mono uppercase tracking-wide text-sky-800 dark:text-sky-300"
             >
               resumed
             </span>
@@ -428,6 +430,8 @@ const TurnRow: React.FC<{
 export const TurnInspector: React.FC<TurnInspectorProps> = ({ onRetryTurn }) => {
   const isOpen = useMissionStore((s) => s.isTurnInspectorOpen);
   const setIsOpen = useMissionStore((s) => s.setIsTurnInspectorOpen);
+  const panelRef = useRef<HTMLElement>(null);
+  const close = useCallback(() => setIsOpen(false), [setIsOpen]);
   const session = useMissionStore((s) => s.session);
   const sessionId = session && !session.is_draft ? session.session_id : null;
   const isExecuting = useMissionStore((s) => s.isExecuting);
@@ -481,10 +485,14 @@ export const TurnInspector: React.FC<TurnInspectorProps> = ({ onRetryTurn }) => 
     if (isOpen) void loadTurns();
   }, [isOpen, loadTurns]);
 
+  useDialogFocus(panelRef, isOpen, close);
+
   if (!isOpen) return null;
 
   return (
     <aside
+      ref={panelRef}
+      tabIndex={-1}
       role="dialog"
       aria-label="Turn inspector"
       data-testid="turn-inspector"
