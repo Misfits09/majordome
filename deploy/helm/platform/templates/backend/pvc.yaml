@@ -11,6 +11,11 @@ metadata:
   annotations:
     # Uninstalling the release keeps the files people uploaded.
     helm.sh/resource-policy: keep
+    {{- $claim := lookup "v1" "PersistentVolumeClaim" .Release.Namespace (printf "%s-attachments" (include "majordome.fullname" .)) }}
+    {{- if or (not $claim) (hasKey ((($claim.metadata) | default dict).annotations | default dict) "majordome.io/non-root") }}
+    # Made for a non-root API: nothing to hand over (see backend.volumePermissions).
+    majordome.io/non-root: "true"
+    {{- end }}
 spec:
   accessModes: ["ReadWriteOnce"]
   {{- with $persistence.storageClass }}

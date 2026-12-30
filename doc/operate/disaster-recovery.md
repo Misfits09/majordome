@@ -75,7 +75,10 @@ PGOPTIONS="-c app.maintenance=on" pg_dump --enable-row-security \
 
 **Workspaces.** On Kubernetes, turn on `sandbox.snapshots.backup.enabled` (with
 `sandbox.snapshots.volumeSnapshotClass` set for your CSI driver): a CronJob snapshots every session
-volume on `schedule` and keeps the newest `keep` of each. A session's own snapshots are listed and
+volume on `schedule` and keeps the newest `keep` of each. The backups of a session whose workspace is gone are all kept. With `orphanDays` over `0` they are deleted once that
+many days old: those of deleted sessions, and also of idle sessions whose workspace was released
+(`sandboxes.workspace_release_days`, 7 by default), for which they may be the only copy of work that was not
+pushed. The job runs `sandbox.snapshots.backup.image`: mirror it for an air-gapped cluster. A session's own snapshots are listed and
 restored with `GET/POST /v1/sessions/{id}/snapshots` (`…/{snapshot}/restore`). On Docker, back up the
 `DOCKER_SNAPSHOT_VOLUME` volume with the session volumes (`sandbox_vol_*`).
 
@@ -202,7 +205,7 @@ Secrets are the part of recovery that backups cannot fix. The full rotation proc
 | **Database unavailable, data intact** | Keep `/v1/health` (liveness) green, let `/v1/ready` return 503 so pods drain; fail over to the standby; verify `alembic current` = `009_session_messages (head)`. |
 | **Bad migration on a live database** | `alembic downgrade -1` on the schema-owner connection to return to the previous revision (every revision in `001`–`008` is reversible, §5), then redeploy the matching image. |
 | **Corrupted / lost database** | Restore the latest dump into a fresh database, or PITR to just before the incident; reconcile attachments from the volume snapshot; restore secrets first. |
-| **One pod loss** | Kubernetes reschedules; the PodDisruptionBudget (`minAvailable: 1`) keeps the last backend pod from voluntary eviction, and session affinity returns clients to a surviving pod. |
+| **One pod loss** | Kubernetes reschedules; with two replicas or more, the PodDisruptionBudget (`minAvailable: 1`) keeps one serving while nodes are drained (one replica has none, so that its node can be drained), and session affinity returns clients to a surviving pod. |
 | **Region loss** | Redeploy the Helm chart in the DR region against the restored managed database and read secrets from the replicated vault; pull the last release image tag and its SBOM from GHCR. |
 
 ---

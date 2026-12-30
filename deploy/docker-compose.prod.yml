@@ -96,6 +96,10 @@ services:
       ENVIRONMENT: production
       DATABASE_URL: postgresql+asyncpg://majordome_app:${MAJORDOME_APP_DB_PASSWORD}@postgres:5432/majordome
       ADMIN_DATABASE_URL: postgresql+asyncpg://postgres:${POSTGRES_PASSWORD}@postgres:5432/majordome
+      MAJORDOME_ALLOW_IN_MEMORY_STORE: ${MAJORDOME_ALLOW_IN_MEMORY_STORE:-false}
+      MAJORDOME_PROVIDER_CATALOGUE: ${MAJORDOME_PROVIDER_CATALOGUE:-1}
+      # The API drops to an unprivileged user; true keeps it root.
+      MAJORDOME_RUN_AS_ROOT: ${MAJORDOME_RUN_AS_ROOT:-false}
       ENCRYPTION_MASTER_KEY: ${ENCRYPTION_MASTER_KEY:?set ENCRYPTION_MASTER_KEY (openssl rand -hex 32)}
       # Retired master keys (comma separated), readable until rotate_master_key.py has run.
       ENCRYPTION_PREVIOUS_KEYS: ${ENCRYPTION_PREVIOUS_KEYS:-}

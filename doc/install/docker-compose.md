@@ -72,7 +72,9 @@ To stay on one release, set `MAJORDOME_VERSION` in `.env`.
 
 `sandbox-image` also appears in the list: it downloads the image sandboxes start from, then exits.
 
-Data lives in the Docker volumes `postgres_data`, `caddy_data` (certificates) and `mcp_runner_data`.
+Data lives in the Docker volumes `postgres_data`, `caddy_data` (certificates), `attachments_data` (uploaded files) and `mcp_runner_data`.
+
+The API runs as an unprivileged user (10001). Its container starts as root only to take over the files earlier releases wrote as root, and to read the group of the Docker socket, which it keeps. If your setup needs the API to stay root (a kubeconfig or secret files you mount that only root can read), set `MAJORDOME_RUN_AS_ROOT=true` in `.env`.
 
 ## Next
 

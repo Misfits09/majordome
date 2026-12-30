@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `helm`: `MAJORDOME_DB_POOL_SIZE`, `MAJORDOME_DB_MAX_OVERFLOW` and `MAJORDOME_DB_COMMAND_TIMEOUT_SECONDS` size the API's database pools and end a query the server never answers (after two minutes by default; `0`: never). The production guide says how many connections a replica uses.
 - Code in a conversation is coloured by its language, and clicking a line number in the Changes tab starts a review comment on that line.
 - `web`: workspace snapshots can be saved, listed, restored and deleted from a session's Turn history panel (they were reachable through the API only).
+- Helm: `global.imagePullSecrets`, and node selectors, tolerations, affinity, topology spread and extra volumes for the backend, frontend, MCP runner and PostgreSQL pods; `sandbox.createNamespace` to use an existing namespace.
 
 ### Changed
 - **Session retention days** keeps shared sessions, chat threads and the runs of team missions included, until someone deletes them. To delete them too, as before, turn on **Session retention includes shared** in the governance settings.
@@ -28,6 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The sandbox settings page shows the two superseded image settings while the organization stores a value, so that it can be removed.
 - Helm: the web app no longer receives the sign-in secrets and `AUTH_TRUST_HOST`, which it never read.
 - Deprecated, to be removed after one release (the API reference marks them): `POST /v1/skills/import` (use `/v1/skills/parse` then `/v1/skills`), `POST /v1/sessions/{id}/share` and the WebSocket `share` message (use `PUT /v1/sessions/{id}/sharing`), `GET /v1/sessions/{id}/compactions`, `POST /v1/user/credentials/github/link` and `/test` (use `/github/pat`), and the `/api/v1/webhooks/…` and `/api/v1/admin/webhook-secret` addresses (point forges at `/v1/webhooks/…`).
+- Helm: with `postgresql.enabled: false`, `backend.database.adminUrl` is required (the same as `url` if one role does both); a release that already uses `url` for both keeps working, as does a URL given by `backend.extraEnv` or `backend.extraSecretRefs`.
+- Helm: uninstalling keeps the sandbox namespace and its workspaces, and the namespace enforces the Pod Security `baseline` level (`sandbox.podSecurity.enforce: ""` to set none).
 
 ### Fixed
 - `web`: lists in the mission, access, Slack and agent forms can be typed with commas and new lines as they are written, and no longer join words together.
@@ -111,6 +114,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The web app no longer offers made-up agents and models when it cannot read the server's lists, or a session that exists only in the page when it cannot create one.
 - An agent whose stored default permission mode is not a known one no longer replaces your own preference with the platform default.
 - A kept plan that cannot be written back into a new sandbox is no longer lost silently: the agent is told and given the copy, which stays with the session. A repository skill the sandbox cannot read is no longer reported as missing, and editing an MCP server whose stored secret cannot be opened says so instead of erasing it. An empty API key or client secret, or another way to sign in, drops the stored one.
+- In production the API and the migration step no longer start without a database: they kept everything in memory and lost it at the next restart. `MAJORDOME_ALLOW_IN_MEMORY_STORE=true` starts them anyway.
+- Helm: with `postgresql.existingSecret` the API now connects to the bundled database (it ran in memory), and with `integrations.existingSecret` the API now receives the credentials.
+- Helm: the chart reference named values the chart does not read. Naming an identity provider (`auth.oidc.issuer`, a Google or GitHub client id) is now enough to offer it; `auth.enabled: false` keeps it off.
+- Helm: every key of `backend.env` reaches the API (most unknown ones were silently dropped; check yours before upgrading, as they now take effect). Credential-looking ones go to the chart Secret.
+- Helm: the ingress body size follows `MAJORDOME_ATTACHMENT_MAX_BYTES`, and `global.airGapped` also stops the model catalogue fetch at start-up.
+- Helm: the backend disruption budget is no longer made for a single replica, where it blocked node drains (`backend.podDisruptionBudget.blockDrains: true` keeps it).
+- Helm: the workspace backup job named an image that no longer exists (now `alpine/kubectl`), reports a failure when it cannot list volumes, and can delete the backups of sessions without a workspace after `sandbox.snapshots.backup.orphanDays` (off by default: that includes idle sessions whose workspace was released).
 
 ### Security
 - `web`: removing a key, token, webhook, limit, invitation or other item in Settings asks first, and a refusal is shown.
@@ -135,6 +145,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The web app no longer passes a caller's `X-Forwarded-For` on to the API, which would have believed it: reached directly, a caller could choose the address that sign-in limits, mission IP ranges and the audit log see. If a proxy of yours sends the API's paths through the web app, set `MAJORDOME_WEB_TRUST_FORWARDED_FOR=true` (Helm: `frontend.trustForwardedFor`).
 - Only its author or an administrator can remove an organization memory, and the audit log records who approved, replaced or removed one. The memory inspector is also readable in the light theme.
 - The audit log now records every change a person makes to what the organization holds, including deleting or sharing a session, agents, skills, missions and runs started by hand, tool servers, Slack bots, forge tokens and connected accounts: who, what and which fields, never a value. That covers a session shared as it is created, and a request of any size. Team and webhook changes, which were silently not recorded, are recorded again.
+- Helm: the bundled PostgreSQL no longer has a published default password. New installs get two generated ones, upgrades keep the password in use (set `postgresql.password` to replace the former default; under Argo CD, which cannot see it, see the chart page), and only the backend may connect (`postgresql.networkPolicy`). The server takes the configured passwords at each start (`postgresql.syncPasswords`). Tools that render without reading the cluster (Argo CD, `helm template`) should be given the passwords.
+- Helm: identity-provider client secrets and `NEXTAUTH_SECRET` are kept in the chart Secret instead of in clear in the backend Deployment.
+- The API image runs as an unprivileged user (10001); on Compose it first takes over the files earlier releases wrote as root (`MAJORDOME_RUN_AS_ROOT=true` keeps it root). Every pod of the Helm chart meets the Kubernetes `restricted` standard: no root, no capabilities, seccomp, read-only root filesystem, and no service account token where none is used.
 
 ## [0.20.0] - 2026-12-29
 

@@ -98,14 +98,17 @@ In production environments, credentials should not be stored in plaintext inside
 When an `existingSecret` is configured, Majordome bypasses internal Secret creation and mounts credentials directly into the backend Pod using Kubernetes `secretKeyRef`.
 
 ### Database Credentials
+With your own PostgreSQL (`postgresql.enabled: false`), give `backend.database.url` (the application
+role) and `backend.database.adminUrl` (the schema owner, which runs the migrations; the same URL if
+one role does both), or a Secret that holds both. URLs given by `backend.extraEnv` or
+`backend.extraSecretRefs` are taken too. Argo CD and `helm template`, which cannot see whether a
+release already runs with `url` alone, render it for both roles as 0.20.0 did: set `adminUrl` there.
 ```yaml
 backend:
   database:
     existingSecret: "my-db-credentials"
-    existingSecretKey: "DATABASE_URL" # Defaults to DATABASE_URL if omitted
-    # Optional dedicated migrations user:
-    # adminExistingSecret: "my-db-credentials"
-    # adminExistingSecretKey: "ADMIN_DATABASE_URL"
+    existingSecretKey: "DATABASE_URL"              # the default
+    existingSecretAdminKey: "ADMIN_DATABASE_URL"   # the default; both keys must exist
 ```
 
 ### Scaling out
@@ -157,9 +160,10 @@ The key needs `s3:GetObject`, `s3:PutObject` and `s3:DeleteObject` on the bucket
 windows delete expired files; in a bucket with versioning, add a lifecycle rule that also expires
 noncurrent versions, or they stay.
 
-With the ingress-nginx controller, the chart allows request bodies of 30 MB
-(`nginx.ingress.kubernetes.io/proxy-body-size`). Another controller or proxy in front needs the same,
-or uploads fail above its own limit.
+With the ingress-nginx controller, the chart allows request bodies large enough for one upload
+(`nginx.ingress.kubernetes.io/proxy-body-size`: 30 MB by default, more when you raise
+`backend.env.MAJORDOME_ATTACHMENT_MAX_BYTES`; an annotation you write yourself stays). Another
+controller or proxy in front needs the same, or uploads fail above its own limit.
 
 ### Database Migrations
 
@@ -177,12 +181,35 @@ backend:
     enabled: true   # set to false only if your pipeline runs `alembic upgrade head` itself
 ```
 
-If using the bundled PostgreSQL subchart for staging/testing with an external secret:
+### Bundled PostgreSQL passwords
+
+The bundled database has two roles, the superuser that migrates and the application role. Set
+`postgresql.password` (and `appPassword`, or one serves both), name a Secret, or leave them empty:
+
 ```yaml
 postgresql:
-  existingSecret: "my-pg-secret"
-  existingSecretKey: "postgres-password"
+  existingSecret: "my-pg-secret"                  # its one password serves both roles
+  existingSecretPasswordKey: "POSTGRES_PASSWORD"  # the default
 ```
+
+- **Empty:** two passwords are generated and kept across upgrades, in the Secret
+  `<release>-majordome-postgres-passwords`. A release installed by 0.20.0 keeps the password it has,
+  including the former default `postgres_prod_password`: set a new `password` to replace it.
+- **Changing a password:** the server takes the configured passwords at each start. The chart
+  restarts it when the values change; after changing your own Secret, restart it
+  (`kubectl rollout restart statefulset <release>-majordome-postgres`), then the backend. With URLs
+  of your own (`backend.database.existingSecret`, `backend.extraEnv` or `backend.extraSecretRefs`), or
+  with `postgresql.syncPasswords: false`, the roles are left as they are. Argo CD cannot look into a
+  Secret of `extraSecretRefs`: with a database URL in one, set `syncPasswords: false`.
+- **Argo CD, `helm template`:** a tool that renders without reading the cluster cannot see the
+  passwords in use. Set them, or a Secret. With none, they are derived from
+  `backend.encryption.masterKey`, else from `auth.sessionSecret`, and a release installed by 0.20.0
+  takes the derived ones at its next sync. With both of those in Secrets, or with
+  `postgresql.syncPasswords: false`, the chart renders 0.20.0's default, `postgres_prod_password`,
+  which is public: set a password there.
+
+Only the backend's pods may connect to the database (`postgresql.networkPolicy`): list other peers,
+such as your backup job, in `additionalFrom`, or set `enabled: false`.
 
 ### Encryption Master Key
 ```yaml
@@ -199,23 +226,22 @@ With an inline `masterKey`, put the retired keys in `previousKeys`. See
 ### AI Model Provider API Keys
 Configure provider keys using unified `existingSecret` / `existingSecretKey` parameters:
 ```yaml
-backend:
-  models:
-    openrouter:
-      existingSecret: "external-ai-keys"
-      existingSecretKey: "OPENROUTER_API_KEY"
-    anthropic:
-      existingSecret: "external-ai-keys"
-      existingSecretKey: "ANTHROPIC_API_KEY"
-    openai:
-      existingSecret: "external-ai-keys"
-      existingSecretKey: "OPENAI_API_KEY"
-    deepseek:
-      existingSecret: "external-ai-keys"
-      existingSecretKey: "DEEPSEEK_API_KEY"
-    gemini:
-      existingSecret: "external-ai-keys"
-      existingSecretKey: "GEMINI_API_KEY"
+models:
+  openrouter:
+    existingSecret: "external-ai-keys"
+    existingSecretKey: "OPENROUTER_API_KEY"
+  anthropic:
+    existingSecret: "external-ai-keys"
+    existingSecretKey: "ANTHROPIC_API_KEY"
+  openai:
+    existingSecret: "external-ai-keys"
+    existingSecretKey: "OPENAI_API_KEY"
+  deepseek:
+    existingSecret: "external-ai-keys"
+    existingSecretKey: "DEEPSEEK_API_KEY"
+  gemini:
+    existingSecret: "external-ai-keys"
+    existingSecretKey: "GEMINI_API_KEY"
 ```
 
 ### GitHub App & Slack Integrations
@@ -226,10 +252,15 @@ Depending on your setup, you can configure GitHub App automation and/or Slack So
 github:
   existingSecret: "github-credentials"
   # Set only the keys you use:
-  appIdKey: "GITHUB_APP_ID"                     # Optional: GitHub App ID
-  privateKeyKey: "GITHUB_APP_PRIVATE_KEY"       # Optional: RSA private key PEM
-  webhookSecretKey: "GITHUB_WEBHOOK_SECRET"     # Optional: Webhook HMAC secret
+  existingSecretAppIdKey: "GITHUB_APP_ID"                  # GitHub App ID
+  existingSecretPrivateKeyKey: "GITHUB_APP_PRIVATE_KEY"     # RSA private key PEM
+  existingSecretWebhookSecretKey: "GITHUB_WEBHOOK_SECRET"   # Webhook HMAC secret
 ```
+
+The GitLab, Jira, Linear, Teams, Mattermost, Bitbucket and Discord credentials of `integrations` can
+come from a Secret of yours instead, named in `integrations.existingSecret`, whose keys are the
+variables (`GITLAB_TOKEN`, `JIRA_API_TOKEN`, ...). Client secrets, keys and passwords written in the
+values are stored in the chart's Secrets: no Deployment holds one in clear.
 
 Slack tokens are not deployment values: each Slack bot's tokens are pasted in **Settings → Slack** and stored encrypted with the master key. The chart's former `backend.slack.botToken`, `appToken` and `existingSecret*` values were removed in 0.3.1.
 
@@ -237,7 +268,7 @@ Slack tokens are not deployment values: each Slack bot's tokens are pasted in **
 Majordome supports Google Workspace, GitHub OAuth, and OIDC JWT validation out of the box. You can configure identity providers via Helm values:
 ```yaml
 auth:
-  enabled: true
+  # enabled: false offers none of the providers below; unset, naming one is enough
   nextauthUrl: "https://majordome.company.com" # Optional: defaults to https://{{ .Values.global.domain }} if TLS enabled, else http://
   # Initial administrator bootstrapping:
   initialAdminEmail: "admin@company.com" # First-time setup administrator email
@@ -310,12 +341,65 @@ postgresql:
 ### Injecting Custom Extra Secrets or Environment Variables
 ```yaml
 backend:
-  extraSecretRefs:
-    - name: "custom-company-secrets"
+  extraSecretRefs:                 # names of Secrets whose keys become variables
+    - "custom-company-secrets"
   extraEnv:
     - name: "CUSTOM_LOG_LEVEL"
       value: "DEBUG"
 ```
+
+### Pod security
+
+Every pod the chart makes meets the Kubernetes `restricted` Pod Security Standard: unprivileged
+user, no capabilities, seccomp, read-only root filesystem (writable folders are volumes), and no
+service account token except where the API needs one. Each of `backend`, `frontend` and `postgresql`
+has `podSecurityContext` and `securityContext` values.
+
+| Component | User | To know |
+| :--- | :--- | :--- |
+| Backend | 10001 | `HOME` is `/tmp`. `runAsUser: 0` with `runAsNonRoot: false` makes it root again |
+| Frontend | 1001 | |
+| PostgreSQL | 999 | The `postgres` user of the Debian images; an Alpine image needs 70 |
+
+Releases up to 0.20.0 ran the API as root and wrote the volume of uploaded files as root. On most
+storage `fsGroup` hands it over. `hostPath` and NFS volumes (the `local-path` class of k3s among them)
+ignore it, so an upgrade adds an init container, as root, that changes the owner of that volume. It
+stays on that release's Deployment, and costs one look at the files at each start.
+
+- In a namespace that enforces `restricted`, set `backend.volumePermissions.enabled: false`.
+- Argo CD and `helm template` cannot see the volume: set `backend.volumePermissions.enabled: true`
+  for that upgrade if your storage ignores `fsGroup`.
+- An NFS export with `root_squash` refuses the change of owner, and uploads then fail: keep the API
+  root with `backend.podSecurityContext.runAsUser: 0` and `runAsNonRoot: false`.
+
+### Private registries, placement and volumes
+
+```yaml
+global:
+  imagePullSecrets: ["internal-registry"]   # in the release namespace; sandboxes: sandbox.imagePullSecrets
+
+backend:          # frontend, mcpRunner and postgresql take the same keys
+  nodeSelector: {pool: platform}
+  tolerations: [{key: platform, operator: Exists}]
+  affinity: {}
+  topologySpreadConstraints: []
+  extraVolumes: [{name: corporate-ca, secret: {secretName: corporate-ca}}]
+  extraVolumeMounts: [{name: corporate-ca, mountPath: /etc/corporate}]
+```
+
+### Namespace of the sandboxes
+
+```yaml
+sandbox:
+  namespace: "agent-sandboxes"
+  createNamespace: true        # false: use a namespace that exists
+  podSecurity:
+    enforce: baseline          # Pod Security level of the namespace the chart makes; "" sets none
+```
+
+`helm uninstall` leaves this namespace and the workspace volumes in it: they are the only copy of
+unpushed work. Delete them yourself with `kubectl delete namespace agent-sandboxes`. To install again
+under another release name, set `createNamespace: false`.
 
 ### Probes, Draining, Autoscaling & Session Affinity
 Probes for both tiers are configurable through `backend.probes.*` / `frontend.probes.*`. The backend readiness probe targets `/v1/ready` (PostgreSQL ping + code-index stats); liveness stays on the static `/health`:
@@ -338,8 +422,9 @@ backend:
     maxReplicas: ""  # empty: 4; more than 1 needs backend.attachments.s3.bucket
     targetCPUUtilizationPercentage: ""  # empty: 70
   podDisruptionBudget:
-    enabled: true
+    enabled: true              # made when two replicas are guaranteed (replicas, or minReplicas)
     minAvailable: 1
+    blockDrains: false         # true: with one replica too, which stops every node drain
   # Sized against the M2 code-index math: ~9 MB/session, 192 MiB process ceiling.
   resources:
     limits:
@@ -350,7 +435,11 @@ backend:
 
 Rollouts use `maxUnavailable: 0` / `maxSurge: 1` with an S3 bucket for uploaded files (with a volume the old pod stops before the new one starts), and the `preStop` hook calls `POST /v1/drain` so `/v1/ready` fails before SIGTERM and the pod leaves Service endpoints while in-flight turns complete.
 
-Operational environment variables (rendered into the ConfigMap and consumed by the control plane):
+Every key of `backend.env` reaches the API (an empty one stays unset). Those that look like a
+credential (`KEY`, `SECRET`, `TOKEN`, `PASSWORD`, `DSN`, ...) go to the chart's Secret, the others to
+its ConfigMap, which the web app reads too. A value that is a URL with its credentials (`HTTPS_PROXY`) goes to the Secret too.
+Where a value of the chart sets the same variable
+(`backend.logLevel` for `LOG_LEVEL`), the value wins. Operational variables:
 
 | Variable | Default | Purpose |
 | :--- | :--- | :--- |
@@ -422,7 +511,7 @@ The runner holds only the secret it shares with the backend: no database credent
 | `backend.env.MAJORDOME_KB_MAX_CHUNKS_PER_DOCUMENT` | `2000` | Most chunks one document may produce |
 | `backend.env.MAJORDOME_RESEAL_AT_START` | `true` | `false` keeps what releases up to 0.18 sealed with another key, so that you can go back to 0.18 |
 | `backend.env.MAJORDOME_ALLOW_LIMITED_MAINTENANCE` | `false` | `true` starts the API although `ADMIN_DATABASE_URL` cannot see every organization's rows |
-| `global.airGapped` | `false` | Nothing is fetched from the internet at startup, whatever `global.downloadModelPrices` says (see [air-gapped installs](/install/air-gapped)) |
+| `global.airGapped` | `false` | Nothing is fetched from the internet at startup: neither model prices, whatever `global.downloadModelPrices` says, nor the model catalogue (see [air-gapped installs](/install/air-gapped)) |
 | `global.downloadModelPrices` | `false` | Downloads LiteLLM's current model price table at each start instead of using the one shipped with the release (`LITELLM_LOCAL_MODEL_COST_MAP`) |
 | `sandbox.defaultImage` | `""` | Image new sandboxes start from (sets `MAJORDOME_DEFAULT_SANDBOX_IMAGE`); empty uses the published devbox `ghcr.io/misfits09/majordome-sandbox:latest` with git, Python, Node, uv, gh and ripgrep. Point it at a mirror for private or air-gapped clusters |
 | `sandbox.imagePullSecrets` | `[]` | Image-pull Secrets (in the sandbox namespace) for a private registry |

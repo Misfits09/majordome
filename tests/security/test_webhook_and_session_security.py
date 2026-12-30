@@ -166,6 +166,7 @@ def test_production_accepts_a_complete_configuration(monkeypatch: pytest.MonkeyP
     monkeypatch.setenv("ENVIRONMENT", "production")
     monkeypatch.setenv("SESSION_SECRET", "s" * 40)
     monkeypatch.setenv("ENCRYPTION_MASTER_KEY", "k" * 40)
+    monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://app:invented@db.internal/majordome")
     monkeypatch.delenv("DEV_AUTH_BYPASS", raising=False)
     monkeypatch.delenv("MAJORDOME_DEV_LOGIN", raising=False)
     monkeypatch.delenv("ALLOW_DEV_LOGIN", raising=False)

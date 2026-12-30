@@ -39,13 +39,57 @@ spec:
         app.kubernetes.io/component: backend
     spec:
       serviceAccountName: {{ include "majordome.serviceAccountName" . }}
+      {{- with .Values.backend.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- $attachments := include "majordome.attachments" . | fromYaml }}
+      {{- $attachmentsVolume := include "majordome.attachmentsVolume" . }}
+      {{- $filesDir := .Values.backend.env.MAJORDOME_ATTACHMENTS_DIR | default "/var/lib/majordome/attachments" }}
+      {{- /* What is mounted in the API and in its migration step, beside the files. */}}
+      {{- $readOnly := (.Values.backend.securityContext | default dict).readOnlyRootFilesystem }}
+      {{- $handover := include "majordome.volumeHandover" . }}
+      {{- with include "majordome.placement" (dict "root" . "of" .Values.backend) }}
+      {{- . | indent 6 }}
+      {{- end }}
       # Drain grace period: the preStop hook flips /v1/ready to failing so the pod
       # leaves the Service before SIGTERM, then in-flight turns finish here.
       terminationGracePeriodSeconds: {{ .Values.backend.terminationGracePeriodSeconds | default 60 }}
+      {{- if or $handover .Values.backend.migrations.enabled }}
+      initContainers:
+      {{- if $handover }}
+        {{- $user := (.Values.backend.podSecurityContext | default dict).runAsUser | default 10001 | int64 }}
+        # Releases up to 0.20.0 ran as root: hand what they wrote to the user the API runs as now.
+        - name: volume-permissions
+          image: "{{ .Values.backend.image.repository }}:{{ .Values.backend.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.backend.image.pullPolicy | default "IfNotPresent" }}
+          command:
+            - sh
+            - -c
+            - 'if [ -n "$(find "$1" ! -user {{ $user }} -print -quit)" ]; then chown -R {{ $user }}:{{ $user }} "$1" || echo "could not take over $1" >&2; fi'
+            - sh
+            - {{ $filesDir | quote }}
+          securityContext:
+            runAsUser: 0
+            runAsNonRoot: false
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+              add: ["CHOWN", "DAC_READ_SEARCH"]
+          volumeMounts:
+            - name: attachments
+              mountPath: {{ $filesDir }}
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 256Mi
+      {{- end }}
       {{- if .Values.backend.migrations.enabled }}
       # Alembic is the only schema path. It runs once per rollout, as the schema
       # owner, before any new backend pod serves; concurrent replicas queue on an advisory lock.
-      initContainers:
         - name: migrate
           image: "{{ .Values.backend.image.repository }}:{{ .Values.backend.image.tag | default .Chart.AppVersion }}"
           imagePullPolicy: {{ .Values.backend.image.pullPolicy | default "IfNotPresent" }}
@@ -59,16 +103,38 @@ spec:
             - secretRef:
                 name: {{ .Values.integrations.existingSecret }}
             {{- end }}
-          {{- if .Values.backend.database.existingSecret }}
+            {{- range .Values.backend.extraSecretRefs }}
+            - secretRef:
+                name: {{ . }}
+            {{- end }}
+          {{- if or $readOnly (include "majordome.databaseEnv" .) .Values.backend.extraEnv }}
           env:
+            {{- if $readOnly }}
+            - name: HOME
+              value: /tmp
+            {{- end }}
             {{- include "majordome.databaseEnv" . | nindent 12 }}
+            {{- with .Values.backend.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
           {{- end }}
+          {{- with .Values.backend.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            {{- with .Values.backend.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
           resources:
             requests:
               cpu: 50m
               memory: 128Mi
             limits:
               memory: 512Mi
+      {{- end }}
       {{- end }}
       containers:
         - name: backend
@@ -83,6 +149,10 @@ spec:
                 name: {{ include "majordome.fullname" . }}-config
             - secretRef:
                 name: {{ include "majordome.fullname" . }}-secrets
+            {{- if .Values.integrations.existingSecret }}
+            - secretRef:
+                name: {{ .Values.integrations.existingSecret }}
+            {{- end }}
             {{- if .Values.backend.extraSecretRefs }}
             {{- range .Values.backend.extraSecretRefs }}
             - secretRef:
@@ -90,12 +160,21 @@ spec:
             {{- end }}
             {{- end }}
           {{- $hasEnv := false }}
-          {{- $attachments := include "majordome.attachments" . | fromYaml }}
-          {{- if or .Values.backend.database.existingSecret (and .Values.auth.local .Values.auth.local.enabled .Values.auth.local.existingSecret) .Values.backend.encryption.existingSecret (and .Values.auth .Values.auth.enabled) .Values.auth.existingSecret .Values.github.existingSecret .Values.models.openrouter.existingSecret .Values.models.anthropic.existingSecret .Values.models.openai.existingSecret .Values.models.deepseek.existingSecret .Values.models.gemini.existingSecret .Values.backend.extraEnv .Values.mcpRunner.enabled $attachments.s3.existingSecret }}
+          {{- $asRoot := eq (toString (.Values.backend.podSecurityContext | default dict).runAsUser) "0" }}
+          {{- if or .Values.backend.database.existingSecret (and .Values.auth.local .Values.auth.local.enabled .Values.auth.local.existingSecret) .Values.backend.encryption.existingSecret (include "majordome.authEnabled" .) (include "majordome.databaseEnv" .) .Values.auth.existingSecret .Values.github.existingSecret .Values.models.openrouter.existingSecret .Values.models.anthropic.existingSecret .Values.models.openai.existingSecret .Values.models.deepseek.existingSecret .Values.models.gemini.existingSecret .Values.backend.extraEnv .Values.mcpRunner.enabled $attachments.s3.existingSecret $readOnly $asRoot }}
           {{- $hasEnv = true }}
           {{- end }}
           {{- if $hasEnv }}
           env:
+            {{- if $readOnly }}
+            # The image's own files are read-only: what tools write goes under /tmp.
+            - name: HOME
+              value: /tmp
+            {{- end }}
+            {{- if $asRoot }}
+            - name: MAJORDOME_RUN_AS_ROOT
+              value: "true"
+            {{- end }}
             {{- include "majordome.databaseEnv" . | nindent 12 }}
             {{- if .Values.mcpRunner.enabled }}
             - name: MCP_RUNNER_TOKEN
@@ -150,7 +229,7 @@ spec:
                   name: {{ .Values.auth.existingSecret }}
                   key: {{ .Values.auth.existingSecretNextAuthKey | default "NEXTAUTH_SECRET" }}
             {{- end }}
-            {{- if and .Values.auth .Values.auth.enabled }}
+            {{- if include "majordome.authEnabled" . }}
             {{- if .Values.auth.existingSecret }}
             - name: NEXTAUTH_SECRET
               valueFrom:
@@ -159,11 +238,17 @@ spec:
                   key: {{ .Values.auth.existingSecretNextAuthKey | default "NEXTAUTH_SECRET" }}
             {{- else if .Values.auth.nextauthSecret }}
             - name: NEXTAUTH_SECRET
-              value: {{ .Values.auth.nextauthSecret | quote }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "majordome.fullname" . }}-secrets
+                  key: NEXTAUTH_SECRET
             {{- end }}
             {{- if .Values.auth.oidc.clientSecret }}
             - name: OIDC_CLIENT_SECRET
-              value: {{ .Values.auth.oidc.clientSecret | quote }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "majordome.fullname" . }}-secrets
+                  key: OIDC_CLIENT_SECRET
             {{- else if .Values.auth.oidc.existingSecret }}
             - name: OIDC_CLIENT_SECRET
               valueFrom:
@@ -173,7 +258,10 @@ spec:
             {{- end }}
             {{- if .Values.auth.github.clientSecret }}
             - name: GITHUB_CLIENT_SECRET
-              value: {{ .Values.auth.github.clientSecret | quote }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "majordome.fullname" . }}-secrets
+                  key: GITHUB_CLIENT_SECRET
             {{- else if .Values.auth.github.existingSecret }}
             - name: GITHUB_CLIENT_SECRET
               valueFrom:
@@ -183,7 +271,10 @@ spec:
             {{- end }}
             {{- if .Values.auth.google.clientSecret }}
             - name: GOOGLE_CLIENT_SECRET
-              value: {{ .Values.auth.google.clientSecret | quote }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "majordome.fullname" . }}-secrets
+                  key: GOOGLE_CLIENT_SECRET
             {{- else if .Values.auth.google.existingSecret }}
             - name: GOOGLE_CLIENT_SECRET
               valueFrom:
@@ -268,11 +359,25 @@ spec:
             {{- toYaml .Values.backend.extraEnv | nindent 12 }}
             {{- end }}
           {{- end }}
-          {{- if include "majordome.attachmentsVolume" . }}
-          volumeMounts:
-            - name: attachments
-              mountPath: {{ .Values.backend.env.MAJORDOME_ATTACHMENTS_DIR | default "/var/lib/majordome/attachments" }}
+          {{- with .Values.backend.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
           {{- end }}
+          {{- /* Without a claim, the folder of uploads is still written to. */}}
+          {{- $scratch := not (or $attachmentsVolume (include "majordome.attachmentsBucket" .)) }}
+          {{- range .Values.backend.extraVolumeMounts }}
+          {{- if eq .mountPath $filesDir }}{{ $scratch = false }}{{ end }}
+          {{- end }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            {{- if or $attachmentsVolume $scratch }}
+            - name: attachments
+              mountPath: {{ $filesDir }}
+            {{- end }}
+            {{- with .Values.backend.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
           startupProbe:
             httpGet:
               path: {{ .Values.backend.probes.startup.path | default "/health" }}
@@ -304,9 +409,17 @@ spec:
                   {{- toYaml .Values.backend.lifecycle.preStop.exec.command | nindent 18 }}
           resources:
             {{- toYaml .Values.backend.resources | nindent 12 }}
-      {{- if include "majordome.attachmentsVolume" . }}
       volumes:
+        - name: tmp
+          emptyDir: {}
+        {{- if $attachmentsVolume }}
         - name: attachments
           persistentVolumeClaim:
-            claimName: {{ (include "majordome.attachments" . | fromYaml).persistence.existingClaim | default (printf "%s-attachments" (include "majordome.fullname" .)) }}
-      {{- end }}
+            claimName: {{ $attachments.persistence.existingClaim | default (printf "%s-attachments" (include "majordome.fullname" .)) }}
+        {{- else if $scratch }}
+        - name: attachments
+          emptyDir: {}
+        {{- end }}
+        {{- with .Values.backend.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}

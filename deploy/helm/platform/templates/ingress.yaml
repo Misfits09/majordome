@@ -6,10 +6,15 @@ metadata:
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "majordome.labels" . | nindent 4 }}
-  {{- with .Values.ingress.annotations }}
-  annotations:
-    {{- toYaml . | nindent 4 }}
+  {{- $annotations := deepCopy (.Values.ingress.annotations | default dict) }}
+  {{- if not (hasKey $annotations "nginx.ingress.kubernetes.io/proxy-body-size") }}
+  {{- /* The largest upload, and room for its multipart envelope: nginx refuses above 1 MB. */}}
+  {{- $limit := .Values.backend.env.MAJORDOME_ATTACHMENT_MAX_BYTES | default 26214400 | int64 }}
+  {{- $size := max 30 (add (div (add $limit 1048575) 1048576) 5) }}
+  {{- $_ := set $annotations "nginx.ingress.kubernetes.io/proxy-body-size" (printf "%dm" $size) }}
   {{- end }}
+  annotations:
+    {{- toYaml $annotations | nindent 4 }}
 spec:
   {{- if .Values.ingress.className }}
   ingressClassName: {{ .Values.ingress.className }}

@@ -22,11 +22,11 @@ Governance flags still apply and are meaningful with a local model: `models.forb
 
 ## 2. Stop reaching for the internet
 
-Nothing is fetched at startup by default: model prices and sizes come from the table shipped with the release. Set `global.airGapped: true` (Helm) to keep it that way whatever else is set. Everything else below is configuration:
+Model prices and sizes come from the table shipped with the release; the one thing fetched at start-up by default is the public model catalogue. Set `global.airGapped: true` (Helm), or `MAJORDOME_PROVIDER_CATALOGUE=0` (Compose), so that nothing is. Everything else below is configuration:
 
 | Capability | Default | In an air-gapped install |
 | :--- | :--- | :--- |
-| Container images | public registries | Mirror `backend`, `frontend`, the devbox image and your sandbox images to an internal registry; set `image.repository`, `sandbox.imagePullSecrets` (Secrets that exist in the sandbox namespace) and restrict `sandboxes.allowed_images` to the mirrored names |
+| Container images | public registries | Mirror `backend`, `frontend`, the devbox image and your sandbox images to an internal registry; set `image.repository`, `global.imagePullSecrets` (platform images), `sandbox.imagePullSecrets` (Secrets that exist in the sandbox namespace) and restrict `sandboxes.allowed_images` to the mirrored names |
 | `web_search` | DuckDuckGo HTML | `search.provider: searxng` pointing at an internal instance, or remove `web_search`/`web_fetch` from agents' tool allow list |
 | `web_fetch` | public hosts only | Add an egress proxy (`search.fetchProxy`) or `MAJORDOME_WEB_FETCH_ALLOW_PRIVATE=true` for internal documentation sites |
 | GitHub | github.com | `GITHUB_API_URL` for GitHub Enterprise Server (every GitHub address follows it); repositories on another host are refused |

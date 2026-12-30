@@ -1,4 +1,10 @@
-{{- if .Values.backend.podDisruptionBudget.enabled }}
+{{- $budget := .Values.backend.podDisruptionBudget }}
+{{- $replicas := int (.Values.backend.replicas | default 1) }}
+{{- if include "majordome.backendAutoscaling" . }}
+{{- $replicas = int (.Values.backend.autoscaling.minReplicas | default 1) }}
+{{- end }}
+{{- /* A budget over a single pod never lets a node be drained. */}}
+{{- if and $budget.enabled (or (gt $replicas 1) $budget.blockDrains) }}
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:
@@ -8,10 +14,7 @@ metadata:
     {{- include "majordome.labels" . | nindent 4 }}
     app.kubernetes.io/component: backend
 spec:
-  # Never voluntarily disrupt the last backend pod: a session's event bus, approval
-  # gates and active turn are in-process (risk R1), so evicting the owning pod drops
-  # live work even with session affinity.
-  minAvailable: {{ .Values.backend.podDisruptionBudget.minAvailable | default 1 }}
+  minAvailable: {{ $budget.minAvailable | default 1 }}
   selector:
     matchLabels:
       {{- include "majordome.backendSelectorLabels" . | nindent 6 }}

@@ -357,6 +357,8 @@ jobs:
           version: "v3.15.0"
       - run: helm lint deploy/helm/platform -f "$VALUES"
       - run: helm template test-release deploy/helm/platform -f "$VALUES" > /dev/null
+      - name: Every third-party image the chart names exists
+        run: scripts/ci/check_chart_images.sh
       - name: The chart renders with the MCP runner switched off, and nothing of it remains
         run: |
           helm template test-release deploy/helm/platform -f "$VALUES" --set mcpRunner.enabled=false > /tmp/no-runner.yaml
@@ -394,7 +396,7 @@ jobs:
           scaled=$(show templates/backend/deployment.yaml "${several[@]}")
           grep -q "maxUnavailable: 0" <<<"$scaled" || { echo "backend must set maxUnavailable: 0"; exit 1; }
           grep -q "memory: 2Gi" <<<"$backend" || { echo "backend memory limit drift"; exit 1; }
-          show templates/backend/pdb.yaml | grep -q "kind: PodDisruptionBudget" || { echo "PDB missing"; exit 1; }
+          show templates/backend/pdb.yaml "${several[@]}" --set backend.autoscaling.minReplicas=2 | grep -q "kind: PodDisruptionBudget" || { echo "PDB missing"; exit 1; }
           show templates/backend/hpa.yaml "${several[@]}" | grep -q "kind: HorizontalPodAutoscaler" || { echo "HPA missing"; exit 1; }
 
   # ---- sandbox images and the Kubernetes driver --------------------------------------------

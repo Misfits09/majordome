@@ -5,6 +5,9 @@ metadata:
   labels:
     {{- include "majordome.labels" . | nindent 4 }}
 data:
+  {{- include "majordome.configData" . }}
+  {{- include "majordome.extraBackendEnv" (dict "root" . "private" false) | indent 2 }}
+{{- define "majordome.configData" }}
   ENVIRONMENT: {{ .Values.backend.env.ENVIRONMENT | default "production" | quote }}
   DEFAULT_SANDBOX_DRIVER: {{ .Values.backend.env.DEFAULT_SANDBOX_DRIVER | default "k8s" | quote }}
   {{- range $name := list "MAJORDOME_TERMINAL_RECONNECT_SECONDS" "SANDBOX_KEEP_TERMINAL_PROCESSES" "SANDBOX_FILE_TOOLS_AS_ROOT" }}
@@ -79,6 +82,9 @@ data:
   MAJORDOME_TOOL_TIMEOUT_SECONDS: {{ .Values.backend.env.MAJORDOME_TOOL_TIMEOUT_SECONDS | quote }}
   {{- end }}
   MAJORDOME_PROVIDER_WAIT_SECONDS: {{ .Values.backend.env.MAJORDOME_PROVIDER_WAIT_SECONDS | quote }}
+  {{- if .Values.global.airGapped }}
+  MAJORDOME_PROVIDER_CATALOGUE: {{ .Values.backend.env.MAJORDOME_PROVIDER_CATALOGUE | default "0" | quote }}
+  {{- end }}
   # Migrations run in the init container (or the operator's pipeline), never from replicas.
   MAJORDOME_RUN_MIGRATIONS: "false"
   {{- $bus := .Values.backend.eventBus | default "auto" }}
@@ -253,7 +259,7 @@ data:
   {{- if .Values.auth.openSignIn }}
   SSO_OPEN_SIGN_IN: "true"
   {{- end }}
-  {{- if .Values.auth.enabled }}
+  {{- if include "majordome.authEnabled" . }}
   {{- if .Values.auth.oidc.issuer }}
   OIDC_ISSUER: {{ .Values.auth.oidc.issuer | quote }}
   {{- end }}
@@ -292,3 +298,4 @@ data:
   {{- end }}
   {{- end }}
   {{- end }}
+{{- end }}

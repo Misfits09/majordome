@@ -17,6 +17,15 @@ spec:
         {{- include "majordome.frontendSelectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: frontend
     spec:
+      # The web app calls no Kubernetes API.
+      automountServiceAccountToken: false
+      {{- with .Values.frontend.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with include "majordome.placement" (dict "root" . "of" .Values.frontend) }}
+      {{- . | indent 6 }}
+      {{- end }}
       containers:
         - name: frontend
           image: "{{ .Values.frontend.image.repository }}:{{ .Values.frontend.image.tag | default .Chart.AppVersion }}"
@@ -74,3 +83,24 @@ spec:
             failureThreshold: {{ .Values.frontend.probes.readiness.failureThreshold | default 2 }}
           resources:
             {{- toYaml .Values.frontend.resources | nindent 12 }}
+          {{- with .Values.frontend.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            # Next.js keeps what it renders and resizes.
+            - name: cache
+              mountPath: /app/apps/web/.next/cache
+            {{- with .Values.frontend.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        - name: cache
+          emptyDir: {}
+        {{- with .Values.frontend.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}

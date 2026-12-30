@@ -62,6 +62,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
+# The API runs as this user. No USER: the entrypoint starts as root only to hand over what releases
+# up to 0.20.0 wrote as root (and to read the group of a mounted Docker socket), then drops to it.
+# A volume made new from the folder of uploads belongs to it from the start.
+RUN groupadd --system --gid 10001 majordome \
+    && useradd --system --uid 10001 --gid 10001 --create-home --home-dir /home/majordome majordome \
+    && install -d -o majordome -g majordome /var/lib/majordome/attachments
+
 WORKDIR /app
 
 # Copy virtualenv and application artifacts from builder
