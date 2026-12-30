@@ -81,3 +81,4 @@ def test_a_message_sent_again_past_the_limit_hears_that_it_was_taken(
     assert ask(prompt="another").status_code == 429
     again = ask(**turn)
     assert (again.status_code, again.json().get("status")) == (200, "duplicate"), again.text
+    client.delete(f"/v1/sessions/{session}", headers=tenant.owner)
