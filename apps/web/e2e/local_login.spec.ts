@@ -106,6 +106,8 @@ test.describe("Sign-in page", () => {
     await expect(page).toHaveURL(`${WEB_URL}/settings/members`);
     await page.reload();
     await expect(page).toHaveURL(`${WEB_URL}/settings/members`);
+    // The page may still be asking who is signed in.
+    await page.unrouteAll({ behavior: "ignoreErrors" });
   });
 
   for (const scheme of ["light", "dark"] as const) {

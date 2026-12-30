@@ -19,6 +19,8 @@ interface Rules {
   toServer?: (frame: Frame, connection: number) => boolean;
   /** Whether a connection can be opened at all. */
   opens?: () => boolean;
+  /** Why the server turns a connection down, once it accepted it. */
+  refuses?: () => string | null;
 }
 
 async function wireUp(page: Page, rules: Rules = {}): Promise<Wire> {
@@ -32,6 +34,8 @@ async function wireUp(page: Page, rules: Rules = {}): Promise<Wire> {
   await page.routeWebSocket(/\/v1\/sessions\/[^/]+\/ws/, (ws) => {
     const connection = wire.sockets.push(ws);
     if (rules.opens && !rules.opens()) return void ws.close({ code: 1011 });
+    const reason = rules.refuses?.();
+    if (reason) return void ws.close({ code: 1008, reason });
     const server = ws.connectToServer();
     server.onMessage((message) => {
       const frame = JSON.parse(message.toString()) as Frame;
@@ -336,7 +340,8 @@ test("someone who can only read is told so instead of writing for nothing", asyn
 });
 
 test("a page whose sign-in ended says so and leads back, one that lost access does not retry", async ({ page }) => {
-  const wire = await wireUp(page);
+  let refusal: string | null = null;
+  const wire = await wireUp(page, { refuses: () => refusal });
   const id = await newSession(page, "Signed out");
   const open = await openLive(page, wire, id);
   const banner = page.getByTestId("connection-refused");
@@ -350,8 +355,13 @@ test("a page whose sign-in ended says so and leads back, one that lost access do
 
   await page.route("**/api/auth/me", (route) => route.fulfill({ status: 503, json: {} }));
   const again = await openLive(page, wire, id);
-  await wire.sockets[again - 1].close({ code: 1008, reason: "Unauthorized: authentication required" });
+  // Asked once more, in case another tab renewed the sign-in, and not again.
+  refusal = "Unauthorized: authentication required";
+  await wire.sockets[again - 1].close({ code: 1008, reason: refusal });
   await expect(banner).toContainText("You are signed out");
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await page.waitForTimeout(4500); // longer than a second retry would wait
+  expect(wire.sockets).toHaveLength(again + 1);
   await expect(banner.getByRole("link", { name: "Sign in again" })).toHaveAttribute("href", `/login?return_to=${encodeURIComponent(`/chat/${id}`)}`);
   await expectAccessible(page, '[data-testid="connection-refused"]');
 });
