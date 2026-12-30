@@ -23,6 +23,7 @@
     "overrides": {
       "es-toolkit": ">=1.53.1",
       "semver@7": ">=7.8.6 <8",
+      "minimatch@11": ">=11.0.25 <12",
       "postcss": ">=8.5.23",
       "dompurify": ">=3.5.0",
       "axios": ">=1.20.0",
