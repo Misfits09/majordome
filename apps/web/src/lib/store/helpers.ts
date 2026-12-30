@@ -5,47 +5,18 @@ import type { TurnBinding,
 } from "../../types/mission";
 import type { IncomingUserMessage, OwnUserMessage } from "./types";
 
-export const DEFAULT_AGENTS: AgentPersonaConfig[] = [
-  {
-    id: "persona-general",
-    name: "Rocky",
-    role_title: "Senior Autonomous Engineer",
-    description:
-      "Autonomous full-stack engineering agent with full access to terminal execution, file inspection and editing, web lookup, git operations, and interactive decision gates.",
-    system_prompt:
-      "You are a Senior Autonomous Software Engineer. You write clean, modular, production-grade code adhering to strict types and software craftsmanship. Plan methodically, inspect files, apply surgical diffs, and verify your work with automated tests.",
-    model: "",
-    built_in: true,
-    whitelisted_tools: [
-      "bash_exec",
-      "file_read",
-      "file_write",
-      "file_edit",
-      "apply_patch",
-      "web_fetch",
-      "web_search",
-      "ask_question",
-      "session_rename",
-      "update_task_checklist",
-    ],
-    enabled: true,
-    icon: "bot",
-  },
-  {
-    id: "persona-security",
-    name: "Security Auditor",
-    role_title: "Application Security Specialist",
-    description:
-      "Audits code for vulnerabilities: entry points, untrusted input, secrets, access control. Reports findings by severity with evidence and fixes; changes nothing.",
-    system_prompt:
-      "You are a security auditor. Build a short threat model, list the entry points, follow untrusted data to where it is used, and report findings by severity with file, line, evidence and a fix. Never change files.",
-    model: "",
-    whitelisted_tools: ["file_read", "web_search", "web_fetch"],
-    built_in: true,
-    enabled: true,
-    icon: "shield",
-  },
-];
+/** Stands for the active agent until the server's list is read; it is never listed as one. */
+export const UNLOADED_AGENT: AgentPersonaConfig = {
+  id: "persona-general",
+  name: "Agent",
+  role_title: "",
+  description: "",
+  system_prompt: "",
+  model: "",
+  built_in: true,
+  enabled: true,
+  icon: "bot",
+};
 
 /** The member's default agent among those listed, when it is there and enabled. */
 export function usableDefaultAgent(agents: AgentPersonaConfig[], defaultAgentId: string): AgentPersonaConfig | undefined {

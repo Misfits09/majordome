@@ -16,6 +16,7 @@ from sandbox_driver.fake_driver import FakeSandboxDriver
 
 from specifications.interfaces.compaction import CompactionCheckpoint
 from specifications.interfaces.llm import ChatMessage
+from specifications.interfaces.sandbox import SandboxStatus
 from tests.turn_harness import ScriptedModel, run_turn
 
 
@@ -181,13 +182,20 @@ async def test_working_memory_survives_sandbox_workspace_release() -> None:
     driver2 = FakeSandboxDriver()
     with pytest.raises(SandboxFilesystemError):
         await driver2.read_file(f"session_{org}", ".majordome/PLAN.md")
+    # Releasing a sandbox records it on the session too.
+    await store.mutate_session(
+        f"session_{org}",
+        org,
+        lambda record: setattr(record, "sandbox_status", SandboxStatus.HIBERNATED),
+    )
 
-    # Second turn with fresh driver restores PLAN.md from session metadata
+    # The next turn's first use of the sandbox restores PLAN.md from the session's metadata.
     await run_turn(
         org,
         store=store,
         driver=driver2,
         steps=[
+            ("call", "bash_exec", {"command": "true"}),
             ("say", "Resumed turn."),
         ],
     )

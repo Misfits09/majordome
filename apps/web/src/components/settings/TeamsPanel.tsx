@@ -16,6 +16,7 @@ import { TeamDefaultsPanel } from "./TeamDefaultsPanel";
 import { askToLeave } from "../../lib/useUnsavedGuard";
 import { LoadError } from "../ui/LoadError";
 import { getJson, useLoad } from "../../lib/useLoad";
+import { detailOf } from "../../lib/responseDetail";
 
 interface TeamMember {
   user_id: string;
@@ -30,11 +31,6 @@ const OWNED_LABEL: Record<string, string> = {
   mcp_servers: "MCP servers",
   knowledge_bases: "knowledge bases",
 };
-
-async function detailOf(res: Response, fallback: string): Promise<string> {
-  const body = await res.json().catch(() => ({}));
-  return typeof body.detail === "string" ? body.detail : fallback;
-}
 
 const NOBODY: TeamMember[] = [];
 const NOTHING_OWNED: Record<string, number> = {};

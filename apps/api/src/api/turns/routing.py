@@ -20,18 +20,8 @@ from api.services.personas import (
     get_persona,
 )
 from api.services.settings import effective_settings
-from api.services.turn_service import step_limit_for
 
 logger = logging.getLogger(__name__)
-
-
-async def _resolve_effective_max_turns(
-    agent: AgentPersonaModel | None,
-    org_id: str,
-    db_mgr: Any = None,
-) -> int:
-    """The agent's own limit, never above the organization's; else the organization's."""
-    return await step_limit_for(db_mgr, org_id, agent)
 
 
 async def _resolve_turn_routing(

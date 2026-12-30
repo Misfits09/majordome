@@ -705,6 +705,11 @@ export const IgnitionConsole: React.FC<IgnitionConsoleProps> = ({
                         Specialized Agents
                       </div>
                       <div className="space-y-1">
+                        {availableAgents.length === 0 && (
+                          <p data-testid="agents-unread" className="px-2 py-1 text-xs text-muted-foreground">
+                            No agent has been read from the server yet.
+                          </p>
+                        )}
                         {availableAgents
                           .filter((agent: AgentPersonaConfig) => agent.enabled !== false)
                           .map((agent: AgentPersonaConfig) => {

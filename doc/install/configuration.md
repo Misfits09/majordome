@@ -207,7 +207,7 @@ Command (stdio) MCP servers run in their own pod or container, the `mcp-runner` 
 | `SLACK_EXTERNAL_PEOPLE` | enum | `refuse` | Whether Slack guest accounts and people of other organizations (Slack Connect) may use the bots: `refuse` or `allow`. The organization setting `slack.external_people`, or a bot's **Policy**, overrides it. |
 | `SLACK_DM_POLICY` | enum | `paired` | *(Deprecated)* Who the agent may DM. The organization's `slack.dm_policy` (`paired` unless changed), or a bot's **Policy**, takes its place. |
 | `SLACK_HEALTH_CHECK_SECONDS` | float | `30` | How often the Socket Mode watchdog checks the connection; two failed checks in a row reconnect it (`0` disables it). |
-| `MAJORDOME_PUBLIC_URL` | url | *(empty; the Helm chart sets it)* | Public address of the web app. Every Slack thread links to its session there (an organization can override it with `slack.web_base_url`). |
+| `MAJORDOME_PUBLIC_URL` | url | *(`NEXTAUTH_URL`; the Helm chart and both Compose files set it)* | Public address of the web app. Slack and chat threads, ticket comments and the Slack app manifest link to it (an organization can override Slack's links with `slack.web_base_url`). |
 | `SLACK_OUTBOUND_CHANNELS` | csv | *(empty)* | *(Deprecated)* Channel ids where missions and web sessions may post while the organization's `slack.outbound_channels` is empty; `*`: every channel the bot was invited to. A Slack thread follows the organization's list only. Configured per bot under **Policy**. |
 
 ### Git Engine & GitHub App

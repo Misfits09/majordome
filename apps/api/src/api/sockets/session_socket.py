@@ -29,6 +29,7 @@ from api.db.session import current_tenant_org_id
 from api.db.store import TurnTraceStore
 from api.models import MESSAGE_ID_PATTERN, message_text
 from api.services.accepted_turns import AcceptedTurnStore, TurnChoices
+from api.services.goals import active_goal
 from api.services.metrics import (
     websocket_connection_closed,
     websocket_connection_opened,
@@ -76,6 +77,7 @@ from api.turns.shared import admit_turn
 from api.turns.stop import stop_turn
 from api.turns.tasks import start_turn
 from specifications.interfaces.agent import AnswerNotTakenError
+from specifications.interfaces.event_payloads import GoalUpdatedPayload
 from specifications.interfaces.events import (
     EventBusProtocol,
     EventType,
@@ -145,6 +147,8 @@ class SessionSocket:
         self._caller: RequestContext | None = None
         self._stored_decision: dict[str, Any] | None = None
         self._running_turn: dict[str, Any] | None = None
+        self._goals = getattr(state, "goal_store", None)
+        self._goal: GoalUpdatedPayload | None = None
         self._session: Any = None
         # Why this reader may not write, for their composer; None when they may.
         self._read_only: str | None = None
@@ -295,6 +299,8 @@ class SessionSocket:
     async def _load_baseline(self) -> None:
         """Read what the sync frame reports, after the live queue is already collecting."""
         self._stored_decision = await self._read_stored_decision()
+        if goals := getattr(self, "_goals", None):
+            self._goal = await active_goal(goals, self._session_id, self._org_id)
         record = await self._store.get_session(self._session_id)
         if record is not None:
             self._session = record
@@ -393,6 +399,8 @@ class SessionSocket:
             "pending_approval": gates.approval,
             "pending_decision": decisions[-1] if decisions else None,
             "running_turn": running_turn,
+            # The long task that is continuing by itself, for the budget it shows.
+            "goal": getattr(self, "_goal", None),
             # Sent back as `resume` after a reconnect so nothing published in the gap is lost.
             "last_seq": latest,
             "catch_up": (

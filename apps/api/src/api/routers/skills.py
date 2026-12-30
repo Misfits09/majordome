@@ -202,11 +202,14 @@ def _mark_shadowed(skills: list[CustomSkillResponse], usable: Viewer) -> None:
         same[0].overrides = [loser.scope for loser in same[1:]]
 
 
-@router.post("/skills/import", response_model=CustomSkillResponse)
+@router.post("/skills/import", response_model=CustomSkillResponse, deprecated=True)
 async def import_skill_markdown(
     req: CustomSkillImportRequest, request: Request
 ) -> CustomSkillResponse:
-    """Create or update a prompt skill from a ``SKILL.md`` document (front matter + body)."""
+    """Create or update a prompt skill from a ``SKILL.md`` document (front matter + body).
+
+    Use `POST /v1/skills/parse`, then `POST /v1/skills`.
+    """
     try:
         imported = parse_skill_markdown(req.markdown)
     except SkillImportError as err:

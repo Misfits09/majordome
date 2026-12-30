@@ -28,6 +28,7 @@ import {
   selectUnseenEvents,
 } from "./session-cursor";
 import { isCoveredText, planSync, type SyncPlan } from "./sync-plan";
+import { goalFrom } from "./long-task";
 import { sessionUpdateFrom } from "./session-update";
 import { isArtifactCall } from "./artifact-calls";
 import { noticeEntry, noticeText, subagentNames } from "./system-notices";
@@ -188,7 +189,7 @@ export function getDefaultWsBaseUrl(): string {
     }
 
     // In all deployed environments (Kubernetes, production, reverse proxy):
-    // Use the current origin host (e.g. wss://majordome.int-tools.fifteen.eu)
+    // Use the current origin host
     return `${protocol}//${window.location.host}`;
   }
   return "ws://127.0.0.1:8000";
@@ -644,6 +645,7 @@ export class MissionWebSocket {
     }
     this.isSynced = true;
     store.setReadOnlyReason(frame.read_only ?? null);
+    store.setGoal(goalFrom(frame.goal));
     if (frame.running_turn?.status === "interrupted") {
       store.setIsExecuting(true);
       store.setStatusMessage("The server restarted. The work continues from where it stopped in a moment.");
@@ -1393,17 +1395,9 @@ export class MissionWebSocket {
         store.adjustRunningProcesses(-1);
         break;
 
-      case "goal_updated": {
-        // Shown as a chip in the header: a budget readout, not something to scroll past.
-        store.setGoal({
-          status: payload.status || "active",
-          consumedTokens: typeof payload.consumed_tokens === "number" ? payload.consumed_tokens : 0,
-          consumedCostUsd: typeof payload.consumed_cost_usd === "number" ? payload.consumed_cost_usd : 0,
-          continuationCount: typeof payload.continuation_count === "number" ? payload.continuation_count : 0,
-          maxContinuations: typeof payload.max_continuations === "number" ? payload.max_continuations : 0,
-        });
+      case "goal_updated":
+        store.setGoal(goalFrom(payload));
         break;
-      }
 
       case "wait_started": {
         const waitId = typeof payload.wait_id === "string" ? payload.wait_id : `wait-${eventKey}`;
@@ -1698,12 +1692,18 @@ export class MissionWebSocket {
       this.probe(REPLY_MS.sent);
       return;
     }
-    const res = await fetch(`/v1/sessions/${this.sessionId}/${route}/${encodeURIComponent(gateId)}`, {
+    const request = {
       method: "POST",
       headers: this.requestHeaders(),
       body: JSON.stringify(frame),
       signal: AbortSignal.timeout(REACH_MS),
-    }).catch(() => null);
+    };
+    // Written out whole: a contract test checks that the API serves each address a page calls.
+    const answered =
+      route === "approvals"
+        ? fetch(`/v1/sessions/${this.sessionId}/approvals/${encodeURIComponent(gateId)}`, request)
+        : fetch(`/v1/sessions/${this.sessionId}/questions/${encodeURIComponent(gateId)}`, request);
+    const res = await answered.catch(() => null);
     if (activeMissionWebSocket !== this) return;
     if (res?.ok) {
       store.closeGate(gateId);

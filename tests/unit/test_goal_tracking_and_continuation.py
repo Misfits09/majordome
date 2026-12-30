@@ -39,13 +39,13 @@ async def test_goal_consumption_and_budget_warnings() -> None:
     updated, exceeded, warning = await store.record_consumption("sess_1", "org_1", 35_000, 4.5)
     assert not exceeded
     assert warning is not None
-    assert "80%" in warning
+    assert "85%" in warning
 
     # 3. Consumption exceeds budget
     updated, exceeded, warning = await store.record_consumption("sess_1", "org_1", 20_000, 2.0)
     assert exceeded
     assert updated.status == GoalStatus.FAILED
-    assert "exceeded" in (warning or "")
+    assert "used up" in (warning or "")
 
 
 def test_has_unfinished_work_detects_plan_and_checklist() -> None:

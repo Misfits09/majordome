@@ -30,7 +30,6 @@ export default function Page() {
           mode="org"
           title="Sandbox runtime"
           description="Compute limits and behaviour shared by every sandbox."
-          exclude={["default_image", "allowed_images"]}
         />
       )}
       {access.loaded && !showOrg && teams.length === 0 && !unmanaged && <NotManaged team={null} what="sandboxes" />}

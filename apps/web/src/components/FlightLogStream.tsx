@@ -20,6 +20,7 @@ import { EventPill, SystemNoticeCard } from "./SystemNoticeCard";
 import { storedWake } from "../lib/stored-wakes";
 import { MarkdownRenderer } from "./MarkdownRenderer";
 import { TaskChecklist } from "./TaskChecklist";
+import { LongTaskStatus } from "./LongTaskStatus";
 import { TurnSummaryCard } from "./TurnSummaryCard";
 import { waitOf } from "../lib/waits";
 import { WaitCard } from "./WaitCard";
@@ -602,6 +603,7 @@ export const FlightLogStream: React.FC<FlightLogStreamProps> = ({
 
       {/* Progress stays in view while the conversation scrolls */}
       <div className="shrink-0 px-4 pt-3 sm:px-6 empty:hidden">
+        <LongTaskStatus />
         <TaskChecklist />
       </div>
 

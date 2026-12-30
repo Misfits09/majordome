@@ -197,7 +197,6 @@ export const createSessionsSlice: StateCreator<MissionStore, [], [], SessionsSli
       activeAgent: targetAgent || get().activeAgent,
       selectedModel: mode === "agent" && targetAgent?.model ? targetAgent.model : targetModel,
       flightLog: [...earlier, ...initialLogs, ...ownPrompts.map(ownPromptEntry)],
-      reasoningStream: "",
       isReasoningActive: false,
       isExecuting: false,
       ...(earlier.length > 0
@@ -315,7 +314,6 @@ export const createSessionsSlice: StateCreator<MissionStore, [], [], SessionsSli
       set({ isLoadingOlderHistory: false });
     }
   },
-  setSessions: (sessions) => set({ sessions }),
   fetchSessions: async (includeArchived = get().sessionsIncludeArchived, scope = get().sessionsScope, view = get().sessionsView) => {
     const ticket = ++latestListing;
     set({ isLoadingSessions: true, sessionsIncludeArchived: includeArchived, sessionsScope: scope, sessionsView: view });
@@ -411,11 +409,11 @@ export const createSessionsSlice: StateCreator<MissionStore, [], [], SessionsSli
       terminalEpoch: get().terminalEpoch + 1,
       liveToolOutput: {},
       fileDiffs: [],
-      reasoningStream: "",
       isReasoningActive: false,
       isExecuting: false,
       ...NO_GATES,
       readOnlyReason: null,
+      goal: null,
       pendingMessages: [],
       checklist: [],
       suggestedFollowup: null,
@@ -514,69 +512,6 @@ export const createSessionsSlice: StateCreator<MissionStore, [], [], SessionsSli
           : { attachmentError: `Your message was not sent: ${err instanceof Error ? err.message : String(err)}` }),
       });
       return null;
-    }
-  },
-  createSession: async (title?: string, agentId?: string) => {
-    const active = get().activeAgent;
-    const targetAgentId = agentId || active.id;
-    try {
-      const res = await fetch("/v1/sessions", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        signal: AbortSignal.timeout(8000),
-        body: JSON.stringify({
-          title: title || "New Session",
-          agent_id: targetAgentId,
-        }),
-      });
-      if (res.ok) {
-        const newSession: SessionData = await res.json();
-        set((state) => ({
-          sessions: [newSession, ...state.sessions],
-          session: newSession,
-          hydratedSessionId: newSession.session_id,
-          artifacts: [],
-          selectedArtifactId: null,
-          ...NO_CONTEXT_USAGE,
-          flightLog: [],
-          terminalLogs: `\x1b[38;5;208m[AVIONICS]\x1b[0m Workspace initialized for ${newSession.session_id}.\r\n`,
-          terminalBase: 0,
-          terminalActivity: false,
-          terminalOpen: null,
-          inspectorAutoOpened: false,
-          runningProcesses: 0,
-          terminalEpoch: get().terminalEpoch + 1,
-          liveToolOutput: {},
-          fileDiffs: [],
-        }));
-        return newSession;
-      }
-      throw new Error("Backend session creation failed");
-    } catch {
-      // Local fallback session
-      const fallback: SessionData = {
-        session_id: `session_${Date.now().toString(36)}`,
-        title: title || "New Session",
-        tenant_org_id: "default_org",
-        tenant_user_id: "default_user",
-        sandbox_status: "running",
-        agent_id: targetAgentId,
-      };
-      set((state) => ({
-        sessions: [fallback, ...state.sessions],
-        session: fallback,
-        flightLog: [],
-        terminalLogs: `\x1b[38;5;208m[AVIONICS]\x1b[0m Workspace initialized for ${fallback.session_id}.\r\n`,
-        terminalBase: 0,
-        terminalActivity: false,
-        terminalOpen: null,
-        inspectorAutoOpened: false,
-        runningProcesses: 0,
-        terminalEpoch: get().terminalEpoch + 1,
-        liveToolOutput: {},
-        fileDiffs: [],
-      }));
-      return fallback;
     }
   },
   deleteSession: async (sessionId: string) => {

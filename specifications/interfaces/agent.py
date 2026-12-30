@@ -1036,24 +1036,6 @@ DEFAULT_MAX_TURNS = 100
 NO_STEP_LIMIT = 0
 
 
-def combine_step_limits(agent_limit: int | None, organization_limit: int) -> int:
-    """The step limit of a turn: the agent's own, never beyond the organization's.
-
-    ``NO_STEP_LIMIT`` is the largest value: an agent asking for it under a finite organization
-    limit gets that limit, and an unlimited organization lets each agent choose.
-    """
-    if agent_limit is None:
-        return organization_limit
-    if organization_limit == NO_STEP_LIMIT:
-        return agent_limit
-    if agent_limit == NO_STEP_LIMIT:
-        return organization_limit
-    return min(agent_limit, organization_limit)
-
-
-# The tools almost every task uses: the set the agent editor adds in one click to a hand-picked
-# list. Every platform tool an agent may use is sent with every step, core or not, except to a
-# model with a small window, which gets these and loads the others.
 CORE_TOOLS: tuple[str, ...] = (
     "bash_exec",
     "file_read",

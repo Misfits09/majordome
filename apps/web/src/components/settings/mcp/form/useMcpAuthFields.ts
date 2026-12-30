@@ -163,5 +163,3 @@ export function useMcpAuthFields(editing: McpServerConfig | undefined, shared: b
     forgetDiscoveredOAuth,
   };
 }
-
-export type McpAuthFields = ReturnType<typeof useMcpAuthFields>;

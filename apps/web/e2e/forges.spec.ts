@@ -101,7 +101,7 @@ test("a Bitbucket discussion is read as one thread", async ({ page }) => {
   await expect(page.getByText(/thread 31 \[open\] refund\.py:12.*grace: Please add a test\..*ada-bb: Which case\?/).first()).toBeVisible();
 });
 
-test("a merge request starts a review mission, which posts its review on GitLab", async ({ request }) => {
+test("a merge request starts a review mission, which posts its review on GitLab", async ({ page, request }) => {
   const review = { github_review: { event: "comment", body: "Looks right.", comments: [{ path: "refund.py", line: 12, body: "Name it." }] } };
   const created = await request.post(`${API_URL}/v1/missions`, {
     data: {
@@ -120,7 +120,7 @@ test("a merge request starts a review mission, which posts its review on GitLab"
   const hook = {
     project: { path_with_namespace: "acme/billing" },
     user: { username: "grace" },
-    object_attributes: { action: "open", iid: 7, title: "Round refunds", source_branch: "fix/refund", target_branch: "main", source_project_id: 1, target_project_id: 1, last_commit: { id: "abc123" } },
+    object_attributes: { action: "open", iid: 7, url: "https://gitlab.com/acme/billing/-/merge_requests/7", title: "Round refunds", source_branch: "fix/refund", target_branch: "main", source_project_id: 1, target_project_id: 1, last_commit: { id: "abc123" } },
   };
   const headers = { "X-Gitlab-Token": "e2e-gitlab-secret", "X-Gitlab-Event": "Merge Request Hook" };
   const refused = await request.post(`${API_URL}/v1/webhooks/gitlab`, { data: hook, headers: { ...headers, "X-Gitlab-Token": "wrong" } });
@@ -133,6 +133,18 @@ test("a merge request starts a review mission, which posts its review on GitLab"
   const sent = await callsTo(request, "gitlab");
   expect(sent.some((c) => c.path.endsWith("/merge_requests/7/notes") && c.body?.body === signed("Looks right."))).toBe(true);
   expect(sent.some((c) => c.path.endsWith("/merge_requests/7/discussions") && c.body?.body === signed("Name it."))).toBe(true);
+
+  // The run's session says which merge request started it and leads back to it.
+  const [run] = await (await request.get(`${API_URL}/v1/missions/${mission.id}/runs`)).json();
+  await page.goto(`/chat/${run.session_id}`);
+  const banner = page.getByTestId("thread-banner");
+  await expect(banner).toContainText("GitLab started this session: acme/billing!7.");
+  await expect(banner.getByTestId("open-thread")).toHaveAttribute("href", hook.object_attributes.url);
+  await page.reload();
+  await expect(banner).toHaveAttribute("data-platform", "gitlab");
+  // In the list too, which is sent less of each session than the session itself.
+  const row = page.locator(`[data-testid="session-row"][data-session-id="${run.session_id}"]`);
+  await expect(row.getByTestId("session-platform")).toHaveAttribute("data-platform", "gitlab");
   await request.delete(`${API_URL}/v1/missions/${mission.id}`);
 });
 

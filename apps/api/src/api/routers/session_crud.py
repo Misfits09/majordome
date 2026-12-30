@@ -461,11 +461,13 @@ def _apply_patch(record: SessionRecord, req: UpdateSessionRequest) -> None:
     record.metadata = meta
 
 
-@router.post("/sessions/{session_id}/share", response_model=SessionResponse)
+@router.post("/sessions/{session_id}/share", response_model=SessionResponse, deprecated=True)
 async def share_session(
     session_id: str, req: ShareSessionRequest, request: Request
 ) -> SessionResponse:
     """Share session across organization members or configure specific collaborators.
+
+    Use `PUT /v1/sessions/{session_id}/sharing`.
 
     The answer leaves the conversation out; read it with `GET /v1/sessions/{session_id}`.
     """

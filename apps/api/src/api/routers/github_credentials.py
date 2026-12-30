@@ -89,11 +89,16 @@ async def get_user_github_credentials_status(request: Request) -> GitHubCredenti
     )
 
 
-@router.post("/user/credentials/github/link", response_model=GitHubCredentialStatus)
+@router.post(
+    "/user/credentials/github/link", response_model=GitHubCredentialStatus, deprecated=True
+)
 async def link_user_github_account(
     req: GitHubLinkRequest, request: Request
 ) -> GitHubCredentialStatus:
-    """Link a GitHub account by storing its access token encrypted."""
+    """Link a GitHub account by storing its access token encrypted.
+
+    Use `POST /v1/user/credentials/github/pat`, or connect through GitHub in the web app.
+    """
     org_id, user_id, roles = _get_request_identity(request)
     if not can_write(roles):
         raise HTTPException(status_code=403, detail="Forbidden: viewers cannot link credentials")
@@ -218,9 +223,12 @@ async def configure_user_github_pat(
     return await link_user_github_account(link_req, request)
 
 
-@router.post("/user/credentials/github/test")
+@router.post("/user/credentials/github/test", deprecated=True)
 async def test_user_github_token(req: GitHubTestPATRequest, request: Request) -> dict[str, Any]:
-    """Test a provided token or current stored token against GitHub API."""
+    """Test a provided token or current stored token against GitHub API.
+
+    Saving a token with `POST /v1/user/credentials/github/pat` checks it.
+    """
     token = req.pat.strip() if req.pat else None
     if not token:
         org_id, user_id, _ = _get_request_identity(request)

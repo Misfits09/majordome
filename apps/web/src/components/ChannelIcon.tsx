@@ -29,6 +29,39 @@ export const ChannelIcon: React.FC<{ platform: ThreadPlatform; className?: strin
           <path fill="#fff" d="M12 6.5a5.5 5.5 0 1 0 4.4 2.2l-.9 2.4a3.4 3.4 0 1 1-2.6-2.6z" />
         </svg>
       );
+    case "discord":
+      return (
+        <svg viewBox="0 0 24 24" className={className} aria-hidden="true" data-platform="discord">
+          <rect x="2" y="4" width="20" height="16" rx="7" fill="#5865F2" />
+          <circle cx="9" cy="12" r="2" fill="#fff" />
+          <circle cx="15" cy="12" r="2" fill="#fff" />
+        </svg>
+      );
+    case "gitlab":
+      return (
+        <svg viewBox="0 0 24 24" className={className} aria-hidden="true" data-platform="gitlab">
+          <path fill="#FC6D26" d="M12 21 2.5 13.8 4.9 4l3 7h8.2l3-7 2.4 9.8z" />
+        </svg>
+      );
+    case "bitbucket":
+      return (
+        <svg viewBox="0 0 24 24" className={className} aria-hidden="true" data-platform="bitbucket">
+          <path fill="#2684FF" d="M2 4h20l-2.8 16H4.8zm7 5 1 6h4l1-6z" />
+        </svg>
+      );
+    case "jira":
+      return (
+        <svg viewBox="0 0 24 24" className={className} aria-hidden="true" data-platform="jira">
+          <path fill="#2684FF" d="M12 2 22 12 12 22 2 12zm0 7-3 3 3 3 3-3z" />
+        </svg>
+      );
+    case "linear":
+      return (
+        <svg viewBox="0 0 24 24" className={className} aria-hidden="true" data-platform="linear">
+          <circle cx="12" cy="12" r="10" fill="#5E6AD2" />
+          <path stroke="#fff" strokeWidth="1.8" d="m5 13 6 6M5.5 9l9.500 9.500M8 6l10 10" />
+        </svg>
+      );
     case "github":
       return (
         <svg viewBox="0 0 24 24" className={className} aria-hidden="true" data-platform="github">

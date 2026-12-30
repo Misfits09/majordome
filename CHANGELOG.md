@@ -18,11 +18,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `git`:
 - `helm`: `MAJORDOME_DB_POOL_SIZE`, `MAJORDOME_DB_MAX_OVERFLOW` and `MAJORDOME_DB_COMMAND_TIMEOUT_SECONDS` size the API's database pools and end a query the server never answers (after two minutes by default; `0`: never). The production guide says how many connections a replica uses.
 - Code in a conversation is coloured by its language, and clicking a line number in the Changes tab starts a review comment on that line.
+- `web`: workspace snapshots can be saved, listed, restored and deleted from a session's Turn history panel (they were reachable through the API only).
 
 ### Changed
 - **Session retention days** keeps shared sessions, chat threads and the runs of team missions included, until someone deletes them. To delete them too, as before, turn on **Session retention includes shared** in the governance settings.
 - `POST /v1/sessions/cleanup` deletes sessions unused for the `idle_days` it is given (now required), at most 200 per call, and shared ones only with `include_shared`. It used to delete every session of the organization.
 - Knowledge bases no longer have a `vector_index` field in the API: it was a name that selected nothing.
+- Settings stored under the keys retired in 0.8.0 are moved to their new keys by the upgrade and no longer read where they were.
+- The sandbox settings page shows the two superseded image settings while the organization stores a value, so that it can be removed.
+- Helm: the web app no longer receives the sign-in secrets and `AUTH_TRUST_HOST`, which it never read.
+- Deprecated, to be removed after one release (the API reference marks them): `POST /v1/skills/import` (use `/v1/skills/parse` then `/v1/skills`), `POST /v1/sessions/{id}/share` and the WebSocket `share` message (use `PUT /v1/sessions/{id}/sharing`), `GET /v1/sessions/{id}/compactions`, `POST /v1/user/credentials/github/link` and `/test` (use `/github/pat`), and the `/api/v1/webhooks/…` and `/api/v1/admin/webhook-secret` addresses (point forges at `/v1/webhooks/…`).
 
 ### Fixed
 - `web`: lists in the mission, access, Slack and agent forms can be typed with commas and new lines as they are written, and no longer join words together.
@@ -95,6 +100,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - On a touch screen the conversation list shows its buttons instead of hiding them, and several texts and buttons that were unreadable or unnamed in the light theme or to a screen reader are fixed.
 - A long answer no longer makes the page stutter while it streams.
 - Scrolled up in a conversation, what you are reading stays where it is while an answer grows below it.
+- A `/compact` whose summary had to be rebuilt from the tool history says so on its card, as a turn's own compaction does.
+- The comment a run posts on a Jira or Linear ticket ends with a link to its session.
+- Conversations from Discord, and those a GitLab, Bitbucket, Jira or Linear event started, show where they come from with a link back, and Discord ones are listed with the other chat threads by the sidebar's Slack filter.
+- Slack, Teams, Mattermost and Discord answers link to their session on a Compose install too, and the Slack app manifest returns to the public address instead of the server's internal one.
+- Every long task has budgets of its own: a second one in the same conversation no longer stops at the first step limit, or continues on what the first one left.
+- A long task that continues by itself now shows its use of turns, tokens and time above the message field, warns at 80%, survives a reload, and can be stopped from continuing. Stopping it also works on a server without a database. The bar goes away once nothing will carry the task on by itself (the turn ended, failed or was stopped), long tasks left open by earlier releases are closed at upgrade, and someone who can only read a session is offered neither that button nor its snapshot actions.
+- The web app no longer offers made-up agents and models when it cannot read the server's lists, or a session that exists only in the page when it cannot create one.
+- An agent whose stored default permission mode is not a known one no longer replaces your own preference with the platform default.
+- A kept plan that cannot be written back into a new sandbox is no longer lost silently: the agent is told and given the copy, which stays with the session. A repository skill the sandbox cannot read is no longer reported as missing, and editing an MCP server whose stored secret cannot be opened says so instead of erasing it. An empty API key or client secret, or another way to sign in, drops the stored one.
 
 ### Security
 - `web`: removing a key, token, webhook, limit, invitation or other item in Settings asks first, and a refusal is shown.

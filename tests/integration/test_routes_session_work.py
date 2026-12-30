@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import pathlib
 import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any
 
 import httpx
@@ -205,6 +207,12 @@ def test_answers_are_rated_by_readers_and_exported_by_administrators(
     assert client.post(seed, json=transcript, headers=tenant.owner).status_code in (401, 404)
 
 
+class _HeldElsewhere:
+    @asynccontextmanager
+    async def lock_if_free(self, session_id: str) -> AsyncIterator[bool]:
+        yield False
+
+
 def test_a_workspace_is_saved_restored_and_forgotten_by_those_who_work_in_it(
     client: TestClient, tenant: Tenant, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -234,6 +242,12 @@ def test_a_workspace_is_saved_restored_and_forgotten_by_those_who_work_in_it(
     assert read() == "second"
     (listed,) = client.get(snapshots, headers=tenant.owner).json()["snapshots"]
     assert listed["label"] == "before"
+
+    # A turn that runs, on this replica or another, holds the session: nothing is replaced.
+    with monkeypatch.context() as running:
+        running.setattr(app.state, "session_write_locks", _HeldElsewhere())
+        assert client.post(f"{one}/restore", headers=tenant.owner).status_code == 409
+    assert read() == "second"
 
     assert client.post(f"{one}/restore", headers=tenant.owner).status_code == 200
     assert read() == "first"

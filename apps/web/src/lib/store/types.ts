@@ -28,6 +28,11 @@ export interface GoalSummary {
   consumedCostUsd: number;
   continuationCount: number;
   maxContinuations: number;
+  maxTokens: number | null;
+  /** Seconds since the epoch. */
+  startedAt: number | null;
+  maxSeconds: number | null;
+  warning: string | null;
 }
 
 export interface OwnUserMessage {
@@ -75,7 +80,6 @@ export interface SessionsSlice {
   hydratedSessionId: string | null;
   /** Adopts a full session record: the socket's snapshot or a direct read, never a list row. */
   setSession: (session: SessionData | null) => void;
-  setSessions: (sessions: SessionData[]) => void;
   /** Re-lists page one; arguments left out keep the current archived view and scope. */
   fetchSessions: (includeArchived?: boolean, scope?: SessionsScope, view?: SessionsView) => Promise<void>;
   /** Re-reads the first page and merges it into the list, so sessions other than the open one show their live status. */
@@ -88,7 +92,6 @@ export interface SessionsSlice {
     messageId?: string,
     files?: File[]
   ) => Promise<SessionData | null>;
-  createSession: (title?: string, agentId?: string) => Promise<SessionData | null>;
   /** Null once deleted, else what the server said, for the person to read. */
   deleteSession: (sessionId: string) => Promise<string | null>;
   /** Deletes every session the caller owns; null when the API refused. */
@@ -125,9 +128,7 @@ export interface AgentsSlice {
   permissionMode: PermissionMode | "";
   /** Sandbox the next new session starts in ("" = the organization default). */
   selectedSandboxId: string;
-  setActiveAgent: (agent: AgentPersonaConfig) => void;
   setAvailableAgents: (agents: AgentPersonaConfig[]) => void;
-  setInferenceMode: (mode: "agent" | "direct") => void;
   selectAgent: (agent: AgentPersonaConfig) => void;
   selectDirectModel: (modelId: string) => void;
   setPermissionMode: (mode: PermissionMode | "") => void;
@@ -145,8 +146,6 @@ export interface AgentsSlice {
   /** The full catalogue arrived (the placeholder list is shown until then). */
   modelsLoaded: boolean;
   fetchModels: () => Promise<void>;
-  setSelectedModel: (model: string) => void;
-  setAvailableModels: (models: ModelOption[]) => void;
   /** The agent or subagent role open in the settings editor, as edited, and as stored. */
   agentDraft: AgentDraft | null;
   agentDraftSaved: AgentDraft | null;
@@ -175,7 +174,6 @@ export interface StreamSlice {
   statusMessage: string;
   isExecuting: boolean;
   flightLog: FlightLogEntry[];
-  reasoningStream: string;
   isReasoningActive: boolean;
   checklist: ChecklistTask[];
   fileDiffs: FileDiffItem[];
@@ -196,7 +194,6 @@ export interface StreamSlice {
   terminalEpoch: number;
   /** What running tool calls have printed so far, by call id (the tail only). */
   liveToolOutput: Record<string, string>;
-  tokenRate: number;
   /** Where the running turn stands, for its progress line. */
   turnProgress: TurnProgress;
   /** Merges what an event says about the running turn (times are epoch milliseconds). */
@@ -254,7 +251,6 @@ export interface StreamSlice {
   appendTerminalLog: (text: string) => void;
   appendToolOutput: (callId: string, text: string) => void;
   clearToolOutput: (callId: string) => void;
-  setTokenRate: (rate: number) => void;
   updateToolCall: (nameOrId: string, data: Partial<ToolCallData>) => void;
   updateSubagent: (subagentId: string, data: Partial<SubagentExecutionData>) => void;
   /** Add or settle one of a subagent's own steps on its card. */

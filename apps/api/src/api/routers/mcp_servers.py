@@ -627,6 +627,7 @@ async def _stored_server_for_update(
         return {
             "endpoint_or_command": entity.endpoint_or_command,
             "transport": entity.transport,
+            "auth_type": entity.auth_type,
             "encrypted_auth": dict(entity.encrypted_auth or {}),
             **owner_columns(owner_of(entity)),
         }
@@ -637,13 +638,22 @@ async def _stored_server_for_update(
     return record
 
 
-def _open_secret(stored: str, is_secret: bool) -> str | None:
+def _open_secret(stored: str, is_secret: bool, server_id: str, name: str) -> str:
+    """A stored value an edit leaves as it is. One that cannot be opened is said, not dropped:
+    saving without it would erase it."""
     if not is_secret:
         return stored
     try:
         return _cipher.decrypt(stored)
-    except Exception:
-        return None
+    except Exception as err:
+        logger.warning("Could not open %s of MCP server %s", name, server_id, exc_info=True)
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"The stored value of {name} cannot be opened: the server's encryption key "
+                "changed. Enter it again, or clear it."
+            ),
+        ) from err
 
 
 def _keep_stored_secrets(
@@ -657,6 +667,7 @@ def _keep_stored_secrets(
     variables, since the administrator already chooses what runs.
     """
     previous = stored.get("encrypted_auth") or {}
+    server_id = str(stored.get("id"))
     moved = req.transport != "stdio" and (
         req.endpoint_or_command != stored.get("endpoint_or_command")
         or req.transport != stored.get("transport")
@@ -664,15 +675,21 @@ def _keep_stored_secrets(
     if moved:
         return
     auth = req.auth
-    if not auth.api_key and previous.get("api_key"):
-        auth.api_key = _open_secret(previous["api_key"], True)
-    if not auth.oauth_client_secret and previous.get("oauth_client_secret"):
-        auth.oauth_client_secret = _open_secret(previous["oauth_client_secret"], True)
+    # Another way to sign in takes over none of the old one's secrets.
+    oauth = ("oauth", "oauth2")
+    before_type = stored.get("auth_type")
+    same = auth.auth_type == before_type or (auth.auth_type in oauth and before_type in oauth)
+    if same and auth.api_key is None and previous.get("api_key"):
+        auth.api_key = _open_secret(previous["api_key"], True, server_id, "the API key")
+    if same and auth.oauth_client_secret is None and previous.get("oauth_client_secret"):
+        secret = previous["oauth_client_secret"]
+        auth.oauth_client_secret = _open_secret(secret, True, server_id, "the client secret")
     before = {h["name"]: h for h in previous.get("headers") or []}
     for header in auth.headers:
         old = before.get(header.name)
         if header.value is None and old and old.get("value"):
-            header.value = _open_secret(old["value"], bool(old.get("is_secret")))
+            is_secret = bool(old.get("is_secret"))
+            header.value = _open_secret(old["value"], is_secret, server_id, header.name)
 
 
 # OAuth fields set up automatically; an edit that leaves the client unchanged keeps them.

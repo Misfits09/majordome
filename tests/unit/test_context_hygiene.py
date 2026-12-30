@@ -11,6 +11,7 @@ from agent_core.context import ContextManager
 from agent_core.tools.clamp import clamp_output
 
 from specifications.interfaces.llm import ChatMessage
+from tests.compaction import compacted as compacted_by
 
 
 def test_clamp_output_preserves_short_content() -> None:
@@ -121,7 +122,7 @@ async def test_tier3_anchor_compaction_preserves_the_request_and_the_latest_turn
         ChatMessage(role="assistant", content="Finishing step 2 now."),
     ]
 
-    compacted = await cm.compact_with_summary(messages, None, recent_turns_to_preserve=1)
+    compacted = await compacted_by(cm, messages, None, recent_turns_to_preserve=1)
 
     # Invariant 1: System prompt anchored
     assert compacted[0].role == "system"
@@ -166,7 +167,7 @@ async def test_mid_turn_compaction_of_a_long_session_keeps_the_current_request()
             "\n- detail" * 20
         )
 
-    compacted = await manager.compact_with_summary(messages, summarize)
+    compacted = await compacted_by(manager, messages, summarize)
 
     assert (compacted[1].content or "").startswith("CURRENT: fix the login bug")
     # The summary is asked on the conversation itself, the summary prompt last.
@@ -188,7 +189,7 @@ async def test_a_step_with_eight_parallel_calls_is_never_split() -> None:
         *_step(3, calls=8),
     ]
 
-    compacted = await manager.compact_with_summary(messages, None)
+    compacted = await compacted_by(manager, messages, None)
 
     tail_tools = [
         m for m in compacted if m.role == "tool" and (m.tool_call_id or "").startswith("c3")
@@ -287,7 +288,7 @@ async def test_compaction_preserves_both_turn_opener_and_mid_turn_steering_messa
         ChatMessage(role="assistant", content="Done."),
     ]
 
-    compacted = await cm.compact_with_summary(messages, None, recent_turns_to_preserve=1)
+    compacted = await compacted_by(cm, messages, None, recent_turns_to_preserve=1)
 
     # Invariant: Original prompt is anchored in head
     assert compacted[1].role == "user"

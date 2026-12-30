@@ -35,6 +35,7 @@ from specifications.interfaces.llm import (
     ToolDefinition,
 )
 from specifications.interfaces.session import SessionRecord
+from tests.compaction import compacted as compacted_by
 
 ORG = "org_durable"
 
@@ -322,9 +323,7 @@ async def test_compaction_never_splits_a_tool_call_from_its_result() -> None:
     for _ in range(40):
         transcript = _sample_transcript()
         keep = rng.randint(1, 5)
-        compacted = await manager.compact_with_summary(
-            transcript, None, recent_turns_to_preserve=keep
-        )
+        compacted = await compacted_by(manager, transcript, None, recent_turns_to_preserve=keep)
         assert_valid_pairing(compacted)
 
 
@@ -338,8 +337,8 @@ async def test_model_summary_replaces_the_compacted_middle() -> None:
             + "\n- detail" * 20
         )
 
-    compacted = await manager.compact_with_summary(
-        _sample_transcript(), summarize, recent_turns_to_preserve=2
+    compacted = await compacted_by(
+        manager, _sample_transcript(), summarize, recent_turns_to_preserve=2
     )
     assert any("summary of" in (m.content or "") for m in compacted if m.role == "user")
     assert all(m.role != "system" for m in compacted[1:]), "only the leading message is system"
@@ -348,9 +347,7 @@ async def test_model_summary_replaces_the_compacted_middle() -> None:
     async def broken(_: list[ChatMessage]) -> str:
         raise RuntimeError("summarizer down")
 
-    fallback = await manager.compact_with_summary(
-        _sample_transcript(), broken, recent_turns_to_preserve=2
-    )
+    fallback = await compacted_by(manager, _sample_transcript(), broken, recent_turns_to_preserve=2)
     bridge = "\n".join(m.content or "" for m in fallback if m.role == "user")
     assert "Compacted" in bridge and "Rebuilt from the tool history" in bridge
 

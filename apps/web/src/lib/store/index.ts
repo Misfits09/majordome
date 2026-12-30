@@ -8,7 +8,6 @@ import { createSettingsSlice } from "./settings";
 import { createStreamSlice } from "./stream";
 import type { MissionStore } from "./types";
 
-export { DEFAULT_AGENTS } from "./helpers";
 export type { IncomingUserMessage, MissionStore, OwnUserMessage } from "./types";
 
 /** The cockpit's state, assembled from slices that each own one concern. */

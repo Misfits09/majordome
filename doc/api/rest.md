@@ -1394,11 +1394,15 @@ GitHub's post-install redirect: map the installation to the organization in ``st
 
 ### `GET /api/v1/admin/webhook-secret`
 
+**Deprecated**: kept for one release, then removed.
+
 Whether the organization has its own webhook secret, and the addresses that use it.
 
 **Responses:** `200`
 
 ### `POST /api/v1/admin/webhook-secret`
+
+**Deprecated**: kept for one release, then removed.
 
 Make the organization's webhook secret, or replace it. It is returned once. From then on
 the deployment's shared secrets no longer open this organization.
@@ -1407,11 +1411,15 @@ the deployment's shared secrets no longer open this organization.
 
 ### `DELETE /api/v1/admin/webhook-secret`
 
+**Deprecated**: kept for one release, then removed.
+
 Remove the organization's webhook secret: its own addresses stop answering.
 
 **Responses:** `200`
 
 ### `POST /api/v1/webhooks/bitbucket`
+
+**Deprecated**: kept for one release, then removed.
 
 Bitbucket Cloud webhooks signed with ``BITBUCKET_WEBHOOK_SECRET``. With several
 organizations, use ``/webhooks/bitbucket/{org_id}``.
@@ -1419,6 +1427,8 @@ organizations, use ``/webhooks/bitbucket/{org_id}``.
 **Responses:** `200`
 
 ### `POST /api/v1/webhooks/github`
+
+**Deprecated**: kept for one release, then removed.
 
 GitHub webhooks signed with ``GITHUB_WEBHOOK_SECRET`` (the GitHub App's): reports for
 the sessions that follow a pull request, and events for the organization's missions
@@ -1430,6 +1440,8 @@ mission's run once, whatever the number of replicas.
 
 ### `POST /api/v1/webhooks/gitlab`
 
+**Deprecated**: kept for one release, then removed.
+
 GitLab webhooks with the deployment's token (``X-Gitlab-Token`` =
 ``GITLAB_WEBHOOK_SECRET``). With several organizations, use
 ``/webhooks/gitlab/{org_id}``.
@@ -1438,6 +1450,8 @@ GitLab webhooks with the deployment's token (``X-Gitlab-Token`` =
 
 ### `POST /api/v1/webhooks/jira`
 
+**Deprecated**: kept for one release, then removed.
+
 Jira issue webhooks signed with ``JIRA_WEBHOOK_SECRET``. With several organizations,
 use ``/webhooks/jira/{org_id}``.
 
@@ -1445,12 +1459,16 @@ use ``/webhooks/jira/{org_id}``.
 
 ### `POST /api/v1/webhooks/linear`
 
+**Deprecated**: kept for one release, then removed.
+
 Linear issue webhooks signed with ``LINEAR_WEBHOOK_SECRET``. With several
 organizations, use ``/webhooks/linear/{org_id}``.
 
 **Responses:** `200`
 
 ### `POST /api/v1/webhooks/{kind}/{org_id}`
+
+**Deprecated**: kept for one release, then removed.
 
 An organization's own webhook address: signed with its webhook secret
 (``/admin/webhook-secret``), a delivery acts in that organization and no other. GitHub and Jira
@@ -1559,7 +1577,11 @@ turn runs, which compacts its own context as it fills up.
 
 ### `GET /v1/sessions/{session_id}/compactions`
 
+**Deprecated**: kept for one release, then removed.
+
 List historical compaction checkpoints for a session.
+
+Each compaction is also an event of the session's history (`GET /v1/sessions/{session_id}`).
 
 **Parameters**
 
@@ -1583,7 +1605,8 @@ Retrieve the current autonomous goal and budget caps for a session.
 
 ### `POST /v1/sessions/{session_id}/goals/cancel`
 
-Halt an autonomous goal and its continuation chain immediately.
+Stop a long task from continuing by itself. A turn that is running finishes (Stop ends
+it); no further one is started until someone sends a message.
 
 **Parameters**
 
@@ -3551,7 +3574,11 @@ taken yet.
 
 ### `POST /v1/sessions/{session_id}/share`
 
+**Deprecated**: kept for one release, then removed.
+
 Share session across organization members or configure specific collaborators.
+
+Use `PUT /v1/sessions/{session_id}/sharing`.
 
 The answer leaves the conversation out; read it with `GET /v1/sessions/{session_id}`.
 
@@ -3734,7 +3761,11 @@ per name: saving a name they use updates it, and renaming onto one is refused (4
 
 ### `POST /v1/skills/import`
 
+**Deprecated**: kept for one release, then removed.
+
 Create or update a prompt skill from a ``SKILL.md`` document (front matter + body).
+
+Use `POST /v1/skills/parse`, then `POST /v1/skills`.
 
 **Request body**
 
@@ -3861,7 +3892,11 @@ Unlink and delete stored GitHub credentials for the current user.
 
 ### `POST /v1/user/credentials/github/link`
 
+**Deprecated**: kept for one release, then removed.
+
 Link a GitHub account by storing its access token encrypted.
+
+Use `POST /v1/user/credentials/github/pat`, or connect through GitHub in the web app.
 
 **Request body**
 
@@ -3889,7 +3924,11 @@ Validate and store a Personal Access Token (PAT) for the current user.
 
 ### `POST /v1/user/credentials/github/test`
 
+**Deprecated**: kept for one release, then removed.
+
 Test a provided token or current stored token against GitHub API.
+
+Saving a token with `POST /v1/user/credentials/github/pat` checks it.
 
 **Request body**
 

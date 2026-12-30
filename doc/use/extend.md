@@ -86,11 +86,13 @@ Upload documents (architecture notes, runbooks, API docs) and the agent searches
 
 ## Agents (personas)
 
-An agent is a system prompt, a model and an optional list of allowed tools, skills and knowledge bases, with the sandbox type its sessions start in and its own limits. One editor (**Settings → Agents** for the organization's, **Settings → Agents** for yours) has six sections: *Identity & prompt*, *Model & credentials*, *Tools & knowledge* (see [Choosing an agent's tools](#choosing-an-agents-tools)), *Sandbox*, *Access* (organization agents) and *Limits*; subagent roles are edited in the same place. **Export** and **Import** move an agent as a `.majordome/agents/<id>.md` file. The platform ships with three built-in agents:
+An agent is a system prompt, a model and an optional list of allowed tools, skills and knowledge bases, with the sandbox type its sessions start in and its own limits. One editor (**Settings → Agents** for the organization's, **Settings → Agents** for yours) has six sections: *Identity & prompt*, *Model & credentials*, *Tools & knowledge* (see [Choosing an agent's tools](#choosing-an-agents-tools)), *Sandbox*, *Access* (organization agents) and *Limits*; subagent roles are edited in the same place. **Export** and **Import** move an agent as a `.majordome/agents/<id>.md` file. The platform ships with five built-in agents:
 
 * **Rocky (`persona-general`)**: the default agent, a versatile full-stack engineer with access to all runtime tools. Rocky is also the name of the robot in the logo.
 * **Backend Developer (`persona-backend`)**: optimized for complex, long-running backend engineering tasks (APIs, microservices, databases, durable waits, and subagent worktrees), with `medium` reasoning effort and a 100-step turn budget.
-* **Security & Penetration Auditor (`persona-security`)**: focused read-only code auditor checking for OWASP vulnerabilities, RLS leaks, and secret exposure.
+* **Reviewer (`persona-reviewer`)**: reviews a change or a pull request and ranks its findings by severity.
+* **Architect (`persona-architect`)**: runs on the organization's frontier model and starts in plan mode: it investigates, proposes a plan for approval, then carries it out.
+* **Security Auditor (`persona-security`)**: a read-only auditor of entry points, untrusted input, secrets and access control.
 
 The built-in **Reviewer** and **Security Auditor** change nothing: they clone the repository they are asked about, read it and its history, search knowledge bases and load skills.
 

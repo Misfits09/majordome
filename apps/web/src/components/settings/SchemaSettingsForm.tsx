@@ -165,13 +165,15 @@ export function SchemaSettingsForm({
           ? f.policy !== "member"
           : f.policy === "member" || (f.policy === "org_default" && f.member_override !== false),
     );
-    // A superseded setting only shows while it still holds a stored value.
-    const visible = writable.filter(
-      (f) => !exclude.includes(f.key) && (!f.deprecated || f.key in initial),
-    );
+    // A superseded setting only shows while the organization stores a value of its own, so
+    // that it can be seen and cleared.
+    const inForce = (f: FieldSchema) =>
+      provenance[f.key]?.source === "org" &&
+      JSON.stringify(initial[f.key]) !== JSON.stringify(toEditable(f, f.default));
+    const visible = writable.filter((f) => !exclude.includes(f.key) && (!f.deprecated || inForce(f)));
     if (!only) return visible;
     return only.map((key) => visible.find((f) => f.key === key)).filter((f): f is FieldSchema => !!f);
-  }, [schema, mode, exclude, only, initial, teamKeys]);
+  }, [schema, mode, exclude, only, initial, provenance, teamKeys]);
 
   // Loads overlap (the effect runs twice in development, a save reloads): only the latest one
   // is applied, or an earlier reply arriving later overwrites what was typed since.

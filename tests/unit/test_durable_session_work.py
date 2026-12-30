@@ -111,7 +111,7 @@ async def test_goal_ceilings_and_wall_time_enforcement() -> None:
         "s_goal", "org1", tokens=100, cost_usd=0.01
     )
     assert exceeded is True
-    assert "Wall time limit exceeded" in str(warning)
+    assert "Time budget used up" in str(warning)
     assert updated_goal.status == GoalStatus.FAILED
 
     # Subsequent record_consumption on FAILED goal must return exceeded=True

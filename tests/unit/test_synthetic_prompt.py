@@ -17,6 +17,7 @@ from api.store import InMemorySessionStore
 from sandbox_driver.fake_driver import FakeSandboxDriver
 
 from specifications.interfaces.llm import ChatMessage
+from tests.compaction import compacted as compacted_by
 from tests.turn_harness import ScriptedModel, run_turn
 
 
@@ -83,7 +84,7 @@ async def test_forced_compaction_after_resume_keeps_original_request_verbatim() 
     assert messages[anchor_idx].content == original_user_prompt
 
     # Compact with anchors
-    compacted = await context_mgr.compact_with_summary(messages, None)
+    compacted = await compacted_by(context_mgr, messages, None)
 
     # The compacted messages must retain the original user prompt as the anchor
     user_messages = [m for m in compacted if m.role == "user"]

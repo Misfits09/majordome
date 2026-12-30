@@ -118,6 +118,8 @@ class TurnState:
     mcp_unavailable: list[str] = field(default_factory=list)
     mcp_refused: list[str] = field(default_factory=list)
     mcp_notices: list[str] = field(default_factory=list)
+    # Turn-context parts (plan, progress) kept with the session that the workspace lacks.
+    unrestored: set[str] = field(default_factory=set)
     turn_error: BaseException | None = None
     # The question the turn is paused on, until the next event shows it was answered.
     open_decision: dict[str, Any] | None = None

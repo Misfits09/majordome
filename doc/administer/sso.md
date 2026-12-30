@@ -46,7 +46,7 @@ Create an OpenID Connect application in your IdP console with the following sett
 | **Grant Types** | Authorization Code with PKCE |
 | **Redirect URI (Callback)** | `https://<your-majordome-domain>/api/auth/oidc/callback` |
 | **Scopes** | `openid`, `email`, `profile` |
-| **Token Claims (Custom)** | Add `org_id` to ID/Access tokens; `roles` only matters for bearer tokens sent to the API (see section 5); a signed-in member's role is their membership's, set in Majordome |
+| **Token Claims (Custom)** | Add `org_id` to ID/Access tokens; `roles` only matters for bearer tokens sent to the API (see section 6); a signed-in member's role is their membership's, set in Majordome |
 
 ---
 
@@ -94,9 +94,9 @@ Majordome supports native Google Workspace authentication with domain verificati
 
 ### Step 2: Configure Environment Variables
 ```bash
-# Frontend (apps/web)
-NEXTAUTH_URL="https://majordome.company.com"
-NEXTAUTH_SECRET="generate-a-strong-32-char-secret"
+# API (apps/api): it runs the whole sign-in
+MAJORDOME_PUBLIC_URL="https://majordome.company.com"
+SESSION_SECRET="generate-a-strong-32-char-secret-openssl-rand-hex-32"
 GOOGLE_CLIENT_ID="<your-client-id>.apps.googleusercontent.com"
 GOOGLE_CLIENT_SECRET="<your-client-secret>"
 
@@ -104,8 +104,6 @@ GOOGLE_CLIENT_SECRET="<your-client-secret>"
 GOOGLE_ALLOWED_DOMAIN="company.com"
 # The first administrator
 INITIAL_ADMIN_EMAIL="you@company.com"
-
-# Backend (apps/api)
 DEV_AUTH_BYPASS="false"
 ```
 
@@ -147,16 +145,14 @@ Majordome asks for the `user:email` scope to read the verified address. A **GitH
 
 ### Step 2: Configure Variables
 ```bash
-# Frontend
-NEXTAUTH_URL="https://majordome.company.com"
-NEXTAUTH_SECRET="generate-a-strong-32-char-secret"
+# API (apps/api)
+MAJORDOME_PUBLIC_URL="https://majordome.company.com"
+SESSION_SECRET="generate-a-strong-32-char-secret-openssl-rand-hex-32"
 GITHUB_CLIENT_ID="gh-client-id"
 GITHUB_CLIENT_SECRET="gh-client-secret"
 GITHUB_SIGN_IN_ENABLED="true"
 SSO_ALLOWED_DOMAINS="company.com"
 INITIAL_ADMIN_EMAIL="you@company.com"
-
-# Backend
 DEV_AUTH_BYPASS="false"
 ```
 
@@ -164,29 +160,27 @@ DEV_AUTH_BYPASS="false"
 
 ## 5. Deploying SSO via Kubernetes Helm Chart
 
-In production Kubernetes deployments, configure SSO directly in your Helm values (`prod-values.yaml`) or link them to external secrets:
+Configure sign-in under `auth` in your Helm values (`prod-values.yaml`), with secrets given inline or read from a Kubernetes Secret:
 
 ```yaml
 global:
   domain: "majordome.company.com"
 
-frontend:
-  auth:
-    provider: "oidc" # or "github"
-    nextauthUrl: "https://majordome.company.com"
-    existingSecret: "corporate-sso-secrets"
-    secretKey: "NEXTAUTH_SECRET"
-    clientIdKey: "OIDC_CLIENT_ID"
-    clientSecretKey: "OIDC_CLIENT_SECRET"
-
 auth:
   enabled: true
+  nextauthUrl: "https://majordome.company.com" # the public address; defaults to the domain
+  existingSecret: "corporate-sso-secrets" # holds the key that signs session cookies
+  existingSecretNextAuthKey: "SESSION_SECRET"
   oidc:
     issuer: "https://auth.company.com"
-    audience: "majordome" # only for bearer tokens sent to the API
+    clientId: "your-client-id"
+    existingSecret: "corporate-sso-secrets"
+    existingSecretClientSecretKey: "OIDC_CLIENT_SECRET"
+    # audience: "majordome" # only for bearer tokens sent to the API
 ```
 
-If using Kubernetes Secrets directly:
+The Secret it names:
+
 ```yaml
 apiVersion: v1
 kind: Secret
@@ -195,14 +189,15 @@ metadata:
   namespace: majordome
 type: Opaque
 stringData:
-  NEXTAUTH_SECRET: "strong-random-32-characters"
-  OIDC_CLIENT_ID: "your-client-id"
+  SESSION_SECRET: "strong-random-32-characters"
   OIDC_CLIENT_SECRET: "your-client-secret"
 ```
 
+Google and GitHub are set the same way, under `auth.google` and `auth.github`.
+
 ---
 
-## 5. Token Claims & Role-Based Access Control (RBAC)
+## 6. Token Claims & Role-Based Access Control (RBAC)
 
 When users authenticate via OIDC, the backend inspects token claims:
 
@@ -221,7 +216,7 @@ The token's subject must be somebody who signed in to Majordome through that pro
 
 Earlier versions took the organization and the `roles` a token claims, and accepted any audience when `OIDC_AUDIENCE` was not set. `OIDC_BEARER_TRUST_CLAIMS=true` (Helm: `auth.oidc.trustBearerClaims`) restores that, for clients that are nobody's account; prefer an [API token](/api/index#personal-api-tokens).
 
-## 6. How long a sign-in lasts
+## 7. How long a sign-in lasts
 
 A sign-in lasts 30 days. It ends earlier, on every device and within 15 seconds, when:
 
@@ -255,7 +250,7 @@ A person is one identity (keyed by the identity provider's issuer and subject, s
 
 ---
 
-## 7. Local Offline Development Mode
+## 8. Local Offline Development Mode
 
 For local development or air-gapped environments without an active identity provider:
 1. Leave `OIDC_ISSUER`, `GITHUB_CLIENT_ID`, and `OIDC_JWKS_URL` unset.

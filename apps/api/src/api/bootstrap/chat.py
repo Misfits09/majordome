@@ -25,6 +25,7 @@ from chat_bridges.mattermost import CATCH_UP_SECONDS, MattermostPlatform
 from chat_bridges.teams import TeamsPlatform
 from fastapi import FastAPI
 
+from api.auth.origin import public_base_url
 from api.bootstrap.core import CoreServices
 from api.db.session import current_tenant_org_id
 from api.db.store import TurnTraceStore
@@ -417,7 +418,7 @@ class _Callbacks:
             still_working=self.still_working,
             event_bus=self._core.event_bus,
             org_id=self.org_id,
-            web_base_url=os.getenv("MAJORDOME_PUBLIC_URL", ""),
+            web_base_url=public_base_url(),
         )
 
 

@@ -68,10 +68,6 @@ class SessionEnvMixin:
         """Replace the environment applied to every command of ``session_id``."""
         self._env_store()[session_id] = dict(env)
 
-    def clear_session_env(self, session_id: str) -> None:
-        self._env_store().pop(session_id, None)
-        self._layer_store().pop(session_id, None)
-
     def merged_env(self, session_id: str, env: dict[str, str] | None) -> dict[str, str]:
         """Caches, then the session's layers, then the platform's env, then the call's own."""
         layers = self._layer_store().get(session_id, {})

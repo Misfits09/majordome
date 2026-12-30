@@ -11,13 +11,25 @@ import json
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from .registry import LEGACY_KEYS, SettingSpec, specs_for
+from .registry import SettingSpec, specs_for
 
 # Read where it matters who chose the value: a stored default counts as a choice there.
 _SOURCE_MATTERS = frozenset({("models", "default_reasoning_effort")})
 
-# A retired key may still be stored: the copy of the new key's default hides its value.
-_REPLACES_A_KEY = frozenset((legacy.new_domain, legacy.new_key) for legacy in LEGACY_KEYS)
+# Migration ``110_stored_defaults`` uses this module before ``113_retired_setting_keys`` moves
+# the values of retired keys: a stored default of the key that replaced one hides the old value.
+_REPLACES_A_KEY = frozenset(
+    ("models", key)
+    for key in (
+        "routing_mode",
+        "fast_model",
+        "economy_model",
+        "provider_allowlist",
+        "zero_retention",
+        "region",
+        "member_keys",
+    )
+) | {("github", "publish_as"), ("github", "signing")}
 
 
 def _same(stored: Any, default: Any) -> bool:

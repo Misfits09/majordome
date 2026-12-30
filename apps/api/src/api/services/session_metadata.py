@@ -18,12 +18,14 @@ LISTED = frozenset(
         "chat_permalink",
         "chat_platform",
         "forked_from",
+        "git_repo",
         "github_issue",
         "github_repo",
         "harness_threads",
         "inference_mode",
         "last_turn_status",
         "mission_id",
+        "origin_url",
         "permission_mode",
         "reasoning_effort",
         "selected_model",
@@ -32,6 +34,8 @@ LISTED = frozenset(
         "slack_permalink",
         "slack_private",
         "slack_thread_ts",
+        "ticket_key",
+        "trigger_source",
     }
 )
 

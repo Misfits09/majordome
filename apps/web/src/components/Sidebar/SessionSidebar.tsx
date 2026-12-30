@@ -1,6 +1,6 @@
 "use client";
 
-import { renameSession, threadBindingOf } from "../../lib/channels";
+import { isChatPlatform, renameSession, threadBindingOf } from "../../lib/channels";
 import { ChannelIcon } from "../ChannelIcon";
 import { HarnessTag } from "../HarnessIcon";
 import { sessionHarnesses } from "../../lib/harness";
@@ -204,11 +204,8 @@ export const SessionSidebar: React.FC<SessionSidebarProps> = ({ onSelectSession 
     }
   };
 
-  // Sessions bound to a chat thread (Slack, Teams, Mattermost): the "Chat" filter.
-  const isSlackSession = (s: SessionData) => {
-    const platform = threadBindingOf(s)?.platform;
-    return platform === "slack" || platform === "teams" || platform === "mattermost";
-  };
+  // Sessions bound to a chat thread: the "Chat" filter.
+  const isSlackSession = (s: SessionData) => isChatPlatform(threadBindingOf(s)?.platform);
 
   // The loaded page answers at once; the server's matches add the conversations not loaded yet.
   const loaded = new Set(sessions.map((s) => s.session_id));

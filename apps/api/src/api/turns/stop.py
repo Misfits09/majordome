@@ -9,8 +9,10 @@ from typing import Any
 from api.db.session import current_tenant_org_id
 from api.services.accepted_turns import AcceptedTurnStore
 from api.services.background_subagents import running_subagents
+from api.services.goals import pause_goal
 from api.services.queued_messages import QueuedMessageStore
 from api.services.waits import WaitStoreProtocol, get_wait_store, settle_waits
+from api.turns.continuation import get_goal_store
 from specifications.interfaces.events import EventType, SessionEvent
 from specifications.interfaces.session import SessionStoreProtocol
 
@@ -44,6 +46,7 @@ async def withdraw_what_follows(
             )
         )
     withdrawn += await settle_waits(waits, session_id, org_id, status="cancelled")
+    await pause_goal(get_goal_store(db_mgr), event_bus, session_id, org_id)
     if await AcceptedTurnStore(db_mgr).is_expected(org_id, session_id):
         # A turn about to begin, which nothing shows as running yet.
         await orchestrator.cancel_turn(session_id)
@@ -72,6 +75,8 @@ async def stop_turn(state: Any, org_id: str, session_id: str) -> None:
     db_mgr = getattr(state, "db_manager", None)
     waits = getattr(state, "wait_store", None) or get_wait_store(db_mgr)
     await settle_waits(waits, session_id, org_id, status="cancelled")
+    # A session that was waiting has no turn whose end would say its long task is over.
+    await pause_goal(get_goal_store(db_mgr), state.event_bus, session_id, org_id)
     await state.orchestrator.cancel_turn(session_id)
     payload: dict[str, Any] = {"status": "cancelled", "message": "Turn interrupted by user."}
     if left := await _left_running(db_mgr, org_id, session_id):

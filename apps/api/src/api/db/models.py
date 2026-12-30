@@ -2486,7 +2486,6 @@ class WebhookDeliveryModel(Base):
     )
     source: Mapped[str] = mapped_column(String(40), nullable=False)
     delivery_id: Mapped[str] = mapped_column(String(128), nullable=False)
-    session_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     # ``starting`` until what the delivery starts has started: one that stays so may be taken again.
     state: Mapped[str] = mapped_column(
         String(16), nullable=False, default="started", server_default="started"

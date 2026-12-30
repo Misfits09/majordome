@@ -392,8 +392,9 @@ app.include_router(approval_rules_router)
 app.include_router(workspace_router)
 app.include_router(webhooks_router, prefix="/v1")
 app.include_router(webhook_settings_router, prefix="/v1")
-app.include_router(webhooks_router, prefix="/api/v1")
-app.include_router(webhook_settings_router, prefix="/api/v1")
+# The former addresses, for one more release: forges may still be configured with them.
+app.include_router(webhooks_router, prefix="/api/v1", deprecated=True)
+app.include_router(webhook_settings_router, prefix="/api/v1", deprecated=True)
 # Behind the same authentication and tenant middlewares as every route.
 app.mount(SANDBOX_MCP_PATH, sandbox_mcp_app)
 

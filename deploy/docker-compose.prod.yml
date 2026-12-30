@@ -156,6 +156,8 @@ services:
       # An image with python3 and iptables for the sandboxes' firewall; built once when unset.
       MAJORDOME_NETWORK_GATE_IMAGE: ${MAJORDOME_NETWORK_GATE_IMAGE:-}
       NEXTAUTH_URL: https://${MAJORDOME_DOMAIN:?set MAJORDOME_DOMAIN to the host name people open, such as agents.example.com}
+      # Where links written outside a request lead (Slack and chat threads, tickets, prompts).
+      MAJORDOME_PUBLIC_URL: ${MAJORDOME_PUBLIC_URL:-https://${MAJORDOME_DOMAIN}}
       INITIAL_ADMIN_EMAIL: ${INITIAL_ADMIN_EMAIL:-}
       # Password sign-in for installs without an identity provider (argon2id hashes, lock-out
       # after repeated failures). Set LOCAL_AUTH_ENABLED=false when you use only SSO.

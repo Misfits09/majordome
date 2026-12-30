@@ -168,16 +168,6 @@ def model_is_allowed(
     return True
 
 
-def image_is_allowed(image: str, *, default_image: str, allowed_images: Sequence[str] = ()) -> bool:
-    """Whether a sandbox image may be used: the org default, or one matching the allowlist."""
-    candidate = (image or "").strip()
-    if not candidate:
-        return False
-    if candidate == default_image:
-        return True
-    return any(fnmatch.fnmatchcase(candidate, pattern) for pattern in allowed_images)
-
-
 _MODEL_REASONS = {
     "session": "the model selected for this turn",
     "member": "your saved model preference",

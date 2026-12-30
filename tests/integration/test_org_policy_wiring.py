@@ -10,7 +10,6 @@ from agent_core.tools.git_tools import commit_spec_for_policy, git_open_pr
 from api.main import app
 from api.services.settings import save_org_config, save_user_config
 from api.turns.shared import _turn_service
-from config_engine.cascading import image_is_allowed
 from fastapi.testclient import TestClient
 
 from specifications.interfaces.agent import GitPolicy
@@ -168,15 +167,6 @@ async def test_persona_overrides_generation_and_sandbox_type() -> None:
     )
     assert plan.policy.generation.temperature == 1.1
     assert plan.sandbox_id == node.id
-
-
-def test_image_policy() -> None:
-    assert image_is_allowed("python:3.12-slim", default_image="python:3.12-slim")
-    assert not image_is_allowed("evil:latest", default_image="python:3.12-slim")
-    assert image_is_allowed(
-        "ghcr.io/acme/dev:1", default_image="x", allowed_images=["ghcr.io/acme/*"]
-    )
-    assert not image_is_allowed("", default_image="x")
 
 
 # --- API-level policies -----------------------------------------------------------------

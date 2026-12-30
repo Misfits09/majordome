@@ -12,7 +12,7 @@ interface Checkpoint {
   created_at: number;
 }
 
-/** Snapshots of the files the agent (or you) took, each with a way back to it. */
+/** Git checkpoints of the files, the agent's or yours, each with a way back to it. */
 export const CheckpointsPanel: React.FC<{ sessionId: string }> = ({ sessionId }) => {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);

@@ -4280,6 +4280,24 @@
         "title": "GitSigningStatus",
         "type": "object"
       },
+      "GoalCancelled": {
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "session_id"
+        ],
+        "title": "GoalCancelled",
+        "type": "object"
+      },
       "GoalResponse": {
         "properties": {
           "completed_at": {
@@ -15545,6 +15563,7 @@
     },
     "/api/v1/admin/webhook-secret": {
       "delete": {
+        "deprecated": true,
         "description": "Remove the organization's webhook secret: its own addresses stop answering.",
         "operationId": "delete_webhook_secret_api_v1_admin_webhook_secret_delete",
         "responses": {
@@ -15569,6 +15588,7 @@
         ]
       },
       "get": {
+        "deprecated": true,
         "description": "Whether the organization has its own webhook secret, and the addresses that use it.",
         "operationId": "get_webhook_settings_api_v1_admin_webhook_secret_get",
         "responses": {
@@ -15589,6 +15609,7 @@
         ]
       },
       "post": {
+        "deprecated": true,
         "description": "Make the organization's webhook secret, or replace it. It is returned once. From then on\nthe deployment's shared secrets no longer open this organization.",
         "operationId": "create_webhook_secret_api_v1_admin_webhook_secret_post",
         "responses": {
@@ -15611,6 +15632,7 @@
     },
     "/api/v1/webhooks/bitbucket": {
       "post": {
+        "deprecated": true,
         "description": "Bitbucket Cloud webhooks signed with ``BITBUCKET_WEBHOOK_SECRET``. With several\norganizations, use ``/webhooks/bitbucket/{org_id}``.",
         "operationId": "bitbucket_webhook_endpoint_api_v1_webhooks_bitbucket_post",
         "responses": {
@@ -15635,6 +15657,7 @@
     },
     "/api/v1/webhooks/github": {
       "post": {
+        "deprecated": true,
         "description": "GitHub webhooks signed with ``GITHUB_WEBHOOK_SECRET`` (the GitHub App's): reports for\nthe sessions that follow a pull request, and events for the organization's missions\n(issues, comments, pull requests, review comments, failed workflow runs). The organization\nis the one the installation is mapped to, else the default. Each delivery starts each\nmission's run once, whatever the number of replicas.",
         "operationId": "github_webhook_endpoint_api_v1_webhooks_github_post",
         "responses": {
@@ -15659,6 +15682,7 @@
     },
     "/api/v1/webhooks/gitlab": {
       "post": {
+        "deprecated": true,
         "description": "GitLab webhooks with the deployment's token (``X-Gitlab-Token`` =\n``GITLAB_WEBHOOK_SECRET``). With several organizations, use\n``/webhooks/gitlab/{org_id}``.",
         "operationId": "gitlab_webhook_endpoint_api_v1_webhooks_gitlab_post",
         "responses": {
@@ -15683,6 +15707,7 @@
     },
     "/api/v1/webhooks/jira": {
       "post": {
+        "deprecated": true,
         "description": "Jira issue webhooks signed with ``JIRA_WEBHOOK_SECRET``. With several organizations,\nuse ``/webhooks/jira/{org_id}``.",
         "operationId": "jira_webhook_endpoint_api_v1_webhooks_jira_post",
         "responses": {
@@ -15707,6 +15732,7 @@
     },
     "/api/v1/webhooks/linear": {
       "post": {
+        "deprecated": true,
         "description": "Linear issue webhooks signed with ``LINEAR_WEBHOOK_SECRET``. With several\norganizations, use ``/webhooks/linear/{org_id}``.",
         "operationId": "linear_webhook_endpoint_api_v1_webhooks_linear_post",
         "responses": {
@@ -15731,6 +15757,7 @@
     },
     "/api/v1/webhooks/{kind}/{org_id}": {
       "post": {
+        "deprecated": true,
         "description": "An organization's own webhook address: signed with its webhook secret\n(``/admin/webhook-secret``), a delivery acts in that organization and no other. GitHub and Jira\nsign the body into ``X-Hub-Signature-256`` / ``X-Hub-Signature``, Bitbucket into\n``X-Hub-Signature``, Linear into ``Linear-Signature``; GitLab sends the secret as\n``X-Gitlab-Token``.",
         "operationId": "organization_webhook_endpoint_api_v1_webhooks__kind___org_id__post",
         "parameters": [
@@ -24036,7 +24063,8 @@
     },
     "/v1/sessions/{session_id}/compactions": {
       "get": {
-        "description": "List historical compaction checkpoints for a session.",
+        "deprecated": true,
+        "description": "List historical compaction checkpoints for a session.\n\nEach compaction is also an event of the session's history (`GET /v1/sessions/{session_id}`).",
         "operationId": "list_session_compactions_v1_sessions__session_id__compactions_get",
         "parameters": [
           {
@@ -24522,7 +24550,7 @@
     },
     "/v1/sessions/{session_id}/goals/cancel": {
       "post": {
-        "description": "Halt an autonomous goal and its continuation chain immediately.",
+        "description": "Stop a long task from continuing by itself. A turn that is running finishes (Stop ends\nit); no further one is started until someone sends a message.",
         "operationId": "cancel_session_goal_v1_sessions__session_id__goals_cancel_post",
         "parameters": [
           {
@@ -24540,11 +24568,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": {
-                    "type": "string"
-                  },
-                  "title": "Response Cancel Session Goal V1 Sessions  Session Id  Goals Cancel Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/GoalCancelled"
                 }
               }
             },
@@ -25239,7 +25263,8 @@
     },
     "/v1/sessions/{session_id}/share": {
       "post": {
-        "description": "Share session across organization members or configure specific collaborators.\n\nThe answer leaves the conversation out; read it with `GET /v1/sessions/{session_id}`.",
+        "deprecated": true,
+        "description": "Share session across organization members or configure specific collaborators.\n\nUse `PUT /v1/sessions/{session_id}/sharing`.\n\nThe answer leaves the conversation out; read it with `GET /v1/sessions/{session_id}`.",
         "operationId": "share_session_v1_sessions__session_id__share_post",
         "parameters": [
           {
@@ -26726,7 +26751,8 @@
     },
     "/v1/skills/import": {
       "post": {
-        "description": "Create or update a prompt skill from a ``SKILL.md`` document (front matter + body).",
+        "deprecated": true,
+        "description": "Create or update a prompt skill from a ``SKILL.md`` document (front matter + body).\n\nUse `POST /v1/skills/parse`, then `POST /v1/skills`.",
         "operationId": "import_skill_markdown_v1_skills_import_post",
         "requestBody": {
           "content": {
@@ -29153,7 +29179,8 @@
     },
     "/v1/user/credentials/github/link": {
       "post": {
-        "description": "Link a GitHub account by storing its access token encrypted.",
+        "deprecated": true,
+        "description": "Link a GitHub account by storing its access token encrypted.\n\nUse `POST /v1/user/credentials/github/pat`, or connect through GitHub in the web app.",
         "operationId": "link_user_github_account_v1_user_credentials_github_link_post",
         "requestBody": {
           "content": {
@@ -29237,7 +29264,8 @@
     },
     "/v1/user/credentials/github/test": {
       "post": {
-        "description": "Test a provided token or current stored token against GitHub API.",
+        "deprecated": true,
+        "description": "Test a provided token or current stored token against GitHub API.\n\nSaving a token with `POST /v1/user/credentials/github/pat` checks it.",
         "operationId": "test_user_github_token_v1_user_credentials_github_test_post",
         "requestBody": {
           "content": {

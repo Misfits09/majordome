@@ -10,6 +10,7 @@ import { useKept } from "../lib/useKept";
 import { useUnsavedGuard } from "../lib/useUnsavedGuard";
 import { UNREACHABLE } from "../lib/useLoad";
 import { detailOf } from "../lib/responseDetail";
+import { languageOf } from "../lib/language";
 
 const Editor = dynamic(() => import("@monaco-editor/react").then((m) => m.default), {
   ssr: false,
@@ -27,15 +28,7 @@ interface Entry {
   size_bytes: number;
 }
 
-const LANGUAGES: Record<string, string> = {
-  py: "python", ts: "typescript", tsx: "typescript", js: "javascript", jsx: "javascript",
-  json: "json", md: "markdown", yml: "yaml", yaml: "yaml", sh: "shell", go: "go",
-  rs: "rust", html: "html", css: "css", toml: "ini", sql: "sql",
-};
-
 const IMAGE_EXTENSION = /\.(png|jpe?g|gif|webp|svg|ico)$/i;
-
-const languageOf = (path: string) => LANGUAGES[path.split(".").pop()?.toLowerCase() ?? ""] ?? "plaintext";
 
 const TreeLevel: React.FC<{
   sessionId: string;

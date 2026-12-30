@@ -36,7 +36,7 @@ const STATUS_SHORT: Record<SessionStatus, string> = {
   failed: "Failed",
 };
 
-const StatusChip: React.FC<{ status: SessionStatus; tokenRate: number }> = ({ status, tokenRate }) => {
+const StatusChip: React.FC<{ status: SessionStatus }> = ({ status }) => {
   const tone: Record<SessionStatus, string> = {
     working: "border-brand/30 text-brand",
     needs_you: "border-amber-500/50 text-amber-700 dark:text-amber-300",
@@ -57,14 +57,9 @@ const StatusChip: React.FC<{ status: SessionStatus; tokenRate: number }> = ({ st
         <span className={`h-1.5 w-1.5 rounded-full ${status === "idle" ? "bg-emerald-500" : status === "needs_you" ? "bg-amber-500" : status === "failed" ? "bg-rose-500" : "bg-sky-500"}`} aria-hidden="true" />
       )}
       <span>{STATUS_SHORT[status]}</span>
-      {status === "working" && tokenRate > 0 && <span className="hidden text-neutral-500 xl:inline">· {tokenRate} tok/s</span>}
     </div>
   );
 };
-
-function formatTokens(tokens: number): string {
-  return tokens >= 1000 ? `${(tokens / 1000).toFixed(1)}k tokens` : `${tokens} tokens`;
-}
 
 export const FlightTelemetryHeader: React.FC = () => {
   const {
@@ -72,7 +67,6 @@ export const FlightTelemetryHeader: React.FC = () => {
     activeAgent,
     selectedModel,
     inferenceMode,
-    tokenRate,
     isExecuting,
     isRightPanelOpen,
     setIsRightPanelOpen,
@@ -83,9 +77,8 @@ export const FlightTelemetryHeader: React.FC = () => {
     openInspectorTab,
     isLeftSidebarOpen,
     setIsLeftSidebarOpen,
-    goal,
   } = useMissionStore(
-    useShallow((state) => ({ session: state.session, activeAgent: state.activeAgent, selectedModel: state.selectedModel, inferenceMode: state.inferenceMode, tokenRate: state.tokenRate, isExecuting: state.isExecuting, isRightPanelOpen: state.isRightPanelOpen, setIsRightPanelOpen: state.setIsRightPanelOpen, isTurnInspectorOpen: state.isTurnInspectorOpen, setIsTurnInspectorOpen: state.setIsTurnInspectorOpen, isMemoryInspectorOpen: state.isMemoryInspectorOpen, setIsMemoryInspectorOpen: state.setIsMemoryInspectorOpen, openInspectorTab: state.openInspectorTab, isLeftSidebarOpen: state.isLeftSidebarOpen, setIsLeftSidebarOpen: state.setIsLeftSidebarOpen, goal: state.goal }))
+    useShallow((state) => ({ session: state.session, activeAgent: state.activeAgent, selectedModel: state.selectedModel, inferenceMode: state.inferenceMode, isExecuting: state.isExecuting, isRightPanelOpen: state.isRightPanelOpen, setIsRightPanelOpen: state.setIsRightPanelOpen, isTurnInspectorOpen: state.isTurnInspectorOpen, setIsTurnInspectorOpen: state.setIsTurnInspectorOpen, isMemoryInspectorOpen: state.isMemoryInspectorOpen, setIsMemoryInspectorOpen: state.setIsMemoryInspectorOpen, openInspectorTab: state.openInspectorTab, isLeftSidebarOpen: state.isLeftSidebarOpen, setIsLeftSidebarOpen: state.setIsLeftSidebarOpen }))
   );
   const params = useParams();
   const routeSessionId = typeof params?.sessionId === "string" ? params.sessionId : null;
@@ -156,7 +149,6 @@ export const FlightTelemetryHeader: React.FC = () => {
       <div className="flex shrink-0 items-center gap-2 text-xs">
         <StatusChip
           status={session ? (isExecuting && statusOf(session) !== "needs_you" ? "working" : statusOf(session)) : isExecuting ? "working" : "idle"}
-          tokenRate={tokenRate}
         />
 
         <SessionUsageChip
@@ -170,23 +162,6 @@ export const FlightTelemetryHeader: React.FC = () => {
             running={isExecuting}
           />
         </div>
-
-        {goal && goal.status === "active" && (
-          <div
-            data-testid="goal-chip"
-            title="Budget used by this long task across its continuation turns"
-            className="hidden h-8 items-center gap-1.5 whitespace-nowrap rounded-lg border border-surface-border bg-surface-card px-2.5 text-[12px] text-neutral-600 dark:text-neutral-400 2xl:flex"
-          >
-            <span>Long task</span>
-            <span className="font-mono">{formatTokens(goal.consumedTokens)}</span>
-            <span className="font-mono">${goal.consumedCostUsd.toFixed(2)}</span>
-            {goal.maxContinuations > 0 && (
-              <span className="font-mono">
-                {goal.continuationCount}/{goal.maxContinuations}
-              </span>
-            )}
-          </div>
-        )}
 
         <div className="mx-0.5 hidden h-4 w-px bg-surface-border sm:block" />
 

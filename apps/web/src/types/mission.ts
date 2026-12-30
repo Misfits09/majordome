@@ -1,72 +1,17 @@
 import type { OwnerScope } from "../lib/ownership";
-export type EventType =
-  | "token"
-  | "reasoning_token"
-  | "status_changed"
-  | "tool_started"
-  | "tool_completed"
-  | "subagent_started"
-  | "subagent_progress"
-  | "subagent_completed"
-  | "file_diff"
-  | "decision_required"
-  | "decision_submitted"
-  | "approval_required"
-  | "log_chunk"
-  | "sandbox_state"
-  | "post_failure_synthesis"
-  | "github_event"
-  | "context_compacted"
-  | "continuation_scheduled"
-  | "goal_updated"
-  | "wait_started"
-  | "wait_completed"
-  | "artifact_created"
-  | "artifact_updated"
-  | "error"
-  | "user_message";
-
-export interface ContextCompactedPayload {
-  tokens_before: number;
-  tokens_after: number;
-  compacted_messages_count: number;
-  summary?: string | null;
-  /** "model", "model_retry", or "digest" when the summary was rebuilt from the tool history. */
-  summary_status?: string;
-}
-
-export interface ContinuationScheduledPayload {
-  continuation_index: number;
-  max_continuations: number;
-  reason: string;
-  goal_id: string;
-}
 
 export interface GoalUpdatedPayload {
   goal_id: string;
   status: string;
   consumed_tokens: number;
   consumed_cost_usd: number;
-  max_cost_usd?: number;
-  max_total_tokens?: number;
+  continuation_count: number;
+  max_continuations: number;
+  max_total_tokens?: number | null;
+  max_wall_time_seconds?: number | null;
+  started_at?: number;
+  warning?: string | null;
   description?: string;
-}
-
-export interface WaitStartedPayload {
-  wait_id: string;
-  wait_type: string;
-  target: string;
-  timeout_seconds?: number | null;
-  reason?: string | null;
-}
-
-export interface WaitCompletedPayload {
-  wait_id: string;
-  wait_type: string;
-  target: string;
-  status: string;
-  summary?: string | null;
-  payload?: Record<string, unknown>;
 }
 
 export interface ArtifactItem {
@@ -137,6 +82,8 @@ export interface SyncFrame {
   /** Every one of them, oldest first; the two above hold the newest. */
   pending_approvals?: Record<string, unknown>[];
   pending_decisions?: Record<string, unknown>[];
+  /** The long task that may still continue by itself. */
+  goal?: GoalUpdatedPayload | null;
   /** Why this person cannot write in the session; null when they can. */
   read_only?: string | null;
   /** Running turn state and completed steps when a turn is actively in flight. */
@@ -518,26 +465,6 @@ export interface McpToolSchema {
   name: string;
   description: string;
   parameters_summary?: string;
-}
-
-export interface McpHeaderConfig {
-  name: string;
-  value: string;
-  is_secret?: boolean;
-}
-
-export interface McpAuthConfig {
-  auth_type: "none" | "api_key" | "bearer" | "custom_headers" | "oauth2" | "basic";
-  api_key?: string;
-  header_name?: string;
-  header_prefix?: string;
-  headers?: McpHeaderConfig[];
-  oauth_token_url?: string;
-  oauth_client_id?: string;
-  oauth_client_secret?: string;
-  oauth_scopes?: string[];
-  basic_username?: string;
-  basic_password?: string;
 }
 
 /** How a server's tools differ from the ones accepted. */

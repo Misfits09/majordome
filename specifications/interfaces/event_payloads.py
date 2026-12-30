@@ -458,6 +458,11 @@ class GoalUpdatedPayload(TypedDict):
     consumed_cost_usd: float
     continuation_count: int
     max_continuations: int
+    # The caps (None: no cap), when the task's time started, and what is nearly used up.
+    max_total_tokens: NotRequired[int | None]
+    max_wall_time_seconds: NotRequired[int | None]
+    started_at: NotRequired[int]
+    warning: NotRequired[str | None]
     stop_condition: NotRequired[str | None]
 
 

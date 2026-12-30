@@ -34,6 +34,7 @@ from api.services.settings import (
 from api.services.skills_lookup import _find_visible_skill
 from api.services.slash_commands import expand_skill, parse_slash_command
 from api.services.teams import turn_teams
+from api.turns.working_memory import restore_working_memory
 from specifications.interfaces.agent import AgentBinding, ModelAttribution, TurnPolicy
 from specifications.interfaces.events import EventBusProtocol, EventType, SessionEvent
 from specifications.interfaces.sandbox import (
@@ -116,7 +117,7 @@ async def provision_session_sandbox(
     egress: EgressPolicy,
     parent_session_id: str | None = None,
     check_specification: bool = False,
-) -> None:
+) -> set[str]:
     """Bring the session's sandbox up: workspace and credentials.
 
     The workspace starts blank; the agent clones what it needs. Idempotent. A turn calls it
@@ -130,6 +131,8 @@ async def provision_session_sandbox(
     ``check_specification``, when it is not what the session now asks for (image, limits, the
     harness tools and their vendor's hosts). A turn checks that once, before its first use, so a
     choice changed while it works never restarts the sandbox under its running commands.
+
+    Returns the kept plan files that could not be written back (``restore_working_memory``).
     """
     s_rec = await store.get_session(session_id, include_history=False)
     ruled_by = s_rec
@@ -151,7 +154,7 @@ async def provision_session_sandbox(
         and await driver.get_status(session_id) == SandboxStatus.RUNNING
     )
     if running and not check_specification:
-        return
+        return set()
     t_user, t_org = ruled_by.tenant_user_id, ruled_by.tenant_org_id
     image, sandbox_type, sandbox_cfg = await _sandbox_choice(db_mgr, t_org, ruled_by, binding)
     spec = _workspace_spec(
@@ -172,7 +175,7 @@ async def provision_session_sandbox(
     # read-only mount is no reason to end what runs in it.
     also_kept = specification_fingerprint(replace(spec, harness_tools=HARNESS_TOOLS_IMAGE))
     if running and metadata.get(APPLIED_SPECIFICATION_KEY) in (specification, also_kept):
-        return
+        return set()
     # Transports surface this as their "working" indicator (Slack status loader).
     await event_bus.publish(
         SessionEvent(
@@ -215,6 +218,7 @@ async def provision_session_sandbox(
     )
     # Files attached while there was no sandbox to copy them into.
     await AttachmentService(db_mgr, driver).copy_to_sandbox(session_id, ruled_by.session_id, t_org)
+    unrestored: set[str] = set()
     if s_rec:
 
         def mark_running(record: SessionRecord) -> None:
@@ -229,22 +233,7 @@ async def provision_session_sandbox(
         await materialise_session_files(
             await turn_session_file_store(db_mgr, t_org), driver, session_id, t_org
         )
-        if hasattr(driver, "write_file"):
-            meta = s_rec.metadata if isinstance(s_rec.metadata, dict) else {}
-            if plan_md := meta.get("plan_md"):
-                try:
-                    await driver.write_file(
-                        session_id, ".majordome/PLAN.md", str(plan_md), overwrite=False
-                    )
-                except Exception:
-                    pass
-            if progress_md := meta.get("progress_md"):
-                try:
-                    await driver.write_file(
-                        session_id, ".majordome/PROGRESS.md", str(progress_md), overwrite=False
-                    )
-                except Exception:
-                    pass
+        unrestored = await restore_working_memory(driver, session_id, s_rec.metadata)
     await event_bus.publish(
         SessionEvent(
             session_id=session_id,
@@ -256,6 +245,7 @@ async def provision_session_sandbox(
             },
         )
     )
+    return unrestored
 
 
 async def _expand_slash_command(

@@ -129,6 +129,8 @@ MUTABLE_APP_STATE_ATTRS = (
     "session_write_locks",
     # External sources read through it; tests install an in-memory repository.
     "source_access",
+    # The connect snapshot reads it: one left by an earlier lifespan reads a closed database.
+    "goal_store",
 )
 
 # Organisations and users the HTTP-level tests impersonate via tenant headers.

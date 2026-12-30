@@ -25,11 +25,7 @@ import { useMoveConfirmation } from "../settings/Owner";
 import { AgentEditor } from "./AgentEditor";
 import { blankDraft, fromAgent, fromSubagent, toAgent, toSubagent, type AgentDraft, type AgentKind } from "./draft";
 import { useAgentRegistries } from "./useAgentRegistries";
-
-async function detailOf(res: Response, fallback: string): Promise<string> {
-  const body = await res.json().catch(() => ({}));
-  return typeof body.detail === "string" ? body.detail : fallback;
-}
+import { detailOf } from "../../lib/responseDetail";
 
 /** Every agent the person may use, grouped by owner (theirs, each team's, the organization's)
  * and narrowed by the settings' owner filter; administrators also edit the subagent roles. */

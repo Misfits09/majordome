@@ -54,7 +54,7 @@ In **Settings → Chat accounts**, under **Chat platforms**, for the whole organ
 * Each person may start a few requests a minute.
 * A failed turn says it failed without showing the raw error; the session in the web app has the details.
 * A request a spend limit or your access to the session's agent refuses says which, and why.
-* Work that goes on by itself after the answer (a pull request the session follows) is shown in the session, not in the chat. In a thread a guest started, it keeps the guest's limits.
+* Work that goes on by itself in a thread a guest started keeps the guest's limits.
 * Approvals are typed, and files are not read or attached: the bot says so when you send one. Attach it to the session in the web app instead. [Slack](/use/slack) has buttons, files, several bots and a private mode.
 * **Earlier messages.** Mentioned for the first time in the middle of a Mattermost thread, the agent reads its latest messages (up to 20, long ones cut). On Teams and Discord it sees only what is sent to it: say what you mean in your message.
 

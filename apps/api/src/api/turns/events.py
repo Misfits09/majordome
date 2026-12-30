@@ -28,6 +28,7 @@ from api.services.session_support import _new_message_id
 from api.services.turn_trace import record_running_tool_call, user_turn_index
 from api.turns.attention import update_attention
 from api.turns.context import TurnContext, approver_of, sole_member
+from api.turns.continuation import start_task
 from api.turns.gates import _forget_pending_decisions, _remember_pending_decision
 from api.turns.held_stream import HeldStream
 from api.turns.model_usage import record_model_call
@@ -769,6 +770,8 @@ class TurnEventHandlers:
         """
         ctx, state = self.ctx, self.ctx.state
         self._commit_step_text()
+        # A new request like any other: the long task it joins starts its budgets again.
+        await start_task(ctx.req, ctx.session.tenant_org_id)
         content = str(event.payload.get("content") or "")
         author = str(event.payload.get("author_user_id") or ctx.session.tenant_user_id)
         so_far = ChatMessage(

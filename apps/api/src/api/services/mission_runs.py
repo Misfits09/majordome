@@ -423,6 +423,9 @@ def _new_session(
         metadata["github_issue"] = event.number
     if event.key:
         metadata["ticket_key"] = event.key
+    # What started it, to go back to from the session.
+    if event.url.startswith(("https://", "http://")):
+        metadata["origin_url"] = event.url
     metadata.update(_agent_settings(mission))
     if mission.sandbox_type:
         metadata["sandbox_id"] = mission.sandbox_type

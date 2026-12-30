@@ -21,7 +21,6 @@ export const createStreamSlice: StateCreator<MissionStore, [], [], StreamSlice> 
   isStreamContinuous: true,
   pendingSelfPrompts: [],
   flightLog: [],
-  reasoningStream: "",
   isReasoningActive: false,
   checklist: [],
   fileDiffs: [],
@@ -35,7 +34,6 @@ export const createStreamSlice: StateCreator<MissionStore, [], [], StreamSlice> 
   terminalBase: 0,
   terminalEpoch: 0,
   liveToolOutput: {},
-  tokenRate: 0,
   contextTokens: null,
   contextLimit: null,
   contextModelLimit: null,
@@ -258,7 +256,6 @@ export const createStreamSlice: StateCreator<MissionStore, [], [], StreamSlice> 
         };
         return {
           flightLog: logs,
-          reasoningStream: state.reasoningStream + delta,
           isReasoningActive: true,
         };
       }
@@ -274,20 +271,19 @@ export const createStreamSlice: StateCreator<MissionStore, [], [], StreamSlice> 
             isReasoningActive: true,
           },
         ],
-        reasoningStream: state.reasoningStream + delta,
         isReasoningActive: true,
       };
     }),
-  clearReasoning: () => set({ reasoningStream: "", isReasoningActive: false, suggestedFollowup: null }),
+  clearReasoning: () => set({ isReasoningActive: false, suggestedFollowup: null }),
   discardPartialTokens: () =>
     set((state) => {
       const logs = [...state.flightLog];
       const last = logs[logs.length - 1];
       if (last && last.role === "AGENT" && !last.isPersisted) {
         logs.pop();
-        return { flightLog: logs, reasoningStream: "", isReasoningActive: false };
+        return { flightLog: logs, isReasoningActive: false };
       }
-      return { reasoningStream: "", isReasoningActive: false };
+      return { isReasoningActive: false };
     }),
   setIsReasoningActive: (active) => set({ isReasoningActive: active }),
   setChecklist: (tasks) => set({ checklist: tasks }),
@@ -323,5 +319,4 @@ export const createStreamSlice: StateCreator<MissionStore, [], [], StreamSlice> 
       delete rest[callId];
       return { liveToolOutput: rest };
     }),
-  setTokenRate: (rate) => set({ tokenRate: rate }),
 });

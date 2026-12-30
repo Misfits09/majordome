@@ -54,6 +54,9 @@ STUB_WRITTEN_PATH = "notes/written_by_agent.md"
 # A text answer held back, so a test can act while the turn or the subagent still runs.
 SLOW_MARKER = "[stub:slow]"
 SLOW_SECONDS = 45.0
+# Holds back instead what comes once the marked message has had an answer and nobody has asked
+# anything since: the continuation of a long task, still running for as long as a test looks.
+SLOW_AFTER_MARKER = "[stub:slow-after]"
 
 # marker -> (tool, JSON arguments, what the stub says it is doing)
 _MARKER_CALLS: dict[str, tuple[str, str, str]] = {
@@ -158,9 +161,12 @@ class DeterministicStubGateway(LLMGatewayProtocol):
     @staticmethod
     def _asked_slowly(messages: list[ChatMessage]) -> bool:
         """Whether what was last asked (a person's message, a delegated task) wants it slow."""
+        answered = False
         for message in reversed(messages):
             if message.role == "user" and _REMINDER.sub("", message.content or "").strip():
-                return SLOW_MARKER in (message.content or "")
+                text = message.content or ""
+                return SLOW_MARKER in text or (answered and SLOW_AFTER_MARKER in text)
+            answered |= message.role == "assistant" and bool(message.content)
         return False
 
     def _script(self, prompt: str) -> tuple[str, str, dict[str, object] | None]:

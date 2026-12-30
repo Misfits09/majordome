@@ -56,6 +56,17 @@ def seed_messages(parts: SystemPrompt | None, fallback_text: str | None) -> list
     return [ChatMessage(role="system", content=prompt.stable, cacheable=True)]
 
 
+def compaction_payload(result: CompactionResult) -> dict[str, Any]:
+    """What ``context_compacted`` says, for a turn's own compaction and one asked for."""
+    return {
+        "tokens_before": result.tokens_before,
+        "tokens_after": result.tokens_after,
+        "compacted_messages_count": result.compacted_count,
+        "summary": result.summary,
+        "summary_status": result.summary_status or "legacy",
+    }
+
+
 class TurnRequests:
     """Composes and makes the model calls of the turns of this process."""
 
@@ -243,16 +254,7 @@ class TurnRequests:
         await self._conversations.record_checkpoint(
             run.session_id, run.org_id, result, run.conversation
         )
-        await run.emit(
-            "context_compacted",
-            {
-                "tokens_before": result.tokens_before,
-                "tokens_after": result.tokens_after,
-                "compacted_messages_count": result.compacted_count,
-                "summary": result.summary,
-                "summary_status": result.summary_status or "legacy",
-            },
-        )
+        await run.emit("context_compacted", compaction_payload(result))
 
     async def _say_again(self, run: TurnRun) -> None:
         """Say at the end of a compacted conversation what the compaction removed of the turn's

@@ -12,6 +12,7 @@ import { CHECKBOX_CLASS } from "../ui/checkbox";
 import { useDelete } from "../../lib/useDelete";
 import { LoadError } from "../ui/LoadError";
 import { getJson, useLoad } from "../../lib/useLoad";
+import { detailOf } from "../../lib/responseDetail";
 
 /** A stored credential as the API shows it: a fingerprint, never the secret. */
 export interface Credential {
@@ -65,11 +66,6 @@ function useProviders(): string[] {
 }
 
 const NOTHING: { credentials: Credential[]; shared: Credential[]; platform: PlatformKey[]; agents: OrgAgent[] } = { credentials: [], shared: [], platform: [], agents: [] };
-
-async function errorOf(res: Response, fallback: string): Promise<string> {
-  const body = await res.json().catch(() => ({}));
-  return typeof body.detail === "string" ? body.detail : fallback;
-}
 
 /** A credential as an owned object, for its owner pill. */
 export function credentialOwner(credential: Credential): { scope: string; team_id: string | null; user_id: string | null } {
@@ -146,7 +142,7 @@ export function CredentialsPanel({ mode, team }: CredentialsPanelProps) {
       }),
     });
     if (!res.ok) {
-      setError(await errorOf(res, "The key was not saved."));
+      setError(await detailOf(res, "The key was not saved."));
       return;
     }
     setApiKey("");
@@ -163,7 +159,7 @@ export function CredentialsPanel({ mode, team }: CredentialsPanelProps) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(changes),
     });
-    if (!res.ok) setError(await errorOf(res, "The change was not saved."));
+    if (!res.ok) setError(await detailOf(res, "The change was not saved."));
     await load();
   };
 
@@ -174,7 +170,7 @@ export function CredentialsPanel({ mode, team }: CredentialsPanelProps) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ api_key: rotateKey }),
     });
-    if (!res.ok) setError(await errorOf(res, "The key was not rotated."));
+    if (!res.ok) setError(await detailOf(res, "The key was not rotated."));
     setRotating(null);
     setRotateKey("");
     await load();
@@ -491,4 +487,3 @@ function ProviderSignIn({ owner, onError }: { owner: "member" | "org"; onError: 
     </div>
   );
 }
-

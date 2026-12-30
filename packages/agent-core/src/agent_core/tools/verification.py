@@ -92,11 +92,6 @@ _CANDIDATES: dict[CheckKind, list[_Candidate]] = {
 }
 
 
-def candidates_for(kind: CheckKind) -> list[_Candidate]:
-    """Expose the ordered runner candidates for a verification kind."""
-    return list(_CANDIDATES[kind])
-
-
 def _detection_script(kind: CheckKind) -> str:
     """Build the shell snippet that selects and runs the first available runner."""
     branches: list[str] = []

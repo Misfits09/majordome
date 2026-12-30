@@ -10,6 +10,7 @@ import { Field, Input, Select } from "../ui/Field";
 import { IconButton } from "../ui/IconButton";
 import { useDelete } from "../../lib/useDelete";
 import { copyText } from "../../lib/clipboard";
+import { detailOf } from "../../lib/responseDetail";
 
 export type TokenScope = "personal" | "guest";
 
@@ -53,11 +54,6 @@ const WORDING: Record<TokenScope, { empty: string; placeholder: string; noun: st
 
 const formatDate = (unixSeconds: number): string => new Date(unixSeconds * 1000).toLocaleDateString();
 
-async function errorOf(res: Response, fallback: string): Promise<string> {
-  const body = await res.json().catch(() => ({}));
-  return typeof body.detail === "string" ? body.detail : fallback;
-}
-
 /**
  * Create, list and revoke API tokens. Personal tokens belong to the signed-in member; guest tokens
  * are an administrator's, and the admin endpoint also lists every member's personal ones, which
@@ -77,7 +73,7 @@ export const ApiTokensPanel: React.FC<{ scope: TokenScope }> = ({ scope }) => {
   const load = useCallback(async () => {
     try {
       const res = await fetch(ENDPOINT[scope]);
-      if (!res.ok) throw new Error(await errorOf(res, "Could not load the tokens"));
+      if (!res.ok) throw new Error(await detailOf(res, "Could not load the tokens"));
       const all: ApiToken[] = await res.json();
       setTokens(scope === "guest" ? all.filter((t) => t.guest) : all);
     } catch (err) {
@@ -100,7 +96,7 @@ export const ApiTokensPanel: React.FC<{ scope: TokenScope }> = ({ scope }) => {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ name: name.trim(), expires_in_days: days }),
       });
-      if (!res.ok) throw new Error(await errorOf(res, "Could not create the token"));
+      if (!res.ok) throw new Error(await detailOf(res, "Could not create the token"));
       setCreated(await res.json());
       setCopied(false);
       setName("");

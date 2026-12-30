@@ -9,6 +9,7 @@ import { useShallow } from "zustand/react/shallow";
 import { useMissionStore } from "../lib/store";
 import { FileCode, FilePlus2, FileX2, FileEdit, RefreshCw, Split, Undo2 } from "lucide-react";
 import type { FileDiffItem } from "../types/mission";
+import { languageOf } from "../lib/language";
 
 type DiffOnMount = NonNullable<React.ComponentProps<typeof import("@monaco-editor/react").DiffEditor>["onMount"]>;
 
@@ -62,31 +63,6 @@ interface FileVersions {
   modified: string | null;
   binary: boolean;
   truncated: boolean;
-}
-
-const LANGUAGES: Record<string, string> = {
-  py: "python",
-  ts: "typescript",
-  tsx: "typescript",
-  js: "javascript",
-  jsx: "javascript",
-  json: "json",
-  md: "markdown",
-  yml: "yaml",
-  yaml: "yaml",
-  go: "go",
-  rs: "rust",
-  java: "java",
-  sh: "shell",
-  css: "css",
-  html: "html",
-  sql: "sql",
-  toml: "ini",
-};
-
-function languageOf(path: string): string {
-  const extension = path.includes(".") ? path.split(".").pop()!.toLowerCase() : "";
-  return LANGUAGES[extension] ?? "plaintext";
 }
 
 /** The before and after of a unified diff's hunks: what the agent's own event carries. */

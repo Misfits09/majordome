@@ -40,7 +40,7 @@ from __future__ import annotations
 import fnmatch
 import re
 from dataclasses import dataclass, field, replace
-from typing import Any, Literal, Protocol
+from typing import Any, Literal
 
 from specifications.interfaces.live import LiveOptions
 
@@ -699,9 +699,3 @@ class OutboundWebhook:
     secret_fingerprint: str = ""
     enabled: bool = True
     description: str = ""
-
-
-class OutboundWebhookSender(Protocol):
-    """Reports an organization's outcomes to its webhooks (signed, retried, never blocking)."""
-
-    async def emit(self, org_id: str, event: str, payload: dict[str, object]) -> None: ...

@@ -18,7 +18,7 @@ from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from config_engine import CascadingSettingsResolver, Preset, Resolved, ResolvedSettings
-from config_engine.registry import legacy_keys_for, specs_for, writable_keys
+from config_engine.registry import specs_for, writable_keys
 from sqlalchemy import func, select
 
 from api.db.models import OrgSettingModel, TeamSettingModel, UserSettingModel
@@ -296,43 +296,6 @@ async def delete_user_config(db_mgr: Any, org_id: str, user_id: str, domain: str
             await session.delete(record)
 
 
-_reported_legacy: set[tuple[str, str, str]] = set()
-
-
-async def _with_legacy_keys(
-    db_mgr: Any, org_id: str, domain: str, config: dict[str, Any]
-) -> dict[str, Any]:
-    """``config`` plus the values of keys a release merged into ``domain``, from rows not migrated.
-
-    The migration moves them; this read covers a row it could not reach (and the in-memory
-    store) for one release. The new key wins when both are set. Every use is logged once.
-    """
-    merged = dict(config)
-    for legacy in legacy_keys_for(domain):
-        if legacy.new_key in merged:
-            continue
-        stored = (
-            config
-            if legacy.domain == domain
-            else (await load_org_config(db_mgr, org_id, legacy.domain))[0]
-        )
-        if legacy.key not in stored:
-            continue
-        merged[legacy.new_key] = legacy.translate(stored[legacy.key])
-        marker = (org_id, legacy.domain, legacy.key)
-        if marker not in _reported_legacy:
-            _reported_legacy.add(marker)
-            logger.warning(
-                "Organization %s still stores %s.%s; read as %s.%s until it is saved again",
-                org_id,
-                legacy.domain,
-                legacy.key,
-                legacy.new_domain,
-                legacy.new_key,
-            )
-    return merged
-
-
 async def resolve_settings(
     db_mgr: Any,
     org_id: str,
@@ -346,7 +309,6 @@ async def resolve_settings(
     context) -> member -> presets; a candidate ``accept`` refuses for its key is skipped."""
     org_config, locked = await load_org_config(db_mgr, org_id, domain)
     team_config = await load_team_config(db_mgr, org_id, team_id, domain) if team_id else {}
-    org_config = await _with_legacy_keys(db_mgr, org_id, domain, org_config)
     overrides = await load_user_config(db_mgr, org_id, user_id, domain) if user_id else {}
     # Keys retired from the registry may linger in old rows; they must not resurface.
     # Nor does a value stored under a policy the key no longer has (a member-only key set as an

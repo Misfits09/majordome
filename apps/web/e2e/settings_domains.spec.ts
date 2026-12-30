@@ -46,8 +46,28 @@ test.describe("Schema-driven settings forms", () => {
     await expect(page.getByRole("status").filter({ hasText: "All changes saved" })).toBeVisible();
     await page.reload();
     await expect(page.getByTestId("settings-field-sandboxes-memory_limit")).toHaveValue("6Gi");
-    // The image list moved to the catalogue; the legacy keys no longer have a form field.
+    // The image list moved to the catalogue; a legacy key shows only while a value is stored.
     await expect(page.getByTestId("settings-field-sandboxes-default_image")).toHaveCount(0);
+    await expect(page.getByTestId("settings-field-sandboxes-allowed_images")).toHaveCount(0);
+  });
+
+  test("images an earlier release allowed can be seen and removed", async ({ page, request }) => {
+    const settings = `${API_URL}/v1/admin/settings/sandboxes`;
+    await request.put(settings, { data: { config: { allowed_images: ["ghcr.io/example/*"] }, locked_keys: [] } });
+
+    await page.goto("/settings/org/sandboxes");
+    await page.getByTestId("settings-advanced-sandboxes").click();
+    const allowed = page.getByTestId("settings-field-sandboxes-allowed_images");
+    await expect(allowed).toHaveValue("ghcr.io/example/*");
+    await allowed.fill("");
+    await page.getByTestId("settings-save-all").click();
+    await expect(page.getByRole("status").filter({ hasText: "All changes saved" })).toBeVisible();
+
+    await page.reload();
+    await page.getByTestId("settings-advanced-sandboxes").click();
+    await expect(page.getByTestId("settings-field-sandboxes-memory_limit")).toBeVisible();
+    await expect(allowed).toHaveCount(0);
+    expect((await (await request.get(settings)).json()).config.allowed_images).toEqual([]);
   });
 
   test("a stored value arriving late does not overwrite what was typed", async ({ page }) => {

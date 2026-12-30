@@ -241,3 +241,42 @@ async def test_validating_an_edit_uses_the_stored_secret_and_obeys_the_same_acce
     seen.clear()
     denied = await api.post("/v1/mcp/servers/validate", json=body, headers=ALICE)
     assert denied.json()["valid"] is False and not seen, "a member's test sent nothing anywhere"
+
+
+async def test_a_secret_that_no_longer_opens_is_said_and_kept(
+    api: AsyncClient, caplog: pytest.LogCaptureFixture
+) -> None:
+    created = (await api.post("/v1/mcp/servers", json=_command_server(), headers=ADMIN)).json()
+    # Sealed under a key the deployment no longer has.
+    unreadable = "gAAAAAB-an-invented-value-no-key-opens"
+    _stored_headers(created["id"])["API_KEY"]["value"] = unreadable
+    edit = _command_server(id=created["id"], endpoint_or_command="tool serve --fast")
+    edit["auth"]["headers"][0]["value"] = None
+
+    saved = await api.post("/v1/mcp/servers", json=edit, headers=ADMIN)
+
+    assert saved.status_code == 409
+    assert "API_KEY cannot be opened" in saved.json()["detail"]
+    assert _stored_headers(created["id"])["API_KEY"]["value"] == unreadable
+    assert created["id"] in caplog.text
+
+
+@pytest.mark.parametrize(
+    "auth",
+    [{"auth_type": "api_key", "api_key": ""}, {"auth_type": "none"}, {"auth_type": "oauth2"}],
+    ids=["emptied", "no sign-in", "OAuth instead"],
+)
+async def test_a_key_that_no_longer_opens_can_be_cleared(
+    api: AsyncClient, auth: dict[str, str]
+) -> None:
+    server = _remote_server(auth_type="api_key", api_key="an-invented-key")
+    created = (await api.post("/v1/mcp/servers", json=server, headers=ADMIN)).json()
+    stored = mcp_turn._mcp_servers_store[created["id"]]["encrypted_auth"]
+    stored["api_key"] = "gAAAAAB-an-invented-value-no-key-opens"
+    same = {**server, "id": created["id"], "auth": {"auth_type": "api_key"}}
+    assert (await api.post("/v1/mcp/servers", json=same, headers=ADMIN)).status_code == 409
+
+    saved = await api.post("/v1/mcp/servers", json={**same, "auth": auth}, headers=ADMIN)
+
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["has_api_key"] is False

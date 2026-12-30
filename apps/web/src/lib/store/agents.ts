@@ -8,7 +8,7 @@ import type {
 import { fetchDefaultAgent } from "../default-agent";
 import { fetchPatiently } from "../fetchPatiently";
 import { detailOf } from "../responseDetail";
-import { DEFAULT_AGENTS, usableDefaultAgent } from "./helpers";
+import { UNLOADED_AGENT, usableDefaultAgent } from "./helpers";
 import type { MissionStore, AgentsSlice } from "./types";
 
 /** The choice being saved, if any (see `choicesSaved`). */
@@ -94,8 +94,8 @@ export const createAgentsSlice: StateCreator<MissionStore, [], [], AgentsSlice> 
   };
 
   return {
-  activeAgent: DEFAULT_AGENTS[0],
-  availableAgents: DEFAULT_AGENTS,
+  activeAgent: UNLOADED_AGENT,
+  availableAgents: [],
   agentsLoaded: false,
   inferenceMode: "agent",
   // Nothing until the server names its default: a model written here was sent for agents that
@@ -107,20 +107,7 @@ export const createAgentsSlice: StateCreator<MissionStore, [], [], AgentsSlice> 
   })(),
   modelsLoaded: false,
   defaultAgentId: "",
-  availableModels: [
-    { id: "openrouter/deepseek/deepseek-v4.1-flash", name: "DeepSeek V4.1 Flash", context_window: 1048576, provider: "DeepSeek" },
-    { id: "anthropic/claude-3.5-sonnet", name: "Claude 3.5 Sonnet", context_window: 200000, provider: "Anthropic" },
-    { id: "anthropic/claude-3.7-sonnet", name: "Claude 3.7 Sonnet", context_window: 200000, provider: "Anthropic" },
-    { id: "openai/gpt-4o", name: "GPT-4o Omnimodel", context_window: 128000, provider: "OpenAI" },
-    { id: "openai/gpt-4o-mini", name: "GPT-4o Mini", context_window: 128000, provider: "OpenAI" },
-  ],
-  setActiveAgent: (activeAgent) => {
-    set({
-      activeAgent,
-      inferenceMode: "agent",
-      selectedModel: activeAgent.model || get().selectedModel,
-    });
-  },
+  availableModels: [],
   setAvailableAgents: (availableAgents) => set({ availableAgents, agentsLoaded: true }),
   agentDraft: null,
   agentDraftSaved: null,
@@ -129,7 +116,6 @@ export const createAgentsSlice: StateCreator<MissionStore, [], [], AgentsSlice> 
     const current = get().agentDraft;
     if (current) set({ agentDraft: { ...current, ...changes } });
   },
-  setInferenceMode: (inferenceMode) => set({ inferenceMode }),
   selectAgent: (agent: AgentPersonaConfig) => {
     const selectedModel = agent.model || get().selectedModel;
     void choose(
@@ -218,7 +204,5 @@ export const createAgentsSlice: StateCreator<MissionStore, [], [], AgentsSlice> 
       // Maintain default models
     }
   },
-  setSelectedModel: (selectedModel) => set({ selectedModel }),
-  setAvailableModels: (availableModels) => set({ availableModels }),
 };
 };

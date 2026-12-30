@@ -9,7 +9,7 @@ from agent_core.tools.registry import ToolRegistry
 from api.models import AgentPersonaModel
 from api.services.settings import reset_memory_settings, save_org_config
 from api.services.turn_limits import deployment_max_turns
-from api.turns.routing import _resolve_effective_max_turns
+from api.services.turn_service import step_limit_for
 from config_engine.cascading import CascadingSettingsResolver
 
 from specifications.interfaces.agent import DEFAULT_MAX_TURNS, AgentEvent
@@ -53,16 +53,16 @@ async def test_cascading_settings_max_turns_default() -> None:
 
 
 @pytest.mark.asyncio
-async def test_resolve_effective_max_turns_cascading() -> None:
+async def test_the_step_limit_cascades_and_the_organization_caps_it() -> None:
     org_id = "test_org_turns"
 
     # 1. Default fallback is DEFAULT_MAX_TURNS
-    res_default = await _resolve_effective_max_turns(agent=None, org_id=org_id)
+    res_default = await step_limit_for(None, org_id, None)
     assert res_default == DEFAULT_MAX_TURNS
 
     # 2. Org settings override
     await save_org_config(None, org_id, "general", {"max_turns": 40}, [])
-    res_org = await _resolve_effective_max_turns(agent=None, org_id=org_id)
+    res_org = await step_limit_for(None, org_id, None)
     assert res_org == 40
 
     # 3. Agent persona override takes precedence over org settings
@@ -73,12 +73,12 @@ async def test_resolve_effective_max_turns_cascading() -> None:
         system_prompt="Custom prompt",
         max_turns=12,
     )
-    res_agent = await _resolve_effective_max_turns(agent=custom_agent, org_id=org_id)
+    res_agent = await step_limit_for(None, org_id, custom_agent)
     assert res_agent == 12
 
     # 4. The organization's limit is a ceiling: lowering it later caps existing agents
     await save_org_config(None, org_id, "general", {"max_turns": 8}, [])
-    assert await _resolve_effective_max_turns(agent=custom_agent, org_id=org_id) == 8
+    assert await step_limit_for(None, org_id, custom_agent) == 8
 
     # 5. Agent persona model allows up to 500 turns matching the maximum org limit
     agent_500 = AgentPersonaModel(

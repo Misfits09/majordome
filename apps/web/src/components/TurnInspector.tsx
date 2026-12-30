@@ -1,6 +1,8 @@
 "use client";
 
 import { CheckpointsPanel } from "./CheckpointsPanel";
+import { SnapshotsPanel } from "./SnapshotsPanel";
+import { formatBytes } from "../lib/session-usage";
 import { useConfirm } from "./ui/ConfirmDialog";
 import { Badge } from "./ui/Badge";
 import React, { useCallback, useEffect, useRef, useState } from "react";
@@ -53,12 +55,6 @@ const STATUS_ICONS: Record<string, React.ReactNode> = {
   cancelled: <Square className="w-3 h-3" />,
   running: <CircleDashed className="w-3 h-3 animate-spin" />,
 };
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
 
 function formatEpoch(epoch: number | null): string {
   if (typeof epoch !== "number" || !Number.isFinite(epoch) || epoch <= 0) return "—";
@@ -534,6 +530,7 @@ export const TurnInspector: React.FC<TurnInspectorProps> = ({ onRetryTurn }) => 
 
       <div className="flex-1 overflow-y-auto p-4 space-y-3">
         {sessionId && <CheckpointsPanel sessionId={sessionId} />}
+        {sessionId && <SnapshotsPanel sessionId={sessionId} />}
         {isLoading && turns.length === 0 && (
           <p className="text-xs text-neutral-500 font-mono">Loading turns…</p>
         )}

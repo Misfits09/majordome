@@ -254,7 +254,7 @@ A delivery that does not get through is retried with growing delays. The run sho
 
 **Built-in mission.** An organization keeps the deployment's built-in one for a forge until a team or organization mission on that forge's events is switched on (a member's own mission, or one switched off, takes nothing over): the label `ai-fix` (set by the operator) on an issue, and comments that address the agent, start a session run as the comment's author, which may open a pull request. It appears among the organization's missions, marked *built in*, the first time an event uses it, with its runs. An administrator can change it (its triggers then decide which events start it) or switch it off, after which such events start nothing; it cannot be deleted. *Run now* runs it as the person who starts it. A member's own mission on the same label starts beside it: give such a mission to a team or the organization to make it the only answer again, or switch the built-in one off once it appears among the missions.
 
-**Jira and Linear.** A run started from a ticket comments its outcome on the ticket when the operator gave the platform an API token for the tracker.
+**Jira and Linear.** A run started from a ticket comments its outcome on the ticket when the operator gave the platform an API token for the tracker. The comment ends with the session's address (from `MAJORDOME_PUBLIC_URL`), where a long answer it cut can be read whole.
 
 Limits: three triggers, one delivery of each kind, ten repositories and five pre-checks per mission; 20 personal missions per member and 200 missions per organization.
 

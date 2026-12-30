@@ -8,13 +8,13 @@ CredentialCipher. Rows are protected by PostgreSQL row-level security.
 from __future__ import annotations
 
 import logging
-import os
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from api.auth.access import _require_admin
+from api.auth.origin import public_origin
 from api.services.agent_access import AgentAccessDenied, require_usable_agent
 from api.services.audit import AuditService
 from api.services.slack_bot_setup import check_tokens, manifest
@@ -378,8 +378,8 @@ async def get_bot_manifest(bot_id: str, request: Request) -> dict[str, Any]:
     record = await _get_store(request).get(org_id, bot_id)
     if record is None:
         raise HTTPException(status_code=404, detail="Slack bot not found")
-    web_url = os.getenv("MAJORDOME_PUBLIC_URL", str(request.base_url).rstrip("/"))
-    return manifest(record, web_url=web_url)
+    # The address "Connect Slack" comes back to: never the backend's own behind the web app.
+    return manifest(record, web_url=public_origin(request))
 
 
 @router.post("/bots/{bot_id}/router/try", response_model=RouterTryResponse)

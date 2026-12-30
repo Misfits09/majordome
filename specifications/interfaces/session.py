@@ -410,7 +410,7 @@ class GoalStoreProtocol(ABC):
 
     @abstractmethod
     async def create_goal(self, goal: SessionGoal) -> None:
-        """Persist a new session goal."""
+        """Persist the session's goal, replacing the one it had."""
         pass
 
     @abstractmethod

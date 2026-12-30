@@ -20,6 +20,7 @@ from sandbox_driver.workspace import WORKSPACE, list_repositories
 from sqlalchemy import delete
 
 from api.db.models import TurnTraceModel
+from api.services.goals import publish_goal
 from api.services.harness.launch import THREADS_KEY
 from api.services.subagent_transcripts import get_subagent_transcript_store
 from specifications.interfaces.sandbox import SandboxDriverProtocol, SandboxStatus
@@ -224,7 +225,7 @@ async def _end_removed_work(state: Any, record: SessionRecord, kept_turns: int, 
     db_mgr = getattr(state, "db_manager", None)
     for name, work in (
         ("waits", _cancel_waits(getattr(state, "wait_store", None), record, since)),
-        ("goal", _cancel_goal(getattr(state, "goal_store", None), record, since)),
+        ("goal", _cancel_goal(state, record, since)),
         ("traces", _delete_traces(db_mgr, record, kept_turns)),
         (
             "subagent transcripts",
@@ -253,7 +254,8 @@ async def _cancel_waits(waits: Any, record: SessionRecord, since: int) -> None:
             )
 
 
-async def _cancel_goal(goals: Any, record: SessionRecord, since: int) -> None:
+async def _cancel_goal(state: Any, record: SessionRecord, since: int) -> None:
+    goals = getattr(state, "goal_store", None)
     if goals is None:
         return
     goal = await goals.get_goal(record.session_id, record.tenant_org_id)
@@ -262,6 +264,9 @@ async def _cancel_goal(goals: Any, record: SessionRecord, since: int) -> None:
     if goal.status in (GoalStatus.ACTIVE, GoalStatus.PAUSED):
         goal.status = GoalStatus.CANCELLED
         await goals.update_goal(goal)
+        bus = getattr(state, "event_bus", None)
+        if bus is not None:
+            await publish_goal(bus, goal)
 
 
 async def _delete_traces(db_mgr: Any, record: SessionRecord, kept_turns: int) -> None:

@@ -103,10 +103,10 @@ async def test_prepare_dispatch_messages_keeps_seed_out_of_conversation() -> Non
 
 
 def test_verification_candidates_prefer_project_declared_runners() -> None:
-    lint_labels = [c.label for c in verification.candidates_for("lint")]
-    assert lint_labels[0] == "npm-lint"
-    assert "ruff" in lint_labels
-    assert next(iter(verification.candidates_for("build"))).label == "npm-build"
+    lint = verification._detection_script("lint")
+    assert lint.index("__MAJORDOME_TOOL__:npm-lint") < lint.index("__MAJORDOME_TOOL__:ruff")
+    build = verification._detection_script("build")
+    assert build.split("__MAJORDOME_TOOL__:")[1].startswith("npm-build")
 
 
 def test_verification_summary_extraction() -> None:
