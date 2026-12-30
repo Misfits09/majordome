@@ -336,18 +336,17 @@ async def build_turn_callbacks(
             member,
             binding.policy.attribution.team_id,
         )
-        async with db_mgr.session(tenant_org_id=session.tenant_org_id) as db_session:
-            return await search_knowledge(
-                db_session,
-                org_id=session.tenant_org_id,
-                user_id=member,
-                query_text=query,
-                kb_ref=kb_id,
-                limit=limit,
-                allowed_kb_ids=binding.knowledge_base_ids,
-                embedding_model=configured_embedding_model(memory_settings),
-                team_ids=tuple(sorted(viewer.teams)),
-            )
+        return await search_knowledge(
+            db_mgr,
+            org_id=session.tenant_org_id,
+            user_id=member,
+            query_text=query,
+            kb_ref=kb_id,
+            limit=limit,
+            allowed_kb_ids=binding.knowledge_base_ids,
+            embedding_model=configured_embedding_model(memory_settings),
+            team_ids=tuple(sorted(viewer.teams)),
+        )
 
     async def list_skills() -> list[tuple[str, str]]:
         return await list_visible_skills(

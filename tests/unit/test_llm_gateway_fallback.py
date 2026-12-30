@@ -160,6 +160,5 @@ async def test_cache_tokens_are_aggregated_in_ledger() -> None:
         cache_read_tokens=80,
         cache_creation_tokens=20,
     )
-    user_summary = gateway.get_user_usage_summary("usr")
-    assert user_summary["cache_read_tokens"] == 80
-    assert gateway._usage_ledger[-1]["cache_creation_tokens"] == 20
+    tokens = gateway.usage_totals.models["anthropic/claude-3-7-sonnet"].tokens
+    assert (tokens["cache_read"], tokens["cache_creation"]) == (80, 20)

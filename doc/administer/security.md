@@ -257,15 +257,31 @@ terminal log, and to any value written through the memory service:
   the audit row, `redacted` on the stored tool call), and `CredentialCipher.fingerprint`
   provides a correlation token that never reveals the removed value.
 
-### D. Retention windows (gap M8.3)
+### D. Retention windows
 Per-org windows for sessions, traces, memories, attachments and audit rows are configured
 in the `governance` settings domain (`session_retention_days`, `trace_retention_days`,
 `memory_retention_days`, `attachment_retention_days`, `audit_retention_days`). An unset
 window means "keep indefinitely". Finished mission runs, with the events they received and their
 deliveries, go after `mission_run_retention_days` (90 by default) or with the sessions, whichever
-comes first; 0 keeps them as long as sessions. The reconciliation loop invokes the retention sweep, which
-runs on the schema-owner connection (RLS is forced) and purges only rows older than the
-configured cutoff. With an expired attachment, or an expired session, the uploaded files go too,
+comes first; 0 keeps them as long as sessions. The retention sweep runs every hour on the
+schema-owner connection (RLS is forced) and purges only rows older than the configured cutoff.
+
+* **Sessions.** One that is working, waits for something, has an open mission run or a running
+  sandbox is kept however old it is. A shared session (opened to the organization, a team,
+  collaborators or by a public link, chat threads and the runs of team missions included) is kept
+  too, until someone deletes it;
+  `session_retention_includes_shared` deletes those as well, as versions before it did.
+* **Whatever way a session is deleted** (by its owner, an administrator's clean-up, retention), its
+  workspace, the workspaces its subagents left, their snapshots and its files go with it. What
+  cannot be deleted then, because the cluster or the bucket does not answer, is tried again every
+  few minutes at first, then daily, until it is gone. Files go within the hours that follow.
+* **Usage.** Each model call is kept for `usage_detail_months` (13 by default), then summed up per
+  day and turn: totals and their split by person, agent, key and model do not change. 0 keeps
+  every call.
+* **Code embeddings** that no semantic code search has used for `code_embedding_retention_days`
+  (60 by default) are deleted, and computed again when they are needed. 0 keeps them.
+
+ With an expired attachment, or an expired session, the uploaded files go too,
 from the volume or the S3 bucket, unless another conversation holds the same file. While the
 storage refuses to delete a file, its row stays and the next sweep tries again.
 

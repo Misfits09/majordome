@@ -18,6 +18,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `git`:
 - `helm`: `MAJORDOME_DB_POOL_SIZE`, `MAJORDOME_DB_MAX_OVERFLOW` and `MAJORDOME_DB_COMMAND_TIMEOUT_SECONDS` size the API's database pools and end a query the server never answers (after two minutes by default; `0`: never). The production guide says how many connections a replica uses.
 
+### Changed
+- **Session retention days** keeps shared sessions, chat threads and the runs of team missions included, until someone deletes them. To delete them too, as before, turn on **Session retention includes shared** in the governance settings.
+- `POST /v1/sessions/cleanup` deletes sessions unused for the `idle_days` it is given (now required), at most 200 per call, and shared ones only with `include_shared`. It used to delete every session of the organization.
+- Knowledge bases no longer have a `vector_index` field in the API: it was a name that selected nothing.
+
 ### Fixed
 - `api`: turns that wait for a person no longer hold a database connection each. A replica keeps all its session locks on one connection, so many open questions or approvals cannot stop new turns from starting; a turn that finds the database full or away starts once it answers.
 - `api`: the first requests after a database restart or failover no longer fail.
@@ -54,6 +59,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A session can go back to the organization's supervision mode: choosing *Org default* now takes effect.
 - What was allowed for a session is listed beside its permission mode, where each approval can be revoked.
 - The audit log can be filtered by kind of event, person, session and date across its whole history, not only the rows already loaded, and each row shows what it is about.
+- `api`: a server no longer keeps every model call in memory for its `/metrics` page; it keeps running sums per model.
+- `api`: Settings > Usage adds up the month in the database in one pass; it read every model call of the month four times and could stop the server for seconds.
+- `api`: a semantic code search no longer holds up the other conversations of the server while it compares vectors.
+- Deleting a session, whichever way (by hand, by retention, by an administrator's clean-up), also deletes its sandbox volume, those its subagents left, its workspace snapshots and its files. What could not be deleted because the cluster or the bucket did not answer is tried again until it is gone; before, it stayed forever.
+- Retention no longer deletes a session that is working, waiting for something or has a running sandbox.
+- The usage ledger, code embeddings and spend counters no longer grow without end: model calls older than 13 months are summed up per day with the same totals (**Usage detail months**), embeddings no search has used for 60 days are deleted (**Code embedding retention days**), and counters go with their window or session.
+- On Kubernetes, starting a sandbox no longer makes every file of the workspace group-writable: the volume's group is set once, when the volume is new, so files keep their modes (a private key stays `0600`) and large workspaces start faster. `sandbox.fsGroupChangePolicy: Always` restores the previous behaviour.
+- Knowledge base searches use a vector index, on PostgreSQL with pgvector 0.8 or later, instead of comparing the question with every stored chunk, and importing or searching documents holds no database connection while the embedding model answers.
 
 ### Security
 - `api`: administrators can remove a member (**Settings → Members & teams**, `DELETE /v1/admin/users/{id}`). Their sign-ins, API tokens, keys, connected accounts and runners stop working at once, their personal missions are paused and what works for them stops; only an invitation brings them back, whichever account of that address they sign in with. Their sessions, agents and other objects are kept, readable by administrators and transferable to a member (`/v1/admin/former-members`).

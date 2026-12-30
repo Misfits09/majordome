@@ -671,7 +671,6 @@ export interface KnowledgeBaseConfig {
   user_id?: string | null;
   team_id?: string | null;
   org_id?: string | null;
-  vector_index?: string;
   documents_count?: number;
   embedding_model?: string;
   hybrid_search?: boolean;

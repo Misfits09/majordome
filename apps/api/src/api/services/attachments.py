@@ -413,6 +413,23 @@ class AttachmentService:
                 )
             )
 
+    @classmethod
+    def forget_in_memory(cls, org_id: str, session_id: str) -> set[tuple[str, str]]:
+        """Without a database: drop a deleted session's files; the names of their bytes."""
+        theirs = {
+            id_: record
+            for id_, record in cls._memory.items()
+            if record.session_id == session_id and record.org_id == org_id
+        }
+        for id_ in theirs:
+            del cls._memory[id_]
+        return {(record.sha256, record.name) for record in theirs.values()}
+
+    @classmethod
+    def names_in_memory(cls) -> set[tuple[str, str]]:
+        """Without a database: the bytes that some session still names."""
+        return {(record.sha256, record.name) for record in cls._memory.values()}
+
     async def get(self, attachment_id: str, org_id: str) -> AttachmentRecord | None:
         """Fetch one attachment, tenant-scoped by RLS (or the in-memory org key)."""
         if self._db is None:

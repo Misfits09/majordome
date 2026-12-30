@@ -46,19 +46,15 @@ async def get_org_usage_telemetry(request: Request) -> dict[str, Any]:
     in total and grouped by agent; administrators also get it grouped by credential and member."""
     org_id, _, roles = _get_request_identity(request)
     since = month_start()
-    ledger = _usage_ledger(request)
-    summary = await ledger.summary(org_id, since=since)
-    answer: dict[str, Any] = {
+    # Who spent what, and on whose key, is the administrators' to see.
+    by = ("agent", "credential", "member") if is_admin(roles) else ("agent",)
+    report = await _usage_ledger(request).report(org_id, since=since, by=by)
+    return {
         "tenant_org_id": org_id,
         "period_start": since,
-        **summary,
-        "by_agent": await ledger.grouped(org_id, since=since, by="agent"),
+        **report.summary,
+        **{f"by_{grouping}": groups for grouping, groups in report.groups.items()},
     }
-    # Who spent what, and on whose key, is the administrators' to see.
-    if is_admin(roles):
-        answer["by_credential"] = await ledger.grouped(org_id, since=since, by="credential")
-        answer["by_member"] = await ledger.grouped(org_id, since=since, by="member")
-    return answer
 
 
 @router.get("/settings/user/usage")
@@ -77,6 +73,8 @@ async def get_user_usage_telemetry(request: Request) -> dict[str, Any]:
 
 def _measured_call(call: dict[str, Any]) -> tuple[int, str | None] | None:
     prompt_toks = call.get("prompt_tokens")
+    if call.get("calls", 1) != 1:
+        return None  # The sum of a day's calls says nothing about any one of them.
     if not isinstance(prompt_toks, int) or prompt_toks <= 0:
         return None
     model = call.get("model")

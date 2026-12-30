@@ -14,6 +14,7 @@ from api.services import shutdown
 from api.services.goals import SessionGoal
 from api.services.waits import SessionWait
 from fastapi.testclient import TestClient
+from sqlalchemy import text
 from starlette.websockets import WebSocketDisconnect
 
 from specifications.interfaces.llm import ChatMessage
@@ -274,17 +275,38 @@ def test_a_program_with_the_address_opens_a_live_run_and_connects_to_it(
     assert client.get(run, headers=tenant.admin).status_code == 200
 
 
-def test_an_administrator_clears_the_sessions_of_their_organization(
+def test_an_administrator_cleans_up_only_what_nobody_uses(
     client: TestClient, tenant: Tenant, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    session_id = tenant.session(client)
-    anonymous_is_refused(client, monkeypatch, ("POST", "/v1/sessions/cleanup"))
-    assert client.post("/v1/sessions/cleanup", headers=tenant.owner).status_code == 403
-    assert client.get(f"/v1/sessions/{session_id}", headers=tenant.owner).status_code == 200
+    cleanup = "/v1/sessions/cleanup"
+    in_use, forgotten = tenant.session(client), tenant.session(client)
+    portal = client.portal
+    assert portal is not None
 
-    cleared = client.post("/v1/sessions/cleanup", headers=tenant.admin)
-    assert cleared.status_code == 200 and cleared.json()["cleaned_sessions"] == 1, cleared.text
-    assert client.get(f"/v1/sessions/{session_id}", headers=tenant.owner).status_code == 404
+    async def age() -> None:
+        store = app.state.session_store
+        if (manager := getattr(store, "manager", None)) is None:
+            store._sessions[forgotten].updated_at -= 40 * 86_400
+            return
+        async with manager.session(tenant_org_id=tenant.org) as session:
+            await session.execute(
+                text("UPDATE sessions SET updated_at = updated_at - 40 * 86400 WHERE id = :s"),
+                {"s": forgotten},
+            )
+
+    portal.call(age)
+    anonymous_is_refused(client, monkeypatch, ("POST", cleanup))
+    month = {"idle_days": 30}
+    assert client.post(cleanup, json=month, headers=tenant.owner).status_code == 403
+    assert client.post(cleanup, headers=tenant.admin).status_code == 422, "it says what goes"
+    assert client.post(cleanup, json={"idle_days": 0}, headers=tenant.admin).status_code == 422
+    assert client.get(f"/v1/sessions/{forgotten}", headers=tenant.owner).status_code == 200
+
+    cleaned = client.post(cleanup, json=month, headers=tenant.admin)
+
+    assert cleaned.status_code == 200 and cleaned.json()["cleaned_sessions"] == 1, cleaned.text
+    assert client.get(f"/v1/sessions/{forgotten}", headers=tenant.owner).status_code == 404
+    assert client.get(f"/v1/sessions/{in_use}", headers=tenant.owner).status_code == 200
 
 
 def test_signing_out_ends_the_browsers_session(

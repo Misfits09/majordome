@@ -136,7 +136,7 @@ The GitHub App installations, **Publish as** (`member`: pull requests opened wit
 
 * **Approval policy**: for each risk level, require a human, approve automatically, or deny. This sits on top of each session's permission mode.
 * **Hooks**: commands run in the sandbox before or after a tool call (a failing pre-tool command blocks the call).
-* **Data handling**: redact secrets from tool output and traces, and set retention windows for sessions, traces, memories, attachments, mission runs (90 days by default) and audit events.
+* **Data handling**: redact secrets from tool output and traces, and set retention windows for sessions, traces, memories, attachments, mission runs (90 days by default) and audit events. [What each one deletes](/administer/security).
 * **Memory**: turn the agent's long-term memory on or off and limit what it may store.
 
 ## Sandboxes

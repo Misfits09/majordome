@@ -95,7 +95,9 @@ def test_changes_to_what_the_organization_holds_are_recorded(
         client.post(f"{session}/share", json=shared, headers=tenant.owner), "session.shared"
     )
     trail.after(client.delete(session, headers=tenant.owner), "session.deleted")
-    trail.after(client.post("/v1/sessions/cleanup", json={}, headers=admin), "session.deleted")
+    trail.after(
+        client.post("/v1/sessions/cleanup", json={"idle_days": 1}, headers=admin), "session.deleted"
+    )
 
     # Agents and roles.
     agent = {

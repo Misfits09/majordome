@@ -26,7 +26,7 @@ import logging
 import math
 import time
 import uuid
-from collections import OrderedDict, deque
+from collections import Counter, OrderedDict, deque
 from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -43,14 +43,19 @@ from api.db.models import (
     MemoryModel,
     OrganizationModel,
     SessionFileModel,
-    SessionModel,
     TurnTraceModel,
 )
 from api.db.session import DatabaseSessionManager
 from api.services.attachment_retention import delete_expired_bytes
 from api.services.blob_store import BlobStore, blob_store_from_env
+from api.services.derived_retention import (
+    delete_closed_counters,
+    delete_orphan_event_counters,
+    delete_unused_embeddings,
+)
 from api.services.mission_records import delete_finished_runs
 from api.services.relayed_decisions import delete_abandoned
+from api.services.usage_rollup import detail_cutoff, roll_up_usage
 from specifications.interfaces.llm import ModelRules
 
 logger = logging.getLogger(__name__)
@@ -296,6 +301,9 @@ class RetentionPolicy:
     attachment_days: int | None = None
     audit_days: int | None = None
     mission_run_days: int | None = None
+    shared_sessions: bool = False
+    usage_detail_months: int | None = None
+    code_embedding_days: int | None = None
 
     def mission_run_cutoff(self, now: int) -> int | None:
         """The cutoff of finished mission runs: they hold what their sessions were about, so they
@@ -322,9 +330,8 @@ class RetentionPolicy:
 
     @classmethod
     def from_settings(cls, settings: Mapping[str, Any] | None) -> RetentionPolicy:
-        # Unlike the others, this window has a default.
-        key = "mission_run_retention_days"
-        source = {key: system_defaults("governance")[key], **(settings or {})}
+        # Some windows have a default, and the others none.
+        source = {**system_defaults("governance"), **(settings or {})}
 
         def _days(key: str) -> int | None:
             raw = source.get(key)
@@ -344,6 +351,9 @@ class RetentionPolicy:
             attachment_days=_days("attachment_retention_days"),
             audit_days=_days("audit_retention_days"),
             mission_run_days=_days("mission_run_retention_days"),
+            shared_sessions=source.get("session_retention_includes_shared") is True,
+            usage_detail_months=_days("usage_detail_months"),
+            code_embedding_days=_days("code_embedding_retention_days"),
         )
 
 
@@ -702,17 +712,21 @@ _SWEEP_TABLES: tuple[tuple[str, Any, str], ...] = (
     ("session_files", SessionFileModel, "updated_at"),
     ("attachments", AttachmentModel, "created_at"),
     ("audit_events", AuditEventModel, "created_at"),
-    ("sessions", SessionModel, "updated_at"),
 )
+
+
+# Deletes the sessions of an organization unused since a time, shared ones too or not; how many.
+SessionExpirer = Callable[[str, int, bool], Awaitable[int]]
 
 
 class RetentionSweeper:
     """Deletes tenant rows older than each org's configured retention windows, and the uploaded
-    files that nothing names afterwards.
+    files that nothing names afterwards; sums up old usage, drops unused embeddings and counters.
 
     Runs on the administrative connection: RLS is FORCEd, so a cross-tenant purge must
     use the schema-owner role, exactly as migrations and the interrupted-turn recovery
-    pass do. The reconciliation loop calls :meth:`sweep` periodically.
+    pass do. The reconciliation loop calls :meth:`sweep` periodically. Sessions are handed to
+    ``expire_sessions``, as deleting one takes more than its row.
     """
 
     def __init__(
@@ -720,10 +734,14 @@ class RetentionSweeper:
         manager: DatabaseSessionManager,
         policy_provider: Callable[[str], Awaitable[RetentionPolicy]] | None = None,
         blobs: BlobStore | None = None,
+        expire_sessions: SessionExpirer | None = None,
     ) -> None:
         self._manager = manager
         self._policy_provider = policy_provider
         self._blobs = blobs or blob_store_from_env()
+        self._expire_sessions = expire_sessions
+        # Up to when each organization's usage is summed up: that moves once a day.
+        self._usage_summed_up: dict[str, int] = {}
 
     async def _policy_for(self, org_id: str) -> RetentionPolicy:
         if self._policy_provider is None:
@@ -733,49 +751,79 @@ class RetentionSweeper:
     async def sweep(self, now: int | None = None) -> dict[str, int]:
         """Purge expired rows for every organisation; return per-table delete counts."""
         effective_now = now if now is not None else int(time.time())
-        counts: dict[str, int] = {}
         async with self._manager.session() as session:
             result = await session.execute(select(OrganizationModel.id))
             org_ids = [row[0] for row in result.all()]
 
+        counts: Counter[str] = Counter()
         for org_id in org_ids:
-            policy = await self._policy_for(org_id)
-            kept = await delete_expired_bytes(
-                self._manager,
-                self._blobs,
-                org_id,
-                org_ids,
-                attachments_before=policy.cutoff("attachments", effective_now),
-                sessions_before=policy.cutoff("sessions", effective_now),
-                now=effective_now,
-            )
-            async with self._manager.session(tenant_org_id=org_id) as session:
-                # A person's answer text: it does not wait for the next relay to go.
-                await delete_abandoned(session, org_id, effective_now)
-                for table, model, time_column in _SWEEP_TABLES:
-                    cutoff = policy.cutoff(table, effective_now)
-                    if cutoff is None:
-                        continue
-                    column = getattr(model, time_column)
-                    # Explicit tenant filter: this connection is the schema owner, which row-level
-                    # security does not constrain, so without it one organization's window would
-                    # purge every organization's rows.
-                    expired = delete(model).where(model.org_id == org_id, column < cutoff)
-                    if kept and model is AttachmentModel:
-                        expired = expired.where(AttachmentModel.id.not_in(kept))
-                    elif kept and model is SessionModel:
-                        expired = expired.where(SessionModel.id.not_in(set(kept.values())))
-                    deleted = await session.execute(expired)
-                    rowcount = int(getattr(deleted, "rowcount", 0) or 0)
-                    counts[table] = counts.get(table, 0) + rowcount
-                runs_before = policy.mission_run_cutoff(effective_now)
-                if runs_before is not None:
-                    for table, number in (
-                        await delete_finished_runs(session, org_id, runs_before)
-                    ).items():
-                        counts[table] = counts.get(table, 0) + number
+            try:
+                policy = await self._policy_for(org_id)
+                counts.update(await self._sweep_rows(org_id, org_ids, policy, effective_now))
+                counts.update(await self._sweep_sessions(org_id, policy, effective_now))
+                counts.update(await self._sweep_derived(org_id, policy, effective_now))
+            except Exception:
+                logger.exception("The retention sweep of %s failed; the others go on", org_id)
+        counts["session_event_counters"] = await delete_orphan_event_counters(
+            self._manager, effective_now
+        )
+        counts = +counts
         if counts:
-            logger.info("Retention sweep deleted rows: %s", counts)
+            logger.info("Retention sweep deleted rows: %s", dict(counts))
+        return dict(counts)
+
+    async def _sweep_rows(
+        self, org_id: str, org_ids: Sequence[str], policy: RetentionPolicy, now: int
+    ) -> Counter[str]:
+        counts: Counter[str] = Counter()
+        attachments_before = policy.cutoff("attachments", now)
+        kept: set[str] = set()
+        if attachments_before is not None:
+            kept = await delete_expired_bytes(
+                self._manager, self._blobs, org_id, org_ids, before=attachments_before, now=now
+            )
+        async with self._manager.session(tenant_org_id=org_id) as session:
+            # A person's answer text: it does not wait for the next relay to go.
+            await delete_abandoned(session, org_id, now)
+            for table, model, time_column in _SWEEP_TABLES:
+                cutoff = policy.cutoff(table, now)
+                if cutoff is None:
+                    continue
+                column = getattr(model, time_column)
+                # Explicit tenant filter: this connection is the schema owner, which row-level
+                # security does not constrain, so without it one organization's window would
+                # purge every organization's rows.
+                expired = delete(model).where(model.org_id == org_id, column < cutoff)
+                if kept and model is AttachmentModel:
+                    expired = expired.where(AttachmentModel.id.not_in(kept))
+                deleted = await session.execute(expired)
+                counts[table] += int(getattr(deleted, "rowcount", 0) or 0)
+            runs_before = policy.mission_run_cutoff(now)
+            if runs_before is not None:
+                counts.update(await delete_finished_runs(session, org_id, runs_before))
+        return counts
+
+    async def _sweep_sessions(
+        self, org_id: str, policy: RetentionPolicy, now: int
+    ) -> dict[str, int]:
+        before = policy.cutoff("sessions", now)
+        if before is None or self._expire_sessions is None:
+            return {}
+        return {"sessions": await self._expire_sessions(org_id, before, policy.shared_sessions)}
+
+    async def _sweep_derived(
+        self, org_id: str, policy: RetentionPolicy, now: int
+    ) -> dict[str, int]:
+        counts = {"spend_counters": await delete_closed_counters(self._manager, org_id, now)}
+        if policy.code_embedding_days:
+            unused_since = now - policy.code_embedding_days * 86400
+            counts["code_embeddings"] = await delete_unused_embeddings(
+                self._manager, org_id, unused_since
+            )
+        detailed_from = detail_cutoff(policy.usage_detail_months or 0, now)
+        if detailed_from is not None and self._usage_summed_up.get(org_id) != detailed_from:
+            counts["usage_events"] = await roll_up_usage(self._manager, org_id, detailed_from)
+            self._usage_summed_up[org_id] = detailed_from
         return counts
 
 

@@ -17,6 +17,7 @@ kept, and ``collect_kept`` brings it back later.
 from __future__ import annotations
 
 import hashlib
+import logging
 import posixpath
 import re
 import shlex
@@ -33,6 +34,8 @@ from specifications.interfaces.sandbox import (
     SandboxStatus,
     WorkspaceSpec,
 )
+
+logger = logging.getLogger(__name__)
 
 WORKTREES_DIR = "/workspace/.majordome/worktrees"
 # Never signed: the commits are the platform's own, and a key that cannot sign must not lose work.
@@ -754,5 +757,9 @@ async def collect_kept(
     if status != SandboxStatus.RUNNING:
         await driver.start_sandbox(child_id)
     await bring_back_branch(driver, session_id, child_id, repository, subagent_id, role)
-    await driver.destroy_workspace(child_id)
+    try:
+        await driver.destroy_workspace(child_id)
+    except Exception as err:
+        # The work is here all the same; what is left goes with the session.
+        logger.warning("The sandbox of subagent %s is still there: %s", subagent_id, err)
     return True

@@ -128,7 +128,7 @@ class TurnWindow:
 
 
 def _add(totals: UsageTotals, event: dict[str, Any]) -> None:
-    totals.calls += 1
+    totals.calls += event.get("calls", 1)
     totals.prompt_tokens += event["prompt_tokens"]
     totals.cache_read_tokens += event["cache_read_tokens"]
     totals.cache_creation_tokens += event["cache_creation_tokens"]

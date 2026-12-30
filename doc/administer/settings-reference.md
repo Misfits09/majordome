@@ -177,6 +177,9 @@ Every setting declares who decides it (**Policy**), its type, its default and th
 | `session_file_retention_days` | Organization | min 1 | unset | Delete session_file data older than this many days; empty keeps it. |
 | `attachment_retention_days` | Organization | min 1 | unset | Delete attachment data older than this many days; empty keeps it. |
 | `audit_retention_days` | Organization | min 1 | unset | Delete audit data older than this many days; empty keeps it. |
+| `session_retention_includes_shared` | Organization | bool | `False` | Whether session_retention_days also deletes shared sessions: those opened to the organization, a team, collaborators or by a public link, the runs of team missions, and the threads of Slack and other chats. Off, they are kept until someone deletes them. |
+| `usage_detail_months` | Organization | min 0 | `13` | Keep each model call of the usage ledger for this many months, then sum them up per day and turn: totals and their split by person, agent, key and model stay the same. 0 keeps every call. |
+| `code_embedding_retention_days` | Organization | min 0 | `60` | Delete the stored embeddings of code that no semantic code search has used for this many days; they are computed again when needed. 0 keeps them. |
 | `mission_run_retention_days` | Organization | min 0 | `90` | Delete finished mission runs, with what they received and delivered, after this many days (sooner when sessions are kept for less); 0 keeps them as long as sessions. |
 | `mission_concurrent_runs` | Organization | min 0, max 100 | `5` | How many runs one mission may have at once; further events wait for one to end. 0 sets no limit. |
 

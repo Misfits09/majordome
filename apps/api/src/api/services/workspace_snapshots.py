@@ -10,6 +10,7 @@ lost with its node can be restored.
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from dataclasses import asdict
 from typing import Any
 
@@ -33,16 +34,20 @@ class SnapshotsUnavailable(RuntimeError):
 
 
 def snapshots_of(record: SessionRecord | None) -> list[WorkspaceSnapshot]:
-    """The snapshots of the session's own workspace. A fork made by an older version also lists
-    those of the session it came from, which are not its to restore, count or delete."""
-    metadata = record.metadata if record is not None and isinstance(record.metadata, dict) else {}
+    """The snapshots of the session's own workspace."""
+    if record is None:
+        return []
+    metadata = record.metadata if isinstance(record.metadata, dict) else {}
+    return snapshots_in(metadata, record.session_id)
+
+
+def snapshots_in(metadata: Mapping[str, Any] | None, session_id: str) -> list[WorkspaceSnapshot]:
+    """The snapshots listed in a session's metadata that are its own. A fork made by an older
+    version also lists those of the session it came from, which are not its to restore, count or
+    delete."""
     found = []
-    for raw in metadata.get(SNAPSHOTS_KEY) or []:
-        if (
-            record is not None
-            and isinstance(raw, dict)
-            and raw.get("session_id") == record.session_id
-        ):
+    for raw in (metadata or {}).get(SNAPSHOTS_KEY) or []:
+        if isinstance(raw, dict) and raw.get("session_id") == session_id:
             try:
                 found.append(WorkspaceSnapshot(**raw))
             except TypeError:

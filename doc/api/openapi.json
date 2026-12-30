@@ -1679,6 +1679,48 @@
         "title": "CheckpointResponse",
         "type": "object"
       },
+      "CleanupSessionsRequest": {
+        "description": "Which of the organization's sessions to delete.",
+        "properties": {
+          "idle_days": {
+            "description": "Unused for at least this many days",
+            "maximum": 36500.0,
+            "minimum": 1.0,
+            "title": "Idle Days",
+            "type": "integer"
+          },
+          "include_shared": {
+            "default": false,
+            "description": "Shared sessions too: those opened to others, and the threads of chats",
+            "title": "Include Shared",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "idle_days"
+        ],
+        "title": "CleanupSessionsRequest",
+        "type": "object"
+      },
+      "CleanupSessionsResponse": {
+        "properties": {
+          "cleaned_sessions": {
+            "description": "Sessions deleted by this call",
+            "title": "Cleaned Sessions",
+            "type": "integer"
+          },
+          "status": {
+            "default": "ok",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "cleaned_sessions"
+        ],
+        "title": "CleanupSessionsResponse",
+        "type": "object"
+      },
       "CommitItem": {
         "properties": {
           "author": {
@@ -4991,12 +5033,6 @@
             ],
             "description": "Owning team for team objects",
             "title": "Team Id"
-          },
-          "vector_index": {
-            "default": "pgvector_hnsw_default",
-            "description": "Index name",
-            "title": "Vector Index",
-            "type": "string"
           }
         },
         "required": [
@@ -5066,17 +5102,12 @@
               }
             ],
             "title": "User Id"
-          },
-          "vector_index": {
-            "title": "Vector Index",
-            "type": "string"
           }
         },
         "required": [
           "id",
           "name",
           "description",
-          "vector_index",
           "embedding_model",
           "hybrid_search",
           "created_at",
@@ -22570,23 +22601,41 @@
     },
     "/v1/sessions/cleanup": {
       "post": {
-        "description": "Purge sessions, destroy orphan sandbox workspaces, and perform database maintenance.",
-        "operationId": "cleanup_database_and_sessions_v1_sessions_cleanup_post",
+        "description": "Delete the organization's sessions that nobody has used for `idle_days` days, with their\nworkspaces, snapshots and files (administrators only).\n\nOne that is working or waiting for something is kept however old it is, and a shared one\nunless `include_shared` says otherwise. A call deletes at most 200: call again until\n`cleaned_sessions` is 0.",
+        "operationId": "clean_up_sessions_v1_sessions_cleanup_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CleanupSessionsRequest"
+              }
+            }
+          },
+          "required": true
+        },
         "responses": {
           "200": {
             "content": {
               "application/json": {
                 "schema": {
-                  "additionalProperties": true,
-                  "title": "Response Cleanup Database And Sessions V1 Sessions Cleanup Post",
-                  "type": "object"
+                  "$ref": "#/components/schemas/CleanupSessionsResponse"
                 }
               }
             },
             "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
           }
         },
-        "summary": "Cleanup Database And Sessions",
+        "summary": "Clean Up Sessions",
         "tags": [
           "Sessions & Telemetry"
         ]

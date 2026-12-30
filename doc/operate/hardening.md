@@ -15,6 +15,14 @@ In enterprise production, do not run stateful PostgreSQL containers inside your 
 - **Azure:** Azure Database for PostgreSQL Flexible Server (v16).
 - **Google Cloud:** Cloud SQL for PostgreSQL (v16).
 
+Use `pgvector` 0.8 or later: from that version, knowledge base searches go through a vector index. With an older one they compare the question with every chunk of the collections a person may read, which is slow from tens of thousands of chunks on. The upgrade builds the index when it finds the right version, and logs a warning when it does not. A newer server image or package does not update the extension of an existing database: `SELECT extversion FROM pg_extension WHERE extname = 'vector'` says which version it has. To update it afterwards, run the first statement as the role that installed the extension, then the second as the schema owner:
+
+```sql
+ALTER EXTENSION vector UPDATE;
+CREATE INDEX CONCURRENTLY ix_knowledge_chunks_embedding
+  ON knowledge_chunks USING hnsw (embedding vector_cosine_ops);
+```
+
 ### Provisioning Application Roles for Row-Level Security
 Run this one-time provisioning script as the database superuser (`postgres` / `cloudsqladmin` / `rds_superuser`):
 

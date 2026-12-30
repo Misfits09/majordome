@@ -393,6 +393,21 @@ class UpdateOrgSettingsRequest(BaseModel):
     base_locked_keys: list[str] | None = Field(None, description="The locks the form showed")
 
 
+class CleanupSessionsRequest(BaseModel):
+    """Which of the organization's sessions to delete."""
+
+    idle_days: int = Field(..., ge=1, le=36_500, description="Unused for at least this many days")
+    include_shared: bool = Field(
+        default=False,
+        description="Shared sessions too: those opened to others, and the threads of chats",
+    )
+
+
+class CleanupSessionsResponse(BaseModel):
+    status: str = "ok"
+    cleaned_sessions: int = Field(..., description="Sessions deleted by this call")
+
+
 class ResetSessionsResponse(BaseModel):
     """Response payload after resetting and creating a clean session."""
 
@@ -762,7 +777,6 @@ class KnowledgeBaseCreateRequest(BaseModel):
     description: str = Field(default="", description="Collection description")
     scope: str = Field(default="org", description="Owner: 'org', 'team' or 'user'")
     team_id: str | None = Field(default=None, description="Owning team for team objects")
-    vector_index: str = Field(default="pgvector_hnsw_default", description="Index name")
     embedding_model: str = Field(
         default="text-embedding-3-small (1536d)", description="Embedding model identifier"
     )
@@ -785,7 +799,6 @@ class KnowledgeBaseResponse(BaseModel):
     scope: str = "org"
     user_id: str | None = None
     team_id: str | None = None
-    vector_index: str
     embedding_model: str
     hybrid_search: bool
     documents_count: int = 0

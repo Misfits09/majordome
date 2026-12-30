@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from kubernetes_asyncio.client.exceptions import ApiException
 from kubernetes_asyncio.stream import ws_client
+from sandbox_driver.exceptions import SandboxError
 from sandbox_driver.k8s_driver import K8sSandboxDriver
 
 from specifications.interfaces.sandbox import (
@@ -561,6 +562,18 @@ async def test_non_root_sandbox_drops_all_capabilities_and_sets_fs_group(mock_cl
     assert pod.spec.containers[0].security_context.capabilities.drop == ["ALL"]
 
 
+@pytest.mark.parametrize("non_root", [True, False])
+@pytest.mark.parametrize(("configured", "policy"), [("", "OnRootMismatch"), ("Always", "Always")])
+async def test_a_new_pod_leaves_the_modes_of_the_workspace_files_alone(
+    mock_clients, spec, monkeypatch, non_root, configured, policy
+):
+    monkeypatch.setenv("K8S_FS_GROUP_CHANGE_POLICY", configured)
+    spec.require_non_root = non_root
+    pod = await _started_pod(*mock_clients, spec)
+
+    assert pod.spec.security_context.fs_group_change_policy == policy
+
+
 @pytest.mark.asyncio
 async def test_default_sandbox_does_not_force_a_user_but_keeps_the_volume_writable(
     mock_clients, spec
@@ -863,3 +876,19 @@ async def test_exec_streams_send_heartbeats_so_an_idle_one_is_not_dropped(
     await driver._ensure_clients()
 
     assert made == [k8s_driver.EXEC_HEARTBEAT_SECONDS] and made[0] > 0
+
+
+async def test_a_workspace_whose_volume_stays_is_not_reported_as_deleted(mock_clients, spec):
+    core_v1, ws_core_v1 = mock_clients
+    driver = K8sSandboxDriver(core_v1_api=core_v1, ws_core_v1_api=ws_core_v1)
+    refused = ApiException(status=503, reason="the API server is overloaded")
+    core_v1.delete_namespaced_persistent_volume_claim.side_effect = refused
+
+    with pytest.raises(SandboxError, match="overloaded"):
+        await driver.destroy_workspace(spec.session_id)
+    core_v1.delete_namespaced_pod.assert_awaited()
+    assert await driver.get_status(spec.session_id) != SandboxStatus.DESTROYED
+
+    core_v1.delete_namespaced_persistent_volume_claim.side_effect = None
+    await driver.destroy_workspace(spec.session_id)
+    assert await driver.get_status(spec.session_id) == SandboxStatus.DESTROYED

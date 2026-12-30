@@ -93,7 +93,7 @@ def test_valid_cookie_authenticates_and_roles_are_enforced(locked_down: TestClie
     assert locked_down.get("/v1/sessions").status_code == 200
     assert locked_down.get("/v1/admin/settings/general").status_code == 403
     assert locked_down.put("/v1/subagents/security_auditor", json={}).status_code in (403, 422)
-    assert locked_down.post("/v1/sessions/cleanup").status_code == 403
+    assert locked_down.post("/v1/sessions/cleanup", json={"idle_days": 1}).status_code == 403
 
 
 def test_dev_login_is_disabled_without_explicit_opt_in(locked_down: TestClient) -> None:

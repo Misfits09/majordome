@@ -1394,6 +1394,37 @@ _DOMAINS: dict[str, tuple[SettingSpec, ...]] = {
             for name in ("session", "trace", "memory", "session_file", "attachment", "audit")
         ),
         _spec(
+            "session_retention_includes_shared",
+            "bool",
+            False,
+            "org",
+            "apps/api/src/api/services/audit.py",
+            "Whether session_retention_days also deletes shared sessions: those opened to the "
+            "organization, a team, collaborators or by a public link, the runs of team missions, "
+            "and the threads of Slack and other chats. Off, they are kept until someone deletes them.",
+        ),
+        _spec(
+            "usage_detail_months",
+            "int",
+            13,
+            "org",
+            "apps/api/src/api/services/audit.py",
+            "Keep each model call of the usage ledger for this many months, then sum them up per "
+            "day and turn: totals and their split by person, agent, key and model stay the same. "
+            "0 keeps every call.",
+            minimum=0,
+        ),
+        _spec(
+            "code_embedding_retention_days",
+            "int",
+            60,
+            "org",
+            "apps/api/src/api/services/audit.py",
+            "Delete the stored embeddings of code that no semantic code search has used for this "
+            "many days; they are computed again when needed. 0 keeps them.",
+            minimum=0,
+        ),
+        _spec(
             "mission_run_retention_days",
             "int",
             90,
@@ -1734,6 +1765,9 @@ _ADVANCED: dict[str, frozenset[str]] = {
             "session_file_retention_days",
             "attachment_retention_days",
             "audit_retention_days",
+            "session_retention_includes_shared",
+            "usage_detail_months",
+            "code_embedding_retention_days",
             "mission_run_retention_days",
             "mission_concurrent_runs",
             "auto_resume_turns",
@@ -1777,6 +1811,8 @@ _UNITS: dict[str, str] = {
     "proposal_max_change_chars": "characters",
     "attachment_retention_days": "days",
     "audit_retention_days": "days",
+    "usage_detail_months": "months",
+    "code_embedding_retention_days": "days",
     "mission_run_retention_days": "days",
     "mission_concurrent_runs": "runs",
     "top_k": "memories",

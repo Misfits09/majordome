@@ -54,6 +54,7 @@ from llm_gateway.reasoning import (
     replayed_text,
 )
 from llm_gateway.tokens import estimated_usage, file_text, request_tokens
+from llm_gateway.usage_totals import UsageTotals
 from specifications.interfaces.llm import (
     CONTEXT_WINDOW_EXCEEDED,
     SILENT_TIMEOUT,
@@ -245,7 +246,7 @@ class LiteLLMGateway(LLMGatewayProtocol):
         self._last_calls: OrderedDict[tuple[str, str | None, str], tuple[float, int]] = (
             OrderedDict()
         )
-        self._usage_ledger: list[dict[str, Any]] = []
+        self.usage_totals = UsageTotals()
         env_retries = os.getenv("MAJORDOME_MODEL_MAX_RETRIES")
         self._max_retries: int = int(env_retries) if env_retries and env_retries.isdigit() else 2
         self._prompt_cache_enabled: bool = os.getenv(
@@ -1167,24 +1168,6 @@ class LiteLLMGateway(LLMGatewayProtocol):
             cache_creation_tokens=cache_creation_tokens,
         )
 
-    def get_user_usage_summary(self, tenant_user_id: str) -> dict[str, Any]:
-        """Aggregate personal usage for a single developer."""
-        user_entries = [e for e in self._usage_ledger if e.get("tenant_user_id") == tenant_user_id]
-        total_prompt = sum(e.get("prompt_tokens", 0) for e in user_entries)
-        total_completion = sum(e.get("completion_tokens", 0) for e in user_entries)
-        total_cost = sum(e.get("cost_usd", 0.0) for e in user_entries)
-        total_cache_read = sum(e.get("cache_read_tokens", 0) for e in user_entries)
-
-        return {
-            "tenant_user_id": tenant_user_id,
-            "total_tokens": total_prompt + total_completion,
-            "prompt_tokens": total_prompt,
-            "completion_tokens": total_completion,
-            "total_cost_usd": round(total_cost, 4),
-            "cache_read_tokens": total_cache_read,
-            "recent_turns_count": len(user_entries),
-        }
-
     async def check_budget(
         self,
         tenant_org_id: str,
@@ -1211,17 +1194,13 @@ class LiteLLMGateway(LLMGatewayProtocol):
             cache_read_tokens=cache_read_tokens,
             cache_creation_tokens=cache_creation_tokens,
         )
-        self._usage_ledger.append(
-            {
-                "tenant_org_id": tenant_org_id,
-                "tenant_user_id": tenant_user_id,
-                "model": model,
-                "prompt_tokens": prompt_tokens,
-                "completion_tokens": completion_tokens,
-                "cache_read_tokens": cache_read_tokens,
-                "cache_creation_tokens": cache_creation_tokens,
-                "cost_usd": cost,
-            }
+        self.usage_totals.add(
+            model,
+            prompt=prompt_tokens,
+            completion=completion_tokens,
+            cache_read=cache_read_tokens,
+            cache_creation=cache_creation_tokens,
+            cost_usd=cost,
         )
 
 

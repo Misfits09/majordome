@@ -2,6 +2,7 @@
 
 import hashlib
 import logging
+import time
 import uuid
 from typing import Any
 
@@ -23,6 +24,8 @@ from api.auth.access import (
 )
 from api.auth.roles import can_write, require_writer
 from api.models import (
+    CleanupSessionsRequest,
+    CleanupSessionsResponse,
     CreateSessionRequest,
     ResetSessionsResponse,
     SessionResponse,
@@ -34,6 +37,7 @@ from api.services.audit import AuditService
 from api.services.default_agent import resolve_default_agent
 from api.services.ownership import request_viewer
 from api.services.sandbox_catalogue import SandboxCatalogue
+from api.services.session_expiry import expire_sessions
 from api.services.session_purge import purge_session
 from api.services.session_support import (
     _CLIENT_PATCHABLE_METADATA,
@@ -71,6 +75,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/v1", tags=["Sessions & Telemetry"])
 
 RESET_BATCH = 200
+CLEANUP_BATCH = 200
 
 
 async def _choose_sandbox(
@@ -505,19 +510,26 @@ async def delete_session(session_id: str, request: Request) -> dict[str, Any]:
     return {"deleted": deleted, "session_id": session_id}
 
 
-@router.post("/sessions/cleanup")
-async def cleanup_database_and_sessions(request: Request) -> dict[str, Any]:
-    """Purge sessions, destroy orphan sandbox workspaces, and perform database maintenance."""
-    store: SessionStoreProtocol = request.app.state.session_store
+@router.post("/sessions/cleanup", response_model=CleanupSessionsResponse)
+async def clean_up_sessions(
+    req: CleanupSessionsRequest, request: Request
+) -> CleanupSessionsResponse:
+    """Delete the organization's sessions that nobody has used for `idle_days` days, with their
+    workspaces, snapshots and files (administrators only).
+
+    One that is working or waiting for something is kept however old it is, and a shared one
+    unless `include_shared` says otherwise. A call deletes at most 200: call again until
+    `cleaned_sessions` is 0.
+    """
     org_id, _, _ = _require_admin(request)
-
-    cleaned_count = 0
-    sessions = await store.list_sessions(tenant_org_id=org_id, limit=200)
-    for s in sessions:
-        await purge_session(request.app.state, s)
-        cleaned_count += 1
-
-    return {"status": "ok", "cleaned_sessions": cleaned_count}
+    cleaned = await expire_sessions(
+        request.app.state,
+        org_id,
+        int(time.time()) - req.idle_days * 86_400,
+        include_shared=req.include_shared,
+        limit=CLEANUP_BATCH,
+    )
+    return CleanupSessionsResponse(status="ok", cleaned_sessions=cleaned)
 
 
 @router.post("/sessions/reset", response_model=ResetSessionsResponse)

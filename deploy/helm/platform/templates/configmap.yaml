@@ -131,6 +131,7 @@ data:
   {{- end }}
   MAJORDOME_PERSONAL_MISSION_CHECKS: {{ .Values.backend.personalMissionChecks | default "" | quote }}
   GITHUB_TRIGGER_LABEL: {{ .Values.github.triggerLabel | default "ai-fix" | quote }}
+  K8S_FS_GROUP_CHANGE_POLICY: {{ .Values.sandbox.fsGroupChangePolicy | default "OnRootMismatch" | quote }}
   K8S_VOLUME_SNAPSHOT_CLASS: {{ .Values.sandbox.snapshots.volumeSnapshotClass | default "" | quote }}
   {{- if and .Values.sandbox .Values.sandbox.inactivity }}
   SANDBOX_INACTIVITY_PAUSE_SECONDS: {{ .Values.sandbox.inactivity.pauseSeconds | default 1800 | quote }}

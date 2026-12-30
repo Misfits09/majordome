@@ -44,7 +44,6 @@ export default function KnowledgeSettingsPage() {
   const [createOwner, setCreateOwner] = useState<OwnerKey>("me");
   const [newKbName, setNewKbName] = useState("");
   const [newKbDesc, setNewKbDesc] = useState("");
-  const [newKbIndex, setNewKbIndex] = useState("");
   // The collection the modal edits (its name, description and owner); null when it creates one.
   const [editingKb, setEditingKb] = useState<KnowledgeBaseConfig | null>(null);
 
@@ -83,7 +82,6 @@ export default function KnowledgeSettingsPage() {
     setCreateOwner(owner);
     setNewKbName("");
     setNewKbDesc("");
-    setNewKbIndex("");
     setShowCreateModal(true);
   };
 
@@ -133,7 +131,6 @@ export default function KnowledgeSettingsPage() {
           name: newKbName.trim(),
           description: newKbDesc.trim() || undefined,
           ...ownerFields(createOwner),
-          vector_index: newKbIndex.trim() || undefined,
           embedding_model: "text-embedding-3-small",
           hybrid_search: true,
         }),

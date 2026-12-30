@@ -617,6 +617,10 @@ sandbox:
     cleanupSeconds: 0
   # RuntimeClass for sandbox pods (e.g. "gvisor", "kata-qemu"); empty uses the node default.
   runtimeClassName: ""
+  # When Kubernetes gives the sandbox group its rights on a workspace volume. OnRootMismatch: once,
+  # on a new volume. Always: at each new pod, which makes every file group-writable again; for
+  # workspaces written by a root image that must open under a non-root one.
+  fsGroupChangePolicy: OnRootMismatch
   # Placement profiles: node pools and sizing that organization administrators may choose per
   # sandbox type (Settings > Sandboxes). Only operators define them, since a toleration lets
   # pods onto nodes a shared cluster reserves. Fields as in a pod spec; all optional:

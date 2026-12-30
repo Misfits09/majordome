@@ -3155,7 +3155,6 @@ organization.
 | description | string | no | Collection description |
 | scope | string | no | Owner: 'org', 'team' or 'user' |
 | team_id | string | no | Owning team for team objects |
-| vector_index | string | no | Index name |
 | embedding_model | string | no | Embedding model identifier |
 | hybrid_search | boolean | no | Enable hybrid BM25/vector search |
 
@@ -3319,7 +3318,19 @@ Create a new agent session with optional sandbox provisioning.
 
 ### `POST /v1/sessions/cleanup`
 
-Purge sessions, destroy orphan sandbox workspaces, and perform database maintenance.
+Delete the organization's sessions that nobody has used for `idle_days` days, with their
+workspaces, snapshots and files (administrators only).
+
+One that is working or waiting for something is kept however old it is, and a shared one
+unless `include_shared` says otherwise. A call deletes at most 200: call again until
+`cleaned_sessions` is 0.
+
+**Request body**
+
+| Field | Type | Required | Description |
+| :--- | :--- | :--- | :--- |
+| idle_days | integer | yes | Unused for at least this many days |
+| include_shared | boolean | no | Shared sessions too: those opened to others, and the threads of chats |
 
 **Responses:** `200`
 

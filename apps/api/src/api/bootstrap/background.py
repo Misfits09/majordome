@@ -35,6 +35,8 @@ from api.services.provider_catalogue import REFRESH_SECONDS, provider_catalogue
 from api.services.queued_messages import stranded_sessions
 from api.services.run_credentials import RunCredentialStore, caller_value_names
 from api.services.sandbox_sessions import live_sessions
+from api.services.session_expiry import expire_sessions
+from api.services.session_purge import retry_purges
 from api.services.settings import load_org_config
 from api.services.shutdown import is_draining
 from api.services.source_management import SWEEP_SECONDS, synchronise_due
@@ -71,6 +73,7 @@ logger = logging.getLogger(__name__)
 
 SANDBOX_REAPER_SECONDS = 30
 RETENTION_SWEEP_SECONDS = 3600
+PURGE_RETRY_SECONDS = 300
 MCP_REFRESH_SECONDS = 900
 MISSION_POLL_SECONDS = 30
 WORKSPACE_RELEASE_SECONDS = 3600
@@ -151,6 +154,7 @@ class BackgroundServices:
             self._start_spend_reservation_sweeper(None)
             self._start_external_sources(None)
         self._start_run_settling(admin_manager)
+        self._start_purge_retries(admin_manager)
         self._start_sandbox_reaper(admin_manager)
         self._start_provider_catalogue()
 
@@ -246,10 +250,25 @@ class BackgroundServices:
 
         self._spawn(_reaper())
 
+    def _start_purge_retries(self, admin_manager: DatabaseSessionManager | None) -> None:
+        """Finish the deletion of sessions whose workspace, snapshots or files are still there."""
+        state = self._app.state
+
+        async def _retry() -> None:
+            await retry_purges(state, admin_manager)
+
+        self._spawn(_run_periodically("Session purge retries", PURGE_RETRY_SECONDS, _retry))
+
     def _start_retention(self, admin_manager: DatabaseSessionManager) -> None:
+        state = self._app.state
+
+        async def _expire(org_id: str, before: int, include_shared: bool) -> int:
+            return await expire_sessions(state, org_id, before, include_shared=include_shared)
+
         sweeper = RetentionSweeper(
             admin_manager,
             policy_provider=lambda org_id: retention_policy_for(admin_manager, org_id),
+            expire_sessions=_expire,
         )
 
         async def _sweep() -> None:

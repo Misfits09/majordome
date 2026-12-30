@@ -9,12 +9,25 @@ import re
 import time
 import uuid
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import ColumnElement, and_, case, func, literal, literal_column, or_, select
+from sqlalchemy import (
+    ColumnElement,
+    Select,
+    and_,
+    case,
+    func,
+    literal,
+    literal_column,
+    or_,
+    select,
+    text,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db.models import KnowledgeBaseModel, KnowledgeChunkModel, KnowledgeDocumentModel
+from api.db.session import DatabaseSessionManager
 from api.services.embeddings import EmbeddingError, organization_scope, provider_embedding
 from api.services.ownership import visible_clause
 from api.services.words import search_terms
@@ -29,7 +42,6 @@ _kb_fallback_store: dict[str, dict[str, Any]] = {
         "id": "kb-architecture",
         "name": "Platform Architecture & RFCs",
         "description": "Architectural guidelines, ReAct state diagrams, and RFC contracts",
-        "vector_index": "pgvector_hnsw_platform_docs",
         "embedding_model": "text-embedding-3-small (1536d)",
         "hybrid_search": True,
         "documents": {},
@@ -150,42 +162,58 @@ async def _embed_all(chunks: list[str], model: str) -> list[list[float] | None]:
     return list(await asyncio.gather(*(embed(chunk) for chunk in chunks)))
 
 
-async def ingest_document(
-    session: AsyncSession,
-    kb_id: str,
+@dataclass(frozen=True)
+class EmbeddedDocument:
+    """A document cut into chunks, each with its vector (none without a provider)."""
+
+    content: str
+    chunks: list[tuple[str, list[float] | None]]
+
+
+async def embed_document(
     org_id: str,
-    title: str,
     content: str,
-    source_type: str = "text",
-    metadata_json: dict[str, Any] | None = None,
     embedding_model: str = DEFAULT_EMBEDDING_MODEL,
     user_id: str | None = None,
-) -> KnowledgeDocumentModel:
-    """Chunk and vectorize a document into knowledge_documents and knowledge_chunks, with the
-    organization's embedding model (``memory.embedding_model``; queries use the same).
-    ``user_id`` is who the embeddings are booked to."""
+) -> EmbeddedDocument:
+    """Chunk and vectorize a document with the organization's embedding model
+    (``memory.embedding_model``; queries use the same). ``user_id`` is who it is booked to.
+
+    It may ask the provider thousands of times, so it is called with no database session open."""
     if len(content) > max_document_chars():
         raise IngestionLimitError(
             f"Document is {len(content):,} characters; the limit is {max_document_chars():,}."
         )
-    chunks_text = chunk_text(content)
-    chunk_count = len(chunks_text)
-    if chunk_count > max_chunks_per_document():
+    chunks = chunk_text(content)
+    if len(chunks) > max_chunks_per_document():
         raise IngestionLimitError(
-            f"Document splits into {chunk_count:,} chunks; the limit is "
+            f"Document splits into {len(chunks):,} chunks; the limit is "
             f"{max_chunks_per_document():,}."
         )
-    doc_id = f"doc-{uuid.uuid4().hex[:12]}"
     with organization_scope(org_id, user_id):
-        vectors = await _embed_all(chunks_text, embedding_model)
+        vectors = await _embed_all(chunks, embedding_model)
+    return EmbeddedDocument(content, list(zip(chunks, vectors, strict=True)))
 
+
+async def store_document(
+    session: AsyncSession,
+    kb_id: str,
+    org_id: str,
+    title: str,
+    document: EmbeddedDocument,
+    source_type: str = "text",
+    metadata_json: dict[str, Any] | None = None,
+) -> KnowledgeDocumentModel:
+    """Write an embedded document into knowledge_documents and knowledge_chunks."""
+    doc_id = f"doc-{uuid.uuid4().hex[:12]}"
+    chunk_count = len(document.chunks)
     doc = KnowledgeDocumentModel(
         id=doc_id,
         kb_id=kb_id,
         org_id=org_id,
         title=title,
         source_type=source_type,
-        content=content,
+        content=document.content,
         chunk_count=chunk_count,
         metadata_json=metadata_json or {},
     )
@@ -199,7 +227,7 @@ async def ingest_document(
         chunk_count,
     )
 
-    for idx, (c_text, vector) in enumerate(zip(chunks_text, vectors, strict=True)):
+    for idx, (c_text, vector) in enumerate(document.chunks):
         chunk_id = f"chunk-{uuid.uuid4().hex[:12]}"
         chunk_model = KnowledgeChunkModel(
             id=chunk_id,
@@ -232,7 +260,7 @@ _SIMPLE: Any = literal_column("'simple'")
 
 
 async def query_knowledge_base(
-    session: AsyncSession,
+    db_mgr: DatabaseSessionManager,
     kb_id: str,
     org_id: str,
     query_text: str,
@@ -240,13 +268,24 @@ async def query_knowledge_base(
     embedding_model: str = DEFAULT_EMBEDDING_MODEL,
 ) -> list[dict[str, Any]]:
     """The chunks of one collection that best answer ``query_text``."""
-    hybrid = await session.scalar(
-        select(KnowledgeBaseModel.hybrid_search).where(KnowledgeBaseModel.id == kb_id)
-    )
-    worded = [] if hybrid is False else [kb_id]
-    return await _search_chunks(
-        session, org_id, [kb_id], worded, query_text, limit, embedding_model
-    )
+    vector = await _embed_query(org_id, query_text, embedding_model)
+    async with db_mgr.session(tenant_org_id=org_id) as session:
+        hybrid = await session.scalar(
+            select(KnowledgeBaseModel.hybrid_search).where(KnowledgeBaseModel.id == kb_id)
+        )
+        worded = [] if hybrid is False else [kb_id]
+        return await _search_chunks(session, org_id, [kb_id], worded, query_text, vector, limit)
+
+
+async def _embed_query(org_id: str, query_text: str, embedding_model: str) -> list[float] | None:
+    """The query's vector, asked with no database session open; ``None`` when there is none:
+    the search then goes by words."""
+    try:
+        with organization_scope(org_id):
+            return await embed_text(query_text, embedding_model)
+    except EmbeddingError as err:
+        logger.warning("Searching the knowledge bases of %s by words only: %s", org_id, err)
+        return None
 
 
 async def _search_chunks(
@@ -255,18 +294,12 @@ async def _search_chunks(
     kb_ids: Sequence[str],
     worded_ids: Sequence[str],
     query_text: str,
+    vector: list[float] | None,
     limit: int,
-    embedding_model: str,
 ) -> list[dict[str, Any]]:
     """Search ``kb_ids`` by meaning, and ``worded_ids`` (hybrid ones) also by their words, then
     merge the two rankings. What has no vector (no query one, or a chunk stored without a model)
     is searched by words in every collection."""
-    try:
-        with organization_scope(org_id):
-            vector = await embed_text(query_text, embedding_model)
-    except EmbeddingError as err:
-        logger.warning("Searching %d knowledge bases by words only: %s", len(kb_ids), err)
-        vector = None
     base = (
         select(
             KnowledgeChunkModel.id,
@@ -280,15 +313,8 @@ async def _search_chunks(
     )
     rankings: list[list[tuple[Any, float]]] = []
     if vector is not None:
-        distance = KnowledgeChunkModel.embedding.cosine_distance(vector)
-        rows = await session.execute(
-            base.add_columns((1.0 - distance).label("score"))
-            .where(KnowledgeChunkModel.kb_id.in_(list(kb_ids)))
-            .where(KnowledgeChunkModel.embedding.is_not(None))
-            .order_by(distance.asc())
-            .limit(limit)
-        )
-        rankings.append([(row, float(row.score)) for row in rows.all()])
+        nearest = await _nearest(session, base, vector, org_id, kb_ids, limit)
+        rankings.append([(row, float(row.score)) for row in nearest])
     else:
         worded_ids = kb_ids
     terms = search_terms(query_text)[:MAX_SEARCH_TERMS]
@@ -316,6 +342,55 @@ async def _search_chunks(
         )
         rankings.append([(row, int(row.score) / len(terms)) for row in rows.all()])
     return _fused(rankings, limit)
+
+
+# Only where the index is (pgvector 0.8 and later). A plain index scan stops after the nearest
+# few of every organization, most of which row-level security and the collections then remove; an
+# iterative one goes on until enough of those that may be read are found.
+_SEARCH_THE_INDEX = text(
+    "SELECT set_config('hnsw.iterative_scan', 'strict_order', true), "
+    "set_config('hnsw.ef_search', '100', true) "
+    "FROM pg_class WHERE oid = to_regclass('ix_knowledge_chunks_embedding')"
+)
+
+
+async def _nearest(
+    session: AsyncSession,
+    base: Select[*tuple[Any, ...]],
+    vector: list[float],
+    org_id: str,
+    kb_ids: Sequence[str],
+    limit: int,
+) -> Sequence[Any]:
+    distance = KnowledgeChunkModel.embedding.cosine_distance(vector)
+
+    async def ordered_by(order: ColumnElement[Any]) -> Sequence[Any]:
+        # The chunks alone first: with their documents joined, the planner reads every vector.
+        nearest = (
+            select(KnowledgeChunkModel.id, distance.label("distance"))
+            .where(
+                KnowledgeChunkModel.org_id == org_id,
+                KnowledgeChunkModel.kb_id.in_(list(kb_ids)),
+                KnowledgeChunkModel.embedding.is_not(None),
+            )
+            .order_by(order)
+            .limit(limit)
+            .subquery()
+        )
+        rows = await session.execute(
+            base.add_columns((1.0 - nearest.c.distance).label("score"))
+            .join(nearest, nearest.c.id == KnowledgeChunkModel.id)
+            .order_by(nearest.c.distance)
+        )
+        return rows.all()
+
+    indexed = (await session.execute(_SEARCH_THE_INDEX)).first() is not None
+    rows = await ordered_by(distance.asc())
+    if indexed and len(rows) < limit:
+        # The scan gave up (``hnsw.max_scan_tuples``) before it met enough of a small collection
+        # among many large ones. An expression no index serves reads that collection alone.
+        rows = await ordered_by((distance + 0.0).asc())
+    return rows
 
 
 def _fused(rankings: Sequence[Sequence[tuple[Any, float]]], limit: int) -> list[dict[str, Any]]:
@@ -348,7 +423,7 @@ def _names(collections: Sequence[Any]) -> str:
 
 
 async def search_knowledge(
-    session: AsyncSession,
+    db_mgr: DatabaseSessionManager,
     *,
     org_id: str,
     user_id: str,
@@ -373,7 +448,8 @@ async def search_knowledge(
     )
     if allowed_kb_ids:
         stmt = stmt.where(KnowledgeBaseModel.id.in_(list(allowed_kb_ids)))
-    collections = list((await session.execute(stmt.order_by(KnowledgeBaseModel.name))).scalars())
+    async with db_mgr.session(tenant_org_id=org_id) as session:
+        collections = list(await session.scalars(stmt.order_by(KnowledgeBaseModel.name)))
     if not collections:
         return "No knowledge base is available to this agent."
 
@@ -387,15 +463,17 @@ async def search_knowledge(
             )
         collections = chosen
 
-    hits = await _search_chunks(
-        session,
-        org_id,
-        [kb.id for kb in collections],
-        [kb.id for kb in collections if kb.hybrid_search is not False],
-        query_text,
-        max(1, min(limit, MAX_SEARCH_RESULTS)),
-        embedding_model,
-    )
+    vector = await _embed_query(org_id, query_text, embedding_model)
+    async with db_mgr.session(tenant_org_id=org_id) as session:
+        hits = await _search_chunks(
+            session,
+            org_id,
+            [kb.id for kb in collections],
+            [kb.id for kb in collections if kb.hybrid_search is not False],
+            query_text,
+            vector,
+            max(1, min(limit, MAX_SEARCH_RESULTS)),
+        )
     searched = f"Knowledge bases searched: {_names(collections)}."
     if not hits:
         return f"No knowledge base entries matched '{query_text[:200]}'. {searched}"

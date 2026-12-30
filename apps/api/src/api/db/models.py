@@ -664,7 +664,6 @@ class KnowledgeBaseModel(Base):
     team_id: Mapped[str | None] = _team_owner_column()
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     description: Mapped[str] = mapped_column(Text, default="")
-    vector_index: Mapped[str] = mapped_column(String(100), default="pgvector_hnsw_default")
     embedding_model: Mapped[str] = mapped_column(
         String(100), default="text-embedding-3-small (1536d)"
     )
@@ -722,6 +721,13 @@ class KnowledgeChunkModel(Base):
             "ix_knowledge_chunks_words",
             text("to_tsvector('simple', content)"),
             postgresql_using="gin",
+        ),
+        # Absent where pgvector is older than 0.8 (migration 112).
+        Index(
+            "ix_knowledge_chunks_embedding",
+            "embedding",
+            postgresql_using="hnsw",
+            postgresql_ops={"embedding": "vector_cosine_ops"},
         ),
     )
 
@@ -1453,6 +1459,31 @@ class AttachmentModel(Base):
     created_at: Mapped[int] = mapped_column(
         BigInteger, default=lambda: int(time.time()), nullable=False
     )
+
+
+class SessionPurgeModel(Base):
+    """What a deleted session left behind, until all of it is gone (``session_purge.py``).
+
+    Written in the transaction that deletes the session, whose id it keeps without a foreign key.
+    Protected by RLS."""
+
+    __tablename__ = "session_purges"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    org_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    session_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    # Sandbox ids, ``WorkspaceSnapshot`` fields and ``[sha256, name]`` pairs still to delete.
+    workspaces: Mapped[list[str]] = mapped_column(JSON().with_variant(JSONB, "postgresql"))
+    snapshots: Mapped[list[dict[str, Any]]] = mapped_column(
+        JSON().with_variant(JSONB, "postgresql")
+    )
+    files: Mapped[list[list[str]]] = mapped_column(JSON().with_variant(JSONB, "postgresql"))
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    last_error: Mapped[str] = mapped_column(Text, nullable=False, default="", server_default="")
+    created_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    next_attempt_at: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
 
 
 class SessionFileModel(Base):
@@ -2296,8 +2327,9 @@ class RelayedDecisionModel(Base):
 class UsageEventModel(Base):
     """One model call's tokens and cost: the persisted usage ledger.
 
-    Append-only. Budgets, dashboards and the Slack workspace spend are all computed from
-    these rows, so they survive restarts and agree across replicas. Protected by RLS.
+    Budgets, dashboards and the Slack workspace spend are all computed from these rows, so they
+    survive restarts and agree across replicas. Written once; past ``usage_detail_months`` the
+    calls of a day are summed up into fewer rows. Protected by RLS.
     """
 
     __tablename__ = "usage_events"
@@ -2326,6 +2358,8 @@ class UsageEventModel(Base):
     call_role: Mapped[str | None] = mapped_column(String(64), nullable=True)
     requester_user_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     estimated: Mapped[bool] = mapped_column(Boolean, default=False, server_default=sa_false())
+    # NULL: one call. Else the row sums up that many of one day (``services/usage_rollup.py``).
+    daily_calls: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
 
 class SpendLimitModel(Base):
@@ -2526,4 +2560,12 @@ class CodeEmbeddingModel(Base):
     embedding: Mapped[Any] = mapped_column(Vector(1536), nullable=False)
     created_at: Mapped[int] = mapped_column(
         BigInteger, default=lambda: int(time.time()), nullable=False, index=True
+    )
+    # Refreshed about once a day while the chunk is searched. Not indexed: an update that changes
+    # no indexed column leaves the vector and the indexes alone.
+    last_used_at: Mapped[int] = mapped_column(
+        BigInteger,
+        default=lambda: int(time.time()),
+        server_default=text("(extract(epoch FROM now()))::bigint"),
+        nullable=False,
     )

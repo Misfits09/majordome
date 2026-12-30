@@ -281,6 +281,7 @@ sandbox:
     pauseSeconds: 1800 # 30 minutes idle -> hibernate sandbox pod
     cleanupSeconds: 0 # 0 = never purge on a timer; >0 purges workspaces of deleted sessions only
   runtimeClassName: "" # e.g. gvisor / kata-qemu
+  fsGroupChangePolicy: OnRootMismatch # Always: reset the group's rights at every new pod
   # Placement profiles organization administrators may choose per sandbox type (only
   # operators define them). Pod-spec field names; every field optional.
   profiles:
