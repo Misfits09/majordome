@@ -134,7 +134,7 @@ export const CockpitLayout: React.FC<CockpitLayoutProps> = ({ sessionId }) => {
       .catch(() => {});
   }, [sessionId, session, hydratedSessionId, setSession, initDraftSession]);
 
-  const { user } = useAuth();
+  const { user, refreshUser } = useAuth();
   const token = user?.accessToken || "";
   useSessionStatusPolling(token);
   useTurnAttention(session?.title ? `${session.title} · Majordome` : "Majordome");
@@ -173,6 +173,19 @@ export const CockpitLayout: React.FC<CockpitLayoutProps> = ({ sessionId }) => {
       wsRef.current = null;
     };
   }, [activeSessionId, token, isDraft]);
+
+  // The sign-in may have been renewed since (another tab): asked once per refusal, which also goes
+  // to the sign-in page when it has ended.
+  const liveRefusal = useMissionStore((s) => s.liveRefusal);
+  const askedAgainFor = useRef<MissionWebSocket | null>(null);
+  useEffect(() => {
+    const ws = wsRef.current;
+    if (liveRefusal !== "signed_out" || !ws || askedAgainFor.current === ws) return;
+    askedAgainFor.current = ws;
+    void refreshUser().then((signedIn) => {
+      if (signedIn && wsRef.current === ws) ws.connect();
+    });
+  }, [liveRefusal, refreshUser]);
 
   const handleIgnite = async (
     prompt: string,
@@ -230,13 +243,11 @@ export const CockpitLayout: React.FC<CockpitLayoutProps> = ({ sessionId }) => {
   };
 
   const handleApprove = (actionId: string, remember?: ApprovalRememberScope) => {
-    // Clear the gate optimistically; the server confirms via decision_submitted, or refuses and
-    // the card comes back.
-    if (wsRef.current?.submitApproval(actionId, true, remember)) useMissionStore.getState().setActiveApproval(null);
+    wsRef.current?.submitApproval(actionId, true, remember);
   };
 
   const handleReject = (actionId: string) => {
-    if (wsRef.current?.submitApproval(actionId, false)) useMissionStore.getState().setActiveApproval(null);
+    wsRef.current?.submitApproval(actionId, false);
   };
 
   if (missing) return <SessionMissing />;

@@ -111,7 +111,7 @@ class EventHistories:
     def _forget(self, session_id: str) -> None:
         """Drop everything but the requests that still wait for a person."""
         history = self._histories[session_id]
-        waiting = {event.seq for event in open_requests(event for event, _ in history.events)}
+        waiting = {event.seq for event in open_requests([event for event, _ in history.events])}
         if not waiting:
             self.drop(session_id)
             return

@@ -127,12 +127,18 @@ export interface SyncFrame {
   last_seq?: number;
   /**
    * Events the session record may not reflect yet (a turn still running, or one that ended
-   * while the record was being read), to be applied on top of `session`.
+   * while the record was being read), to be applied on top of `session`. The record already has
+   * the choices published up to `record_seq`.
    */
-  catch_up?: { from_seq: number; events: TelemetryFrame[] } | null;
+  catch_up?: { from_seq: number; record_seq?: number; events: TelemetryFrame[] } | null;
   /** A human gate the turn is paused on, recovered for a tab that connected late or reloaded. */
   pending_approval?: Record<string, unknown> | null;
   pending_decision?: Record<string, unknown> | null;
+  /** Every one of them, oldest first; the two above hold the newest. */
+  pending_approvals?: Record<string, unknown>[];
+  pending_decisions?: Record<string, unknown>[];
+  /** Why this person cannot write in the session; null when they can. */
+  read_only?: string | null;
   /** Running turn state and completed steps when a turn is actively in flight. */
   running_turn?: RunningTurnData | null;
 }
@@ -216,6 +222,8 @@ export interface SessionData {
     model?: string | null;
     /** On a user message: the files sent with it (no `id`: this session cannot send them again). */
     files?: SentFile[] | null;
+    /** On a user message: the id it was sent with. */
+    message_id?: string | null;
     created_at?: number | string | null;
   }>;
   collaborators?: string[];

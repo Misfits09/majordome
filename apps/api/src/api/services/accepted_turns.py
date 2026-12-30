@@ -13,6 +13,7 @@ either refused its start or marked as stopped.
 
 from __future__ import annotations
 
+import hashlib
 import time
 import uuid
 from collections.abc import Sequence
@@ -391,6 +392,12 @@ def usable_id(message_id: str | None) -> str:
     return f"msg_{uuid.uuid4().hex[:16]}"
 
 
+def _id_within(session_id: str, message_id: str) -> str:
+    """The id of a message whose own is taken by another session: always the same one, so that
+    sending it again is still recognised."""
+    return f"msg_{hashlib.sha256(f'{session_id}\n{message_id}'.encode()).hexdigest()[:32]}"
+
+
 async def insert_row(session: Any, values: dict[str, Any]) -> str | None:
     """Store a message or prompt; the id it has, ``None`` when the session holds one of that id
     already: its client, or a chat platform, sent it twice. An id another session uses is
@@ -402,10 +409,12 @@ async def insert_row(session: Any, values: dict[str, Any]) -> str | None:
         if (known := rows.get(values["id"])) is not None:
             if known.session_id == values["session_id"]:
                 return None
-            values = {**values, "id": usable_id(None)}
+            values = {**values, "id": _id_within(values["session_id"], values["id"])}
+            if values["id"] in rows:
+                return None
         rows[values["id"]] = SessionQueuedMessageModel(**values)
         return str(values["id"])
-    for row in (values, {**values, "id": usable_id(None)}):
+    for row in (values, {**values, "id": _id_within(values["session_id"], values["id"])}):
         try:
             stored = await session.execute(
                 insert(SessionQueuedMessageModel)

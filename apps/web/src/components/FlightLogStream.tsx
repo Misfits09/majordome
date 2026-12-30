@@ -209,8 +209,9 @@ export const FlightLogStream: React.FC<FlightLogStreamProps> = ({
   const {
     flightLog,
     artifacts,
-    activeDecision,
-    activeApproval,
+    approvals,
+    decisions,
+    answeredGates,
     isExecuting,
     statusMessage,
     turnBinding,
@@ -224,8 +225,9 @@ export const FlightLogStream: React.FC<FlightLogStreamProps> = ({
     useShallow((state) => ({
       flightLog: state.flightLog,
       artifacts: state.artifacts,
-      activeDecision: state.activeDecision,
-      activeApproval: state.activeApproval,
+      approvals: state.approvals,
+      decisions: state.decisions,
+      answeredGates: state.answeredGates,
       isExecuting: state.isExecuting,
       statusMessage: state.statusMessage,
       turnBinding: state.turnBinding,
@@ -238,7 +240,10 @@ export const FlightLogStream: React.FC<FlightLogStreamProps> = ({
     }))
   );
 
-  const quip = useLoadingQuip(isExecuting && !activeDecision);
+  const openApprovals = approvals.filter((a) => !answeredGates.includes(a.action_id));
+  const openDecisions = decisions.filter((d) => !answeredGates.includes(d.question_id));
+  const openGates = openApprovals.length + openDecisions.length;
+  const quip = useLoadingQuip(isExecuting && openDecisions.length === 0);
   const turnStartedAt = useMissionStore((state) => state.turnProgress.startedAt);
   const historyUserTurnsBefore = useMissionStore((state) => state.historyUserTurnsBefore);
   const now = useNow(isExecuting);
@@ -344,7 +349,7 @@ export const FlightLogStream: React.FC<FlightLogStreamProps> = ({
     // instant: an animated one would fire scroll events that look like the reader leaving.
     const stream = streamRef.current;
     stream?.scrollTo({ top: stream.scrollHeight, behavior: "auto" });
-  }, [flightLog, activeDecision, activeApproval, isExecuting, statusMessage, followingRef, setFollowing]);
+  }, [flightLog, openGates, isExecuting, statusMessage, followingRef, setFollowing]);
 
   // Aggregate consecutive actions into distinct ActionGroups (once per change of the log).
   const rawStreamItems = useMemo(() => groupFlightLog(flightLog, isExecuting, artifacts), [flightLog, isExecuting, artifacts]);
@@ -663,7 +668,7 @@ export const FlightLogStream: React.FC<FlightLogStreamProps> = ({
         )}
 
       {/* Real-time Processing Indicator */}
-      {isExecuting && !activeDecision && (
+      {isExecuting && openDecisions.length === 0 && (
         <div data-testid="processing-indicator" className="flex items-center gap-3">
           <MajordomeLoader size="lg" pose={activityPose(flightLog)} />
           <div className="min-w-0 font-sans text-xs">
@@ -691,27 +696,27 @@ export const FlightLogStream: React.FC<FlightLogStreamProps> = ({
 
     </div>
     {/* Questions and approvals wait here, above the composer, whatever the stream is scrolled to */}
-    {(activeDecision || activeApproval) && (
+    {openGates > 0 && (
       <div data-testid="gate-dock" role="alert" aria-live="assertive" className="max-h-[50vh] shrink-0 space-y-3 overflow-y-auto border-t border-amber-500/40 bg-surface-base px-4 py-3 sm:px-6">
         <div className="mx-auto w-full max-w-3xl space-y-3">
-      {/* Decision Card */}
-      {activeDecision && (
-        <DecisionCard
-          decision={activeDecision}
-          onSubmit={(selected, text) =>
-            onAnswerQuestion(activeDecision.question_id, selected, text)
-          }
-        />
-      )}
-
-      {/* Approval Gate */}
-      {activeApproval && (
-        <ApprovalCard
-          approval={activeApproval}
-          onApprove={(actionId, remember) => onApprove?.(actionId, remember)}
-          onReject={(actionId) => onReject?.(actionId)}
-        />
-      )}
+          {openGates > 1 && (
+            <p className="text-xs font-medium text-foreground">{openGates} requests wait for you. Each is answered on its own.</p>
+          )}
+          {openDecisions.map((decision) => (
+            <DecisionCard
+              key={decision.question_id}
+              decision={decision}
+              onSubmit={(selected, text) => onAnswerQuestion(decision.question_id, selected, text)}
+            />
+          ))}
+          {openApprovals.map((approval) => (
+            <ApprovalCard
+              key={approval.action_id}
+              approval={approval}
+              onApprove={(actionId, remember) => onApprove?.(actionId, remember)}
+              onReject={(actionId) => onReject?.(actionId)}
+            />
+          ))}
         </div>
       </div>
     )}

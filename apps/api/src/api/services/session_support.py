@@ -161,6 +161,7 @@ def _to_response(
             "model": getattr(m, "model", None),
             "files": getattr(m, "files", None),
             "created_at": getattr(m, "created_at", None),
+            "message_id": getattr(m, "message_id", None),
         }
         for m in (source_history or [])
     ]

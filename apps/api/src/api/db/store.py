@@ -685,14 +685,17 @@ class TurnTraceStore:
             )
             return [(org_id, session_id) for org_id, session_id in result.all()]
 
-    async def running_turn(self, session_id: str, tenant_org_id: str) -> TurnTraceRecord | None:
-        """Return the active running turn trace for the session, if any."""
+    async def running_turn(
+        self, session_id: str, tenant_org_id: str, status: str = TURN_STATUS_RUNNING
+    ) -> TurnTraceRecord | None:
+        """Return the active running turn trace for the session, if any (its latest trace of
+        another ``status``, when given)."""
         async with self.manager.session(tenant_org_id=tenant_org_id) as session:
             stmt = (
                 select_traces_with_calls()
                 .where(
                     TurnTraceModel.session_id == session_id,
-                    _status_is(TURN_STATUS_RUNNING),
+                    _status_is(status),
                 )
                 .order_by(TurnTraceModel.started_at.desc())
                 .limit(1)
@@ -784,7 +787,7 @@ class PostgresSessionStore(SessionStoreProtocol):
             data["author_user_id"] = msg.author_user_id
         if msg.created_at is not None:
             data["created_at"] = msg.created_at
-        for key in ("name", "agent_id", "agent_name", "model", "files"):
+        for key in ("name", "agent_id", "agent_name", "model", "files", "message_id"):
             if getattr(msg, key) is not None:
                 data[key] = getattr(msg, key)
         return data
@@ -810,6 +813,7 @@ class PostgresSessionStore(SessionStoreProtocol):
             agent_name=data.get("agent_name"),
             model=data.get("model"),
             files=data.get("files"),
+            message_id=data.get("message_id"),
             **kwargs,
         )
 

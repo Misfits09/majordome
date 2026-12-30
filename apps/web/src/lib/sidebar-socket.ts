@@ -1,4 +1,5 @@
 import { type SessionUpdate, sessionUpdateFrom } from "./session-update";
+import { useMissionStore } from "./store";
 import { getDefaultWsBaseUrl } from "./websocket";
 
 interface SidebarSocketHandlers {
@@ -36,6 +37,7 @@ export class SidebarSocket {
     ws.onmessage = (event) => this.handleMessage(event.data);
     ws.onclose = (event) => {
       // Refused (signed out, no access): retrying would be refused again.
+      if (event.code === 1008) useMissionStore.getState().setLiveRefusal("signed_out");
       if (event.code === 1008 || this.closed) return;
       this.attempts += 1;
       const delay = Math.min(500 * 2 ** this.attempts, MAX_RECONNECT_DELAY_MS);

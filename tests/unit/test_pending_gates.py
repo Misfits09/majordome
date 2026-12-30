@@ -63,6 +63,20 @@ def test_a_question_is_pending_until_it_is_answered() -> None:
     assert pending_gates([question, answered]).decision is None
 
 
+def test_a_gate_is_settled_by_its_own_answer_alone() -> None:
+    other = _event(EventType.APPROVAL_REQUIRED, action_id="ap_2", policy_decision="require_human")
+    question = _event(EventType.DECISION_REQUIRED, question_id="q1")
+    asked = [APPROVAL, question, other]
+    for settled in (
+        _event(EventType.APPROVAL_DECIDED, action_id="ap_1", approved=True),
+        _event(EventType.PLAN_DECIDED, action_id="ap_1", approved=True),
+        _event(EventType.STATUS_CHANGED, state="running", action_id="ap_1"),
+    ):
+        gates = pending_gates([*asked, settled])
+        assert [g["action_id"] for g in gates.approvals] == ["ap_2"]
+        assert gates.decision is not None
+
+
 def test_a_newer_turn_abandons_older_gates() -> None:
     new_turn = _event(
         EventType.STATUS_CHANGED, status="running", message="Analyzing instruction..."

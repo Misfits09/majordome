@@ -36,7 +36,7 @@ def _socket(bus: AsyncIOEventBus, store: Any) -> SessionSocket:
     socket._store = store
     socket._db = None
     socket._stored_decision = None
-    socket._session = SimpleNamespace(session_id=SESSION_ID)
+    socket._session = SimpleNamespace(session_id=SESSION_ID, metadata={})
     return socket
 
 
@@ -96,7 +96,7 @@ async def test_a_turn_finishing_during_the_slow_session_read_is_not_lost() -> No
         for event in (_status("running"), _token("answer"), _status("completed")):
             await bus.publish(event)
         await asyncio.sleep(0.01)
-        return SimpleNamespace(session_id=session_id)
+        return SimpleNamespace(session_id=session_id, metadata={})
 
     socket = _socket(bus, SimpleNamespace(get_session=slow_get_session))
     queue, close = bus.open_queue(SESSION_ID)
@@ -108,6 +108,7 @@ async def test_a_turn_finishing_during_the_slow_session_read_is_not_lost() -> No
     deltas = [e["payload"].get("delta") for e in frame["catch_up"]["events"]]
     assert "answer" in deltas
     assert frame["catch_up"]["from_seq"] == seq_before_read
+    assert frame["catch_up"]["record_seq"] == seq_before_read
     assert floor == bus.latest_seq(SESSION_ID)
     assert queue.qsize() == 3
 

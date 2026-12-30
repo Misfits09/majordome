@@ -2122,6 +2122,19 @@
             "title": "Is Shared",
             "type": "boolean"
           },
+          "message_id": {
+            "anyOf": [
+              {
+                "pattern": "^[A-Za-z0-9_.:-]{1,64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Your own id for the first message. Creating again with it returns the session it made and starts nothing twice, so a request whose answer was lost can be repeated",
+            "title": "Message Id"
+          },
           "metadata": {
             "additionalProperties": true,
             "description": "Client-settable session metadata (inference_mode, selected_model, agent_id)",
@@ -14138,8 +14151,8 @@
             "title": "Model"
           },
           "prompt": {
-            "description": "Instruction or steer message for the agent",
-            "minLength": 1,
+            "default": "",
+            "description": "Instruction or steer message for the agent; may be empty when files are attached",
             "title": "Prompt",
             "type": "string"
           },
@@ -14163,9 +14176,6 @@
             "title": "Reasoning Effort"
           }
         },
-        "required": [
-          "prompt"
-        ],
         "title": "UserTurnRequest",
         "type": "object"
       },

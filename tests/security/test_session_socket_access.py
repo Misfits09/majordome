@@ -256,3 +256,52 @@ def test_a_store_that_fails_for_a_moment_neither_hides_events_nor_lets_a_write_t
             while True:
                 ws.receive_json()
     assert closed.value.code == 1011, "the cockpit reconnects on it, unlike on 1008"
+
+
+@pytest.mark.parametrize("person", PEOPLE)
+def test_a_reader_is_told_on_connecting_whether_they_may_write(
+    server: TestClient, person: str
+) -> None:
+    session_id = _chat_session(server, f"s_told_{person}")
+    with server.websocket_connect(f"/v1/sessions/{session_id}/ws", headers=_headers(person)) as ws:
+        reason = ws.receive_json()["read_only"]
+    assert (reason is None) is (person in WRITERS), reason
+    if person == "viewer_collaborator":
+        assert "role" in reason
+
+
+@pytest.mark.parametrize(
+    ("path", "who", "said"),
+    [
+        ("/v1/sidebar/ws", None, "Unauthorized"),
+        ("/v1/sessions/{}/ws", None, "Unauthorized"),
+        ("/v1/sessions/{}/ws", "stranger", "Forbidden"),
+        ("/v1/sessions/s_nowhere/ws", "owner", "Session not found"),
+    ],
+)
+def test_a_refused_page_hears_why(
+    server: TestClient, path: str, who: str | None, said: str
+) -> None:
+    """A browser reports a connection refused before it is accepted as lost (1006), and a page
+    that hears only that tries again for ever."""
+    record = SessionRecord("s_private", tenant_org_id=ORG, tenant_user_id="owner", title="mine")
+    server.portal.call(server.app.state.session_store.create_session, record)  # type: ignore
+    headers = _headers(who) if who else {}
+    with server.websocket_connect(path.format("s_private"), headers=headers) as ws:
+        with pytest.raises(WebSocketDisconnect) as closed:
+            ws.receive_json()
+    assert closed.value.code == 1008
+    assert str(closed.value.reason).startswith(said)
+
+
+def test_a_collaborator_chooses_the_agent_and_model_but_not_the_supervision(
+    server: TestClient,
+) -> None:
+    path = f"/v1/sessions/{_chat_session(server, 's_choices')}"
+    chosen = {"inference_mode": "direct", "selected_model": "stub/other", "agent_id": "a1"}
+    for metadata, expected in ((chosen, 200), ({**chosen, "permission_mode": "bypass"}, 403)):
+        saved = server.patch(path, json={"metadata": metadata}, headers=_headers("collaborator"))
+        assert saved.status_code == expected, saved.text
+    kept = server.get(path, headers=_headers("owner")).json()["metadata"]
+    assert kept["selected_model"] == "stub/other"
+    assert "permission_mode" not in kept

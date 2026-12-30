@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { createAgentsSlice } from "./agents";
 import { createComposerSlice } from "./composer";
+import { createGatesSlice } from "./gates";
 import { createLayoutSlice } from "./layout";
 import { createSessionsSlice } from "./sessions";
 import { createSettingsSlice } from "./settings";
@@ -15,6 +16,7 @@ export const useMissionStore = create<MissionStore>()((...args) => ({
   ...createSessionsSlice(...args),
   ...createAgentsSlice(...args),
   ...createStreamSlice(...args),
+  ...createGatesSlice(...args),
   ...createComposerSlice(...args),
   ...createLayoutSlice(...args),
   ...createSettingsSlice(...args),

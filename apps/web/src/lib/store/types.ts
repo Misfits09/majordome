@@ -35,6 +35,8 @@ export interface OwnUserMessage {
   content: string;
   authorUserId?: string | null;
   attachments?: AttachmentInfo[];
+  /** The person pressed Stop before it was sent. */
+  stopped?: boolean;
 }
 
 export interface IncomingUserMessage {
@@ -128,6 +130,10 @@ export interface AgentsSlice {
   selectAgent: (agent: AgentPersonaConfig) => void;
   selectDirectModel: (modelId: string) => void;
   setPermissionMode: (mode: PermissionMode) => void;
+  /** Shows the mode the server says the session runs in now (a plan approved in it). */
+  adoptPermissionMode: (mode: PermissionMode) => void;
+  /** The conversation's reasoning effort (`session.metadata.reasoning_effort`); undefined is automatic. */
+  setReasoningEffort: (effort: string | undefined) => void;
   setSelectedSandboxId: (id: string) => void;
   /** True when the server's list arrived; false keeps the placeholders, which settings must not edit. */
   fetchAgents: () => Promise<boolean>;
@@ -162,13 +168,14 @@ export interface HarnessStatusInfo {
 
 export interface StreamSlice {
   connected: boolean;
+  /** Why the server refused the live connection for good; null while it is open or tries again. */
+  liveRefusal: "signed_out" | "no_access" | "missing" | null;
+  setLiveRefusal: (refusal: StreamSlice["liveRefusal"]) => void;
   statusMessage: string;
   isExecuting: boolean;
   flightLog: FlightLogEntry[];
   reasoningStream: string;
   isReasoningActive: boolean;
-  activeDecision: DecisionQuestion | null;
-  activeApproval: ApprovalRequestInfo | null;
   checklist: ChecklistTask[];
   fileDiffs: FileDiffItem[];
   /** Which changed file the Changes view should show (set from a step in the conversation). */
@@ -239,8 +246,6 @@ export interface StreamSlice {
   clearReasoning: () => void;
   discardPartialTokens: () => void;
   setIsReasoningActive: (active: boolean) => void;
-  setActiveDecision: (decision: DecisionQuestion | null) => void;
-  setActiveApproval: (approval: ApprovalRequestInfo | null) => void;
   setChecklist: (tasks: ChecklistTask[]) => void;
   addFileDiff: (diff: FileDiffItem) => void;
   selectChange: (path: string | null) => void;
@@ -267,6 +272,25 @@ export interface StreamSlice {
   openArtifact: (id: string) => void;
 }
 
+/** What the running turn waits for a person to answer: several at once when subagents ask. */
+export interface GatesSlice {
+  /** Oldest first. */
+  approvals: ApprovalRequestInfo[];
+  decisions: DecisionQuestion[];
+  /** Answered here, and not yet settled by the server: their cards stay away meanwhile. */
+  answeredGates: string[];
+  /** The gates the server holds, in place of the ones shown. */
+  setGates: (approvals: ApprovalRequestInfo[], decisions: DecisionQuestion[]) => void;
+  openApproval: (approval: ApprovalRequestInfo) => void;
+  openDecision: (decision: DecisionQuestion) => void;
+  setGateAnswered: (id: string, answered: boolean) => void;
+  closeGate: (id: string) => void;
+  closeAllGates: () => void;
+  /** Why this person cannot write in the open conversation, as the server puts it; null when they can. */
+  readOnlyReason: string | null;
+  setReadOnlyReason: (reason: string | null) => void;
+}
+
 /** A message sent while a turn ran, not yet taken by a turn. */
 export interface PendingMessage {
   messageId: string;
@@ -290,8 +314,14 @@ export interface ComposerSlice {
   suggestedFollowup: string | null;
   setSuggestedFollowup: (followup: string | null) => void;
   /** Text the empty state or a template drops into the composer; the nonce re-fires an identical seed. */
-  composerSeed: { text: string; nonce: number } | null;
+  composerSeed: { text: string; nonce: number; messageId?: string } | null;
   seedComposer: (text: string) => void;
+  /**
+   * Gives a message that was not sent back to the person: out of the conversation and into the
+   * composer, before anything typed since, with its files and the reason. Sent again as it is, it
+   * keeps its id, so the server takes it once even if it had arrived.
+   */
+  giveBackMessage: (message: OwnUserMessage, reason: string) => void;
   /** A seed is applied once; leaving it in the store would refill every composer that mounts later. */
   clearComposerSeed: () => void;
   /** Files staged in the composer for the *next* turn. */
@@ -347,6 +377,7 @@ export type InspectorTab = "changes" | "git" | "files" | "processes" | "subagent
 export type MissionStore = SessionsSlice &
   AgentsSlice &
   StreamSlice &
+  GatesSlice &
   ComposerSlice &
   LayoutSlice &
   SettingsSlice;

@@ -7,7 +7,7 @@ import json
 import logging
 import re
 from collections.abc import Awaitable, Callable
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from typing import Any, ClassVar
 
 from agent_core.orchestrator import AsyncReActOrchestrator
@@ -27,13 +27,19 @@ from api.auth.roles import with_live_roles
 from api.bootstrap.runtime import cluster_bus_enabled
 from api.db.session import current_tenant_org_id
 from api.db.store import TurnTraceStore
-from api.models import MESSAGE_ID_PATTERN
+from api.models import MESSAGE_ID_PATTERN, message_text
 from api.services.accepted_turns import AcceptedTurnStore, TurnChoices
 from api.services.metrics import (
     websocket_connection_closed,
     websocket_connection_opened,
 )
-from api.services.pending_gates import pending_gates
+from api.services.pending_gates import (
+    PendingGates,
+    gates_of,
+    keeps_gates,
+    pending_gates,
+    read_pending_gates,
+)
 from api.services.queued_messages import QueuedMessageStore, hold_for_running_turn
 from api.services.session_metadata import shown_metadata
 from api.services.session_support import (
@@ -46,8 +52,18 @@ from api.services.session_support import (
 from api.services.session_updates import publish_sharing_change
 from api.services.shutdown import until_draining
 from api.services.teams import bind_caller_teams
+from api.services.turn_resume import turn_to_resume
 from api.services.turn_trace import session_running_turn
-from api.sockets.live_access import current_access, until_withdrawn
+from api.sockets.live_access import (
+    ACCESS_DENIED,
+    SESSION_NOT_FOUND,
+    SIGN_IN_NEEDED,
+    current_access,
+    read_only_reason,
+    refusal_reason,
+    refuse,
+    until_withdrawn,
+)
 from api.turns.context import TurnSelection
 from api.turns.gates import (
     NotTheirsError,
@@ -129,6 +145,8 @@ class SessionSocket:
         self._stored_decision: dict[str, Any] | None = None
         self._running_turn: dict[str, Any] | None = None
         self._session: Any = None
+        # Why this reader may not write, for their composer; None when they may.
+        self._read_only: str | None = None
         self._handlers: dict[str, FrameHandler] = {
             frame: getattr(self, method) for frame, method in self._FRAME_HANDLERS.items()
         }
@@ -157,7 +175,7 @@ class SessionSocket:
             # already counts, whose event the stream skips, is seen here.
             if await self._closed_to_reader():
                 return
-            await self._ws.send_json(snapshot)
+            await self._ws.send_json({**snapshot, "read_only": self._read_only})
             tasks = [
                 asyncio.create_task(self._stream_events(queue, floor_seq)),
                 asyncio.create_task(self._close_when_withdrawn()),
@@ -182,7 +200,7 @@ class SessionSocket:
         if caller is not None:
             caller = await with_live_roles(caller, self._db)
         if caller is None:
-            await self._ws.close(code=1008, reason="Unauthorized: authentication required")
+            await refuse(self._ws, SIGN_IN_NEEDED)
             return False
         # The tenant middleware does not run for WebSockets; without this, row-level
         # security hides every session from the socket.
@@ -194,12 +212,12 @@ class SessionSocket:
 
         session = await self._store.get_session(self._session_id, include_history=False)
         if not session or session.tenant_org_id != caller.org_id:
-            await self._ws.close(code=1008, reason="Session not found")
+            await refuse(self._ws, SESSION_NOT_FOUND)
             return False
         try:
             _check_session_access(session, self._user_id, list(caller.roles))
         except HTTPException:
-            await self._ws.close(code=1008, reason=_ACCESS_DENIED)
+            await refuse(self._ws, ACCESS_DENIED)
             return False
         self._session = session
         return True
@@ -212,13 +230,14 @@ class SessionSocket:
     async def _require_reader(self) -> None:
         roles, record = await self._current_access()
         _check_session_access(record, self._user_id, roles)
+        self._read_only = read_only_reason(record, self._user_id, roles)
 
     async def _closed_to_reader(self) -> bool:
         """Close the socket when the person may no longer read the session; whether it is."""
         try:
             await self._require_reader()
-        except HTTPException:
-            await self._close(1008, _ACCESS_DENIED)
+        except HTTPException as err:
+            await self._close(1008, refusal_reason(err))
         except Exception as err:
             # Not a refusal: the client reconnects on this code, and is checked and caught up then.
             logger.warning("Could not check access to %s again: %s", self._session_id, err)
@@ -226,8 +245,7 @@ class SessionSocket:
         return self._is_closed
 
     async def _close_when_withdrawn(self) -> None:
-        await until_withdrawn(self._require_reader)
-        await self._close(1008, _ACCESS_DENIED)
+        await self._close(1008, await until_withdrawn(self._require_reader))
 
     @property
     def _is_closed(self) -> bool:
@@ -289,7 +307,7 @@ class SessionSocket:
         # since the last one is asked of it, so this tab does not wait for the turn to end.
         trace = await session_running_turn(self._db, self._session_id, self._org_id)
         if trace is None:
-            return None
+            return await self._read_interrupted_turn()
         relay = self._orchestrator.cluster_relay
         live = await relay.fetch_running_turn(self._session_id) if relay is not None else None
         if live is not None and not set(live["step_ids"]) <= _step_ids(trace.tool_calls):
@@ -309,6 +327,25 @@ class SessionSocket:
             snapshot["seq"] = live["seq"]
         return snapshot
 
+    async def _read_interrupted_turn(self) -> dict[str, Any] | None:
+        """A turn its server left that the platform will carry on: what it had done, so that the
+        page keeps showing it (``status``: ``interrupted``) until the work goes on."""
+        trace = await turn_to_resume(self._db, self._org_id, self._session_id)
+        if trace is None:
+            return None
+        return {
+            "turn_index": trace.turn_index,
+            "started_at": trace.started_at,
+            "model": trace.tokens.get("model") or "",
+            "status": trace.status,
+            "steps": list(trace.tool_calls or []),
+            "current_reasoning": "",
+            "current_text": "",
+        }
+
+    def _is_turn_live(self) -> bool:
+        return self._running_turn is not None and self._running_turn.get("status") == "running"
+
     def _snapshot(self, seq_before_read: int) -> tuple[dict[str, Any], int]:
         """The sync frame and the sequence the live stream must continue after.
 
@@ -316,7 +353,7 @@ class SessionSocket:
         """
         bus, session_id = self._event_bus, self._session_id
         history, _ = bus.replay_since(session_id, 0)
-        gates = pending_gates(history)
+        gates = self._pending_gates(history, seq_before_read)
         latest = bus.latest_seq(session_id)
         in_flight_cursor = _in_flight_turn_cursor(history, latest)
         running_turn = getattr(self, "_running_turn", None)
@@ -342,24 +379,41 @@ class SessionSocket:
             session_dict["user_turns_before"] = user_turns_in(
                 full_history[: len(full_history) - len(sliced_history)]
             )
+        decisions = gates.decisions or tuple(d for d in (self._stored_decision,) if d)
         frame: dict[str, Any] = {
             "type": "sync",
             "session_id": session_id,
             "session": session_dict,
             # A turn paused on a person before this client connected would otherwise
             # never show its card.
+            "pending_approvals": list(gates.approvals),
+            "pending_decisions": list(decisions),
+            # The newest of each, for a client that shows one.
             "pending_approval": gates.approval,
-            "pending_decision": gates.decision or self._stored_decision,
+            "pending_decision": decisions[-1] if decisions else None,
             "running_turn": running_turn,
             # Sent back as `resume` after a reconnect so nothing published in the gap is lost.
             "last_seq": latest,
             "catch_up": (
-                {"from_seq": catch_up_from, "events": [_event_frame(e) for e in catch_up]}
+                {
+                    "from_seq": catch_up_from,
+                    # The record was read after this event: the choices it made are in it.
+                    "record_seq": seq_before_read,
+                    "events": [_event_frame(e) for e in catch_up],
+                }
                 if continuous and catch_up
                 else None
             ),
         }
         return frame, latest
+
+    def _pending_gates(self, history: list[SessionEvent], seq_before_read: int) -> PendingGates:
+        if not keeps_gates(self._session):
+            return pending_gates(history)
+        if not self._is_turn_live():
+            # Its turn ended, or stopped with its server: nobody waits for what the record lists.
+            return gates_of(replace(self._session, metadata={}), history, seq_before_read)
+        return gates_of(self._session, history, seq_before_read)
 
     async def _stream_events(self, queue: SubscriberQueue, floor_seq: int) -> None:
         while True:
@@ -439,9 +493,14 @@ class SessionSocket:
     async def _approval_unanswered(self, action_id: str, detail: str | None = None) -> None:
         # Only a request the turn still waits on can be answered again: one that was decided
         # elsewhere (another tab) or whose turn ended must not come back as a card.
-        history, _ = self._event_bus.replay_since(self._session_id, 0)
-        waiting = pending_gates(history).approval
-        retry = waiting is not None and waiting.get("action_id") == action_id
+        gates = await read_pending_gates(
+            self._store, self._event_bus, self._org_id, self._session_id
+        )
+        retry = any(waiting.get("action_id") == action_id for waiting in gates.approvals)
+        if retry and self._db is not None:
+            # Still listed by a turn whose server stopped: nobody waits for it any more.
+            self._running_turn = await self._read_running_turn()
+            retry = self._is_turn_live()
         await self._error(
             (detail or _APPROVAL_NOT_TAKEN) if retry else _APPROVAL_GONE,
             code="approval_unanswered",
@@ -462,18 +521,22 @@ class SessionSocket:
         )
 
     async def _on_turn(self, data: dict[str, Any]) -> None:
-        prompt = (data.get("content") or data.get("prompt") or "").strip()
+        written = str(data.get("content") or data.get("prompt") or "").strip()
+        prompt = message_text(written, data.get("attachment_ids") or [])
         if not prompt:
+            await self._error(
+                "Write a message or attach a file.", **{**_refused(data), "code": "empty_message"}
+            )
             return
         message_id = _message_id_of(data)
         if message_id is None:
             await self._take_turn(prompt, data, None)
             return
-        accepted = AcceptedTurnStore(self._db)
-        if not await accepted.knows(self._org_id, self._session_id, message_id):
+        known = await AcceptedTurnStore(self._db).knows(self._org_id, self._session_id, message_id)
+        if not known:
             await self._take_turn(prompt, data, message_id)
         # Sent again or not, the client may now forget it.
-        await self._answer({"type": "ack", "message_id": message_id})
+        await self._answer({"type": "ack", "message_id": message_id, "known": known})
 
     async def _take_turn(self, prompt: str, data: dict[str, Any], message_id: str | None) -> None:
         # While a turn of this session runs (here or on another replica), the message is kept
@@ -559,7 +622,6 @@ class SessionSocket:
         if not question_id:
             return
         options, text = data.get("selected_options", []), data.get("custom_text")
-        options, text = data.get("selected_options", []), data.get("custom_text")
         try:
             await answer_question(
                 self._ws.app.state,
@@ -614,7 +676,6 @@ class SessionSocket:
         await self._answer({"type": "pong"})
 
 
-_ACCESS_DENIED = "Forbidden: Access to session denied"
 _NOT_HANDLED = "The server could not do this. Try again."
 _QUESTION_GONE = "This question is no longer waiting for an answer, so yours was not used."
 _APPROVAL_NOT_TAKEN = (

@@ -73,7 +73,7 @@ export function useTurnAttention(baseTitle: string): void {
   const { isExecuting, waiting } = useMissionStore(
     useShallow((state) => ({
       isExecuting: state.isExecuting,
-      waiting: state.activeApproval !== null || state.activeDecision !== null,
+      waiting: state.approvals.length + state.decisions.length > state.answeredGates.length,
     }))
   );
   const preferences = useRef<AttentionPreferences | null>(null);

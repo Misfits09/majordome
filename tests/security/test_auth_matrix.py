@@ -136,8 +136,8 @@ def test_production_ignores_the_development_bypass(
 
 def test_websocket_requires_authentication(locked_down: TestClient) -> None:
     with pytest.raises(WebSocketDisconnect) as closed:
-        with locked_down.websocket_connect("/v1/sessions/any/ws"):
-            pass
+        with locked_down.websocket_connect("/v1/sessions/any/ws") as ws:
+            ws.receive_json()
     assert closed.value.code == 1008
 
 
@@ -150,15 +150,15 @@ def test_websocket_refuses_other_users_private_session(locked_down: TestClient) 
     intruder = TestClient(app)
     _cookie(intruder, user="intruder", org="org_a", roles=["developer"])
     with pytest.raises(WebSocketDisconnect) as closed:
-        with intruder.websocket_connect(f"/v1/sessions/{session_id}/ws"):
-            pass
+        with intruder.websocket_connect(f"/v1/sessions/{session_id}/ws") as ws:
+            ws.receive_json()
     assert closed.value.code == 1008
 
     other_org = TestClient(app)
     _cookie(other_org, user="admin2", org="org_b", roles=["admin", "developer"])
     with pytest.raises(WebSocketDisconnect):
-        with other_org.websocket_connect(f"/v1/sessions/{session_id}/ws"):
-            pass
+        with other_org.websocket_connect(f"/v1/sessions/{session_id}/ws") as ws:
+            ws.receive_json()
 
 
 def test_websocket_owner_can_connect_and_readonly_cannot_steer(locked_down: TestClient) -> None:

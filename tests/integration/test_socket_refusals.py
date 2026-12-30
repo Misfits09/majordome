@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 from api.main import app
+from api.models import FILES_ONLY_MESSAGE
 from api.services import accepted_turns
 from fastapi.testclient import TestClient
 
@@ -101,7 +102,8 @@ def test_a_message_the_server_failed_to_take_is_reported_and_can_be_sent_again(
         assert _read_type(ws, "ack")["message_id"] == "msg-retry-1"
         _await_turn_completion(client, session_id)
         ws.send_json(turn)  # sent once more, as after a lost acknowledgement
-        assert _read_type(ws, "ack", limit=200)["message_id"] == "msg-retry-1"
+        again = _read_type(ws, "ack", limit=200)
+        assert (again["message_id"], again["known"]) == ("msg-retry-1", True)
 
     assert (refused["code"], refused["message_id"]) == ("not_handled", "msg-retry-1")
     assert _asked(session_id) == ["Ship it"]
@@ -124,3 +126,17 @@ def test_a_turn_posted_twice_under_one_message_id_runs_once(
     assert (first["status"], first["message_id"]) == ("started", "msg-posted-1")
     assert again["status"] == "duplicate"
     assert _asked(session_id) == ["Ship it"]
+
+
+def test_a_message_made_only_of_files_starts_a_turn_and_an_empty_one_is_refused() -> None:
+    session_id = "session_files_only"
+    _wire_app(session_id)
+    client = TestClient(app)
+    with _socket(client, session_id) as ws:
+        ws.send_json({"type": "turn", "content": "  ", "message_id": "msg-empty"})
+        refused = _read_type(ws, "error")
+        ws.send_json({"type": "turn", "content": "", "attachment_ids": ["att_1"]})
+        _await_turn_completion(client, session_id)
+
+    assert (refused["message_id"], refused["frame"]) == ("msg-empty", "turn")
+    assert _asked(session_id) == [FILES_ONLY_MESSAGE]

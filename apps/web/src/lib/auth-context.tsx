@@ -1,6 +1,12 @@
 "use client";
 
 import React, { createContext, useContext, useEffect, useState, useCallback, useMemo } from "react";
+import { forgetOutboxes } from "./outbox";
+
+/** Where to sign in again, coming back to the page left. */
+export function signInPath(): string {
+  return `/login?return_to=${encodeURIComponent(window.location.pathname + window.location.search)}`;
+}
 
 export interface AuthUser {
   id: string;
@@ -47,7 +53,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setUser(null);
       // The browser held a sign-in this installation does not know (its cookie is gone now).
       const refused = (await res.json().catch(() => null)) as { code?: string } | null;
-      if (refused?.code === "signed_out" && window.location.pathname !== "/login") window.location.replace("/login");
+      if (refused?.code === "signed_out" && window.location.pathname !== "/login") {
+        window.location.replace(signInPath());
+      }
       return null;
     } catch (err) {
       console.warn("[Auth] Failed to resolve active session:", err);
@@ -68,6 +76,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     } catch (err) {
       console.warn("[Auth] Logout request error:", err);
     } finally {
+      forgetOutboxes();
       setUser(null);
       window.location.href = redirectUrl;
     }
@@ -131,6 +140,7 @@ export function signOut(options?: { callbackUrl?: string }) {
   fetch("/api/auth/logout", { method: "POST" })
     .catch(() => {})
     .finally(() => {
+      forgetOutboxes();
       window.location.href = options?.callbackUrl || "/login";
     });
 }

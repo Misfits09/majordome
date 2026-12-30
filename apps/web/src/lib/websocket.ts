@@ -4,15 +4,18 @@ import { formatEventTime } from "./store/helpers";
 import {
   ApprovalRememberScope,
   ArtifactItem,
+  AttachmentInfo,
   ChecklistTask,
-  DecisionQuestion,
   FileDiffItem,
   FlightLogEntry,
+  PermissionMode,
   ReplayFrame,
+  RunningTurnData,
   SessionData,
   SubagentReport,
   SubagentStep,
   SyncFrame,
+  TelemetryFrame,
   TurnBinding,
   TurnErrorInfo,
 } from "../types/mission";
@@ -28,7 +31,12 @@ import { isCoveredText, planSync, type SyncPlan } from "./sync-plan";
 import { sessionUpdateFrom } from "./session-update";
 import { isArtifactCall } from "./artifact-calls";
 import { noticeEntry, noticeText, subagentNames } from "./system-notices";
-import { UnackedTurns } from "./unacked-turns";
+import { choicesSaved } from "./store/agents";
+import { approvalFrom, decisionFrom } from "./store/gates";
+import { newMessageId } from "./message-id";
+import { Outbox, type HeldTurn } from "./outbox";
+import { detailOf } from "./responseDetail";
+import { loadDraft, saveDraft } from "./draft";
 
 /** The control frame that says the server did not act on a frame of this client. */
 interface RefusalFrame {
@@ -37,8 +45,28 @@ interface RefusalFrame {
   frame?: string;
   message_id?: string;
   action_id?: string;
+  question_id?: string;
   retry?: boolean;
 }
+
+/** A silent connection is asked for a sign of life this often. */
+const IDLE_MS = 25_000;
+/** How long a sign of life may take: normally, after a person sent something, and as the tab wakes. */
+const REPLY_MS = { idle: 15_000, sent: 10_000, wake: 5_000 };
+/** How long opening a connection, or a request that stands in for it, may take. */
+const REACH_MS = 15_000;
+
+/** What a refused connection means, from the reason the server closes it with. */
+function refusalOf(reason: string): "signed_out" | "no_access" | "missing" {
+  if (reason.startsWith("Unauthorized")) return "signed_out";
+  return reason.startsWith("Session not found") ? "missing" : "no_access";
+}
+
+/** States the server sends without a sentence of their own (the page says "Working…" for none). */
+const UNWORDED_STATES: Record<string, string> = { paused_for_input: "Waiting for your answer", running: "" };
+
+/** Why a message is back in the composer after a Stop. */
+const STOPPED_FIRST = "you stopped it first.";
 
 /** Frames a person sent on purpose: failing to handle one is worth telling them. */
 const NOTICED_FRAMES = new Set(["turn", "approval", "answer_question", "cancel"]);
@@ -248,11 +276,17 @@ export class MissionWebSocket {
   private resumeRequestedSeq: number | null = null;
   /** True between noticing a missing sequence number and the replay that fills it. */
   private isFillingGap = false;
-  /** This connection's snapshot came with a turn still running. */
-  private syncedRunningTurn = false;
-  private readonly unackedTurns = new UnackedTurns();
-  /** The approval card last answered, put back if the server says the answer reached no turn. */
-  private answeredApproval: ReturnType<typeof useMissionStore.getState>["activeApproval"] = null;
+  /** This connection gave its snapshot: nothing older may replace the transcript any more. */
+  private isSynced = false;
+  private readonly outbox: Outbox;
+  /** Messages this connection carried already, and those a request is carrying now. */
+  private readonly sentHere = new Set<string>();
+  private readonly posting = new Set<string>();
+  private lastHeardAt = 0;
+  private idleTimer: ReturnType<typeof setInterval> | null = null;
+  /** Runs out when the server gives no sign of life in time (see `awaitReply`). */
+  private replyTimer: ReturnType<typeof setTimeout> | null = null;
+  private replyDueAt = 0;
   /** True while the transcript is being rebuilt from the session snapshot. */
   private isResyncingFromSnapshot = false;
   /** Streamed text up to this sequence is in the running turn's snapshot (see `planSync`). */
@@ -261,6 +295,7 @@ export class MissionWebSocket {
   constructor(sessionId: string, baseUrl?: string, token?: string) {
     this.sessionId = sessionId;
     this.token = token || "";
+    this.outbox = new Outbox(sessionId);
     const base = baseUrl || getDefaultWsBaseUrl();
     const tokenQuery = token ? `&token=${encodeURIComponent(token)}` : "";
     this.url = `${base}/v1/sessions/${sessionId}/ws?session_id=${sessionId}${tokenQuery}`;
@@ -286,28 +321,36 @@ export class MissionWebSocket {
     }
     this.isExplicitlyClosed = false;
     this.attachWakeListeners();
+    if (useMissionStore.getState().liveRefusal !== "signed_out") useMissionStore.getState().setLiveRefusal(null);
+    this.sentHere.clear();
+    this.isSynced = false;
 
     try {
       this.ws = new WebSocket(this.url);
+      let opened = false;
+      this.awaitReply(REACH_MS);
 
       this.ws.onopen = () => {
+        opened = true;
+        this.heard();
+        this.lastHeardAt = Date.now();
         useMissionStore.getState().setConnected(true);
+        useMissionStore.getState().setLiveRefusal(null);
         this.reconnectAttempts = 0;
         this.isFillingGap = false;
-        this.syncedRunningTurn = false;
         this.requestMissedEvents();
-        if (this.ws) this.unackedTurns.resend(this.ws);
       };
 
       this.ws.onclose = (event: CloseEvent) => {
+        this.heard();
         useMissionStore.getState().setConnected(false);
-        if (event.code === 1008 || event.reason === "Session not found") {
-          this.isExplicitlyClosed = true;
+        if (event.code === 1008) {
+          this.handleClosedForGood(event.reason);
           return;
         }
-        if (!this.isExplicitlyClosed) {
-          this.scheduleReconnect();
-        }
+        if (this.isExplicitlyClosed) return;
+        if (!opened) this.postHeld();
+        this.scheduleReconnect();
       };
 
       this.ws.onerror = () => {
@@ -359,13 +402,65 @@ export class MissionWebSocket {
       socket.onopen = socket.onclose = socket.onerror = socket.onmessage = null;
       socket.close();
       this.ws = null;
+      this.heard();
+      useMissionStore.getState().setConnected(false);
     }
     this.connect();
   }
 
+  /** The server will not take this person here: say why, and give back what was not sent. */
+  private handleClosedForGood(reason: string): void {
+    this.isExplicitlyClosed = true;
+    const refusal = refusalOf(reason);
+    useMissionStore.getState().setLiveRefusal(refusal);
+    for (const turn of this.outbox.turns()) {
+      this.giveBack(turn, refusal === "signed_out" ? "you are signed out. Sign in again." : "you cannot open this conversation any more.");
+    }
+    this.outbox.clear();
+  }
+
+  /** Opens a new connection when nothing is heard from the server in ``withinMs``. Anything
+   *  received calls it off; asking again never puts it off. */
+  private awaitReply(withinMs: number): void {
+    const dueAt = Date.now() + withinMs;
+    if (this.replyTimer && this.replyDueAt <= dueAt) return;
+    this.heard();
+    this.replyDueAt = dueAt;
+    this.replyTimer = setTimeout(() => {
+      this.replyTimer = null;
+      if (this.isExplicitlyClosed) return;
+      if (this.ws?.readyState === WebSocket.CONNECTING) this.postHeld();
+      this.reopen();
+    }, withinMs);
+  }
+
+  private heard(): void {
+    if (this.replyTimer) clearTimeout(this.replyTimer);
+    this.replyTimer = null;
+  }
+
+  /** Asks the server for a sign of life: a connection can be dead for minutes before a browser
+   *  says so (a laptop that slept, a change of network), and what is sent on it is lost. */
+  private probe(withinMs: number): void {
+    if (this.ws?.readyState !== WebSocket.OPEN) return;
+    this.ws.send(JSON.stringify({ type: "ping" }));
+    this.awaitReply(withinMs);
+  }
+
+  /** The live connection cannot be opened (a network that blocks it): requests may pass. */
+  private postHeld(): void {
+    for (const turn of this.outbox.turns()) if (!turn.stopped) void this.postTurn(turn);
+  }
+
   private attachWakeListeners(): void {
     if (this.detachWakeListeners || typeof window === "undefined") return;
-    const wake = () => this.reconnectNow();
+    const wake = () => {
+      if (this.ws?.readyState === WebSocket.OPEN) this.probe(REPLY_MS.wake);
+      else this.reconnectNow();
+    };
+    this.idleTimer = setInterval(() => {
+      if (Date.now() - this.lastHeardAt >= IDLE_MS) this.probe(REPLY_MS.idle);
+    }, IDLE_MS);
     window.addEventListener("online", wake);
     window.addEventListener("focus", wake);
     document.addEventListener("visibilitychange", wake);
@@ -373,10 +468,15 @@ export class MissionWebSocket {
       window.removeEventListener("online", wake);
       window.removeEventListener("focus", wake);
       document.removeEventListener("visibilitychange", wake);
+      if (this.idleTimer) clearInterval(this.idleTimer);
+      this.idleTimer = null;
+      this.heard();
     };
   }
 
   private handleMessage(dataStr: string): void {
+    this.lastHeardAt = Date.now();
+    this.heard();
     let data: Record<string, unknown>;
     try {
       const parsed: unknown = JSON.parse(dataStr);
@@ -397,7 +497,9 @@ export class MissionWebSocket {
     }
     if (data.type === "pong") return;
     if (data.type === "ack") {
-      this.unackedTurns.taken(String(data.message_id ?? ""));
+      this.outbox.settle(String(data.message_id ?? ""));
+      // It had arrived before: what became of it since is in a new snapshot.
+      if (data.known === true) this.reopen();
       return;
     }
     if (data.type === "error") {
@@ -436,6 +538,9 @@ export class MissionWebSocket {
       seq ?? undefined
     );
     if (seq !== null) advanceCursor(this.sessionId, seq);
+    // A run that nobody may write in is open again once it ends: ask what this person may do now.
+    const isFinal = data.event_type === "status_changed" && (data.payload as EventPayload | undefined)?.final === true;
+    if (isFinal && useMissionStore.getState().readOnlyReason) this.reopen();
   }
 
   /**
@@ -459,21 +564,52 @@ export class MissionWebSocket {
   /** The server did not act on something this tab sent: say so, and take back what assumed it had. */
   private handleRefusal(frame: RefusalFrame): void {
     const store = useMissionStore.getState();
-    this.unackedTurns.taken(frame.message_id);
-    if (frame.code === "approval_unanswered" && frame.retry && this.answeredApproval?.action_id === frame.action_id) {
-      store.setActiveApproval(this.answeredApproval);
-    }
+    const text = frame.detail || "The server did not act on that request.";
     if (frame.code === "not_handled" && frame.frame === "resume" && this.isFillingGap) {
       // No replay will come for the missed events: a new connection starts from a snapshot.
       this.reopen();
       return;
     }
+    const turn = this.outbox.turn(frame.message_id ?? "");
+    if (turn) {
+      this.giveBack(turn, text);
+      return;
+    }
+    this.handleRefusedAnswer(frame);
     // Other background traffic (a resume, terminal keystrokes) is retried by itself.
     if (frame.code === "not_handled" && !NOTICED_FRAMES.has(frame.frame ?? "")) return;
-    const text = frame.detail || "The server did not act on that request.";
-    const notice =
-      frame.frame === "turn" ? { kind: "send_failed" as const, message: text } : { kind: "alert" as const, text };
-    this.addNotice(notice);
+    if (frame.frame === "turn") store.setIsExecuting(false);
+    this.addNotice(frame.frame === "turn" ? { kind: "send_failed", message: text } : { kind: "alert", text });
+  }
+
+  /** Shows the card of a refused answer again, unless nothing waits for one any more. */
+  private handleRefusedAnswer(frame: RefusalFrame): void {
+    const store = useMissionStore.getState();
+    const gateId = frame.action_id ?? frame.question_id;
+    // The refusal of a frame the server could not handle names its kind, not the gate.
+    const refused = gateId
+      ? [gateId]
+      : this.outbox.answers().flatMap(([id, held]) => (held.frame.type === frame.frame ? [id] : []));
+    for (const id of refused) {
+      this.outbox.settle(id);
+      if (frame.code === "approval_unanswered" && !frame.retry) store.closeGate(id);
+      else store.setGateAnswered(id, false);
+    }
+  }
+
+  /** Puts a message that was not sent back in the composer, or in the draft of its conversation. */
+  private giveBack(turn: HeldTurn, reason: string): void {
+    this.outbox.settle(turn.messageId);
+    const store = useMissionStore.getState();
+    if (activeMissionWebSocket !== this || store.session?.session_id !== this.sessionId) {
+      saveDraft(this.sessionId, [turn.content, loadDraft(this.sessionId)].filter(Boolean).join("\n\n"));
+      return;
+    }
+    store.giveBackMessage(turn, reason);
+    if (!turn.waits) {
+      store.setIsExecuting(false);
+      store.setIsReasoningActive(false);
+    }
   }
 
   private addNotice(notice: Parameters<typeof noticeEntry>[1]): void {
@@ -498,8 +634,15 @@ export class MissionWebSocket {
     if (frame.session && frame.session.session_id === this.sessionId) {
       store.setSession(frame.session);
     }
+    this.isSynced = true;
+    store.setReadOnlyReason(frame.read_only ?? null);
+    if (frame.running_turn?.status === "interrupted") {
+      store.setIsExecuting(true);
+      store.setStatusMessage("The server restarted. The work continues from where it stopped in a moment.");
+    }
     if (frame.running_turn && frame.running_turn.status === "running") {
       store.setIsExecuting(true);
+      store.setStatusMessage("");
       const binding = runningTurnBinding(frame);
       if (binding) store.setTurnBinding(binding);
       const startedAt = frame.running_turn.started_at;
@@ -507,17 +650,55 @@ export class MissionWebSocket {
         store.noteTurnProgress({ startedAt: startedAt * 1000, lastActivityAt: Date.now() });
       }
     }
-    this.syncedRunningTurn = Boolean(frame.running_turn);
     this.applySyncPlan(planSync(frame));
-    // A turn paused on a person before this tab connected: show the card it is waiting on.
-    if (frame.pending_approval) {
-      this.applyEvent("approval_required", frame.pending_approval, this.sessionId);
-    }
-    if (frame.pending_decision) {
-      this.applyEvent("decision_required", frame.pending_decision, this.sessionId);
-    }
+    // What a turn waits on, as the server has it: an answer given elsewhere closed its card, and
+    // one that several subagents ask for shows them all.
+    const approvals = frame.pending_approvals ?? (frame.pending_approval ? [frame.pending_approval] : []);
+    const decisions = frame.pending_decisions ?? (frame.pending_decision ? [frame.pending_decision] : []);
+    store.setGates(approvals.map(approvalFrom), decisions.map(decisionFrom));
+    this.sendHeldAgain(frame.session?.conversation_history ?? []);
     void this.loadPendingMessages();
     if (frame.running_turn?.status !== "running") void this.loadLeftRunning();
+  }
+
+  /** What this tab sent and the server never confirmed, sent again when the snapshot shows it did
+   *  not arrive: the connection that carried it, or the page, was gone too soon. */
+  private sendHeldAgain(history: NonNullable<SessionData["conversation_history"]>): void {
+    const store = useMissionStore.getState();
+    const arrived = new Set(history.map((message) => message.message_id));
+    for (const turn of this.outbox.turns()) {
+      if (arrived.has(turn.messageId)) {
+        this.outbox.settle(turn.messageId);
+      } else if (turn.stopped) {
+        this.giveBack(turn, STOPPED_FIRST);
+      } else if (Outbox.isStale(turn)) {
+        this.giveBack(turn, "the connection was lost before it was sent.");
+      } else {
+        this.showOwnTurn(turn);
+        void this.transmitTurn(turn);
+      }
+    }
+    const open = new Set([...store.approvals, ...store.decisions].map((g) => ("action_id" in g ? g.action_id : g.question_id)));
+    for (const [gateId, held] of this.outbox.answers()) {
+      if (open.has(gateId) && !Outbox.isStale(held)) {
+        store.setGateAnswered(gateId, true);
+        this.ws?.send(JSON.stringify(held.frame));
+      } else {
+        this.outbox.settle(gateId);
+      }
+    }
+  }
+
+  /** Shows a message not confirmed yet where it was before the page was read again. */
+  private showOwnTurn({ messageId, content, attachments, waits, frame }: HeldTurn): void {
+    const store = useMissionStore.getState();
+    if (waits) {
+      const delivery = frame.delivery === "queue" ? "queue" : "steer";
+      store.addPendingMessage({ messageId, content, delivery, attachments: attachments.map((a) => a.name) });
+      return;
+    }
+    store.appendOwnUserMessage({ messageId, content, attachments });
+    store.setIsExecuting(true);
   }
 
   /** The background subagents that outlived their turn: the Stop notice is not replayed, so a
@@ -542,6 +723,7 @@ export class MissionWebSocket {
     const sessionId = this.sessionId;
     const headers: Record<string, string> = {};
     if (this.token) headers["Authorization"] = `Bearer ${this.token}`;
+    const shownBefore = new Set(useMissionStore.getState().pendingMessages.map((m) => m.messageId));
     try {
       const res = await fetch(`/v1/sessions/${sessionId}/queued-messages`, { headers });
       if (!res.ok) return;
@@ -554,9 +736,13 @@ export class MissionWebSocket {
         delivery: m.delivery === "queue" ? ("queue" as const) : ("steer" as const),
         reason: m.reason ?? undefined,
       }));
-      // A message sent from this tab while the list was in flight is not in it yet: keep it.
+      // A message sent from this tab while the list was in flight, or still on its way, is not in
+      // it yet: keep it. Any other one was taken or withdrawn while this tab was away.
       const heldIds = new Set(held.map((m) => m.messageId));
-      store.setPendingMessages([...held, ...store.pendingMessages.filter((m) => !heldIds.has(m.messageId))]);
+      const onItsWay = store.pendingMessages.filter(
+        ({ messageId: id }) => !heldIds.has(id) && (!shownBefore.has(id) || this.outbox.turn(id) !== undefined)
+      );
+      store.setPendingMessages([...held, ...onItsWay]);
     } catch {
       // Pending messages are shown again by the next sync; nothing else depends on them.
     }
@@ -570,71 +756,60 @@ export class MissionWebSocket {
   private applySyncPlan(plan: SyncPlan): void {
     this.textCoveredThrough = plan.textCoveredThrough;
     if (plan.rewindCursorTo !== null) rewindCursor(this.sessionId, plan.rewindCursorTo);
-    if (plan.runningTurn && Array.isArray(plan.runningTurn.steps)) {
-      const store = useMissionStore.getState();
-      const existingToolIds = new Set(
-        store.flightLog.map((l) => l.toolCall?.id).filter(Boolean)
-      );
-      for (const step of plan.runningTurn.steps) {
-        if (step.id && existingToolIds.has(step.id)) continue;
-        const stepTs = formatEventTime(
-          step.created_at ?? (plan.runningTurn.started_at ? plan.runningTurn.started_at * 1000 : null)
-        );
-        if (step.reasoning) {
-          store.appendFlightLog({
-            id: step.id ? `thought-${step.id}` : `thought-${Date.now()}-${Math.random()}`,
-            role: "AGENT",
-            content: "",
-            reasoning: step.reasoning,
-            timestamp: stepTs,
-            isPersisted: true,
-          });
-        }
-        if (step.preface) {
-          store.appendFlightLog({
-            id: step.id ? `preface-${step.id}` : `preface-${Date.now()}-${Math.random()}`,
-            role: "AGENT",
-            content: step.preface,
-            timestamp: stepTs,
-            isPersisted: true,
-          });
-        }
-        store.appendFlightLog({
-          id: step.id ? `tool-${step.id}` : `tool-${Date.now()}-${Math.random()}`,
-          role: "CODER",
-          content: `Executing tool: ${step.name}`,
-          timestamp: stepTs,
-          toolCall: {
-            id: step.id,
-            name: step.name,
-            arguments: step.arguments,
-            status: step.status === "error" ? "error" : "success",
-            result: typeof step.result === "string" ? step.result : JSON.stringify(step.result, null, 2),
-            duration_ms: step.duration_ms,
-            created_at: step.created_at,
-            cwd: step.cwd,
-          },
-        });
-      }
-      if (plan.runningTurn.current_reasoning) {
-        store.appendReasoning(plan.runningTurn.current_reasoning);
-        store.setIsReasoningActive(true);
-      }
-      if (plan.runningTurn.current_text) store.updateLastAgentLog(plan.runningTurn.current_text);
+    const store = useMissionStore.getState();
+    for (const item of plan.settled) {
+      if ("step" in item) this.showRecordedStep(item.step, plan.runningTurn?.started_at);
+      else this.applyMissedEvent(item.event);
     }
-    for (const event of selectUnseenEvents(plan.events, readCursor(this.sessionId))) {
-      this.applyEvent(
-        event.event_type,
-        event.payload || {},
-        event.session_id || this.sessionId,
-        event.timestamp_ms,
-        typeof event.seq === "number" ? event.seq : undefined
-      );
-      if (typeof event.seq === "number") advanceCursor(this.sessionId, event.seq);
+    this.flushDeltas();
+    if (plan.runningTurn?.current_reasoning) {
+      store.appendReasoning(plan.runningTurn.current_reasoning);
+      store.setIsReasoningActive(true);
     }
+    if (plan.runningTurn?.current_text) store.updateLastAgentLog(plan.runningTurn.current_text);
+    for (const event of selectUnseenEvents(plan.events, readCursor(this.sessionId))) this.applyMissedEvent(event);
     // The catch-up is applied as a whole, not a frame later.
     this.flushDeltas();
-    if (plan.continueFrom !== null) adoptCursor(this.sessionId, plan.continueFrom);
+    // Exactly there, backwards too: a server that restarted counts its events from the start.
+    if (plan.continueFrom !== null) rewindCursor(this.sessionId, plan.continueFrom);
+  }
+
+  private applyMissedEvent(event: TelemetryFrame): void {
+    this.applyEvent(
+      event.event_type,
+      event.payload || {},
+      event.session_id || this.sessionId,
+      event.timestamp_ms,
+      typeof event.seq === "number" ? event.seq : undefined
+    );
+    if (typeof event.seq === "number") advanceCursor(this.sessionId, event.seq);
+  }
+
+  /** Adds one finished step of the running turn: its thought, what it said first, and its call. */
+  private showRecordedStep(step: RunningTurnData["steps"][number], turnStartedAt?: number): void {
+    const store = useMissionStore.getState();
+    if (step.id && store.flightLog.some((entry) => entry.toolCall?.id === step.id)) return;
+    const timestamp = formatEventTime(step.created_at ?? (turnStartedAt ? turnStartedAt * 1000 : null));
+    const key = step.id || `${Date.now()}-${Math.random()}`;
+    const said = { role: "AGENT" as const, timestamp, isPersisted: true };
+    if (step.reasoning) store.appendFlightLog({ ...said, id: `thought-${key}`, content: "", reasoning: step.reasoning });
+    if (step.preface) store.appendFlightLog({ ...said, id: `preface-${key}`, content: step.preface });
+    store.appendFlightLog({
+      id: `tool-${key}`,
+      role: "CODER",
+      content: `Executing tool: ${step.name}`,
+      timestamp,
+      toolCall: {
+        id: step.id,
+        name: step.name,
+        arguments: step.arguments,
+        status: step.status === "error" ? "error" : "success",
+        result: typeof step.result === "string" ? step.result : JSON.stringify(step.result, null, 2),
+        duration_ms: step.duration_ms,
+        created_at: step.created_at,
+        cwd: step.cwd,
+      },
+    });
   }
 
   /** Applies a `replay` frame's events in order, exactly once, then resumes live delivery. */
@@ -644,26 +819,15 @@ export class MissionWebSocket {
     if (frame.continuous === false) {
       if (fillingGap) {
         this.reopen();
-      } else if (this.syncedRunningTurn) {
-        // This connection's snapshot is newer than what the server can replay, and the session
-        // record does not hold the running turn: rebuilding from it would blank the turn.
-        if (typeof frame.last_seq === "number") adoptCursor(this.sessionId, frame.last_seq);
-      } else {
+      } else if (!this.isSynced) {
+        // (With a snapshot, this connection has what came before it, and every event after.)
         void this.resyncFromSnapshot(frame.last_seq ?? null);
       }
       return;
     }
     const events = Array.isArray(frame.events) ? frame.events : [];
     for (const event of selectUnseenEvents(events, readCursor(this.sessionId))) {
-      if (isCoveredText(event, this.textCoveredThrough)) continue;
-      this.applyEvent(
-        event.event_type,
-        event.payload || {},
-        event.session_id || this.sessionId,
-        event.timestamp_ms,
-        typeof event.seq === "number" ? event.seq : undefined
-      );
-      if (typeof event.seq === "number") advanceCursor(this.sessionId, event.seq);
+      if (!isCoveredText(event, this.textCoveredThrough)) this.applyMissedEvent(event);
     }
     // Everything through `last_seq` is now accounted for, so a gap is never asked for twice.
     if (fillingGap && typeof frame.last_seq === "number") advanceCursor(this.sessionId, frame.last_seq);
@@ -787,7 +951,7 @@ export class MissionWebSocket {
     switch (eventType) {
       case "status_changed": {
         const rawStatus = (payload.status || payload.state || "").toLowerCase();
-        const message = payload.message || payload.error || rawStatus || "";
+        const message = payload.message || payload.error || (UNWORDED_STATES[rawStatus] ?? rawStatus);
         store.setStatusMessage(message);
 
         if (typeof payload.context_tokens === "number" && typeof payload.context_limit === "number") {
@@ -826,8 +990,7 @@ export class MissionWebSocket {
           store.setIsReasoningActive(false);
           // A turn that ended (answered, failed, cancelled, or waiting) waits for nobody any more, so a
           // question or approval card left on screen would answer nothing.
-          store.setActiveDecision(null);
-          store.setActiveApproval(null);
+          store.closeAllGates();
 
           if (Array.isArray(payload.background_subagents)) {
             noticeLeftRunning(payload.background_subagents, `left-${eventKey}`, eventTime);
@@ -1112,44 +1275,28 @@ export class MissionWebSocket {
         break;
       }
 
-      case "decision_required": {
-        const question: DecisionQuestion = {
-          question_id: payload.question_id || "",
-          question_text: payload.question_text || "",
-          options: payload.options || [],
-          is_multi_select: payload.is_multi_select || false,
-          default_recommended_option: payload.default_recommended_option,
-          answerer_user_id: typeof payload.answerer_user_id === "string" ? payload.answerer_user_id : undefined,
-          subagent_role: payload.subagent_role,
-        };
-        store.setActiveDecision(question);
+      case "decision_required":
+        store.openDecision(decisionFrom(payload));
         break;
-      }
+
+      case "approval_required":
+        store.openApproval(approvalFrom(payload));
+        break;
 
       case "decision_submitted":
-        store.setActiveDecision(null);
-        store.setActiveApproval(null);
+        this.closeGate(payload.question_id);
         break;
 
-      case "approval_required": {
-        const remember = Array.isArray(payload.remember_options)
-          ? payload.remember_options.filter((o): o is ApprovalRememberScope => o === "session" || o === "repository")
-          : [];
-        store.setActiveApproval({
-          action_id: payload.action_id || "",
-          action_type: payload.action_type || "action",
-          description: payload.command_or_path || payload.description || "",
-          risk_level: payload.risk_level || "medium",
-          tool: typeof payload.tool === "string" ? payload.tool : undefined,
-          arguments: payload.arguments,
-          diff: typeof payload.diff === "string" ? payload.diff : undefined,
-          repository: typeof payload.repository === "string" ? payload.repository : undefined,
-          remember_options: remember,
-          approver_user_id: typeof payload.approver_user_id === "string" ? payload.approver_user_id : undefined,
-          subagent_role: payload.subagent_role,
-        });
+      case "approval_decided":
+        this.closeGate(payload.action_id);
         break;
-      }
+
+      case "plan_decided":
+        this.closeGate(payload.action_id);
+        if (typeof payload.permission_mode === "string" && payload.permission_mode) {
+          store.adoptPermissionMode(payload.permission_mode as PermissionMode);
+        }
+        break;
 
       case "plan_updated":
         store.setChecklist(Array.isArray(payload.tasks) ? payload.tasks : []);
@@ -1294,7 +1441,7 @@ export class MissionWebSocket {
       }
 
       case "message_pending": {
-        this.unackedTurns.taken(payload.message_id);
+        this.outbox.settle(payload.message_id);
         if (typeof payload.message_id === "string" && typeof payload.content === "string") {
           store.addPendingMessage({
             messageId: payload.message_id,
@@ -1312,7 +1459,7 @@ export class MissionWebSocket {
       }
 
       case "user_message": {
-        this.unackedTurns.taken(payload.message_id);
+        this.outbox.settle(payload.message_id);
         const content = payload.content;
         // Taken by a turn: it leaves the pending list and enters the conversation here.
         if (typeof payload.message_id === "string") store.removePendingMessage(payload.message_id);
@@ -1335,6 +1482,7 @@ export class MissionWebSocket {
 
   /** Withdraw a message sent during a turn that no turn has taken yet. */
   public cancelPendingMessage(messageId: string): void {
+    this.outbox.settle(messageId);
     useMissionStore.getState().removePendingMessage(messageId);
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify({ type: "cancel_message", message_id: messageId }));
@@ -1351,94 +1499,118 @@ export class MissionWebSocket {
   public async sendTurn(
     content: string,
     model?: string,
-    messageId?: string,
+    messageId: string = newMessageId(),
     attachmentIds?: string[],
     delivery: "steer" | "queue" = "steer",
     reasoningEffort?: string
   ): Promise<void> {
     const store = useMissionStore.getState();
+    const waits = store.pendingMessages.some((m) => m.messageId === messageId);
     store.setIsExecuting(true);
-    const ids = attachmentIds && attachmentIds.length > 0 ? attachmentIds : undefined;
     // The turn names its own agent (or a raw model): the selection it was sent with answers,
     // even if the session's stored selection is updated a moment later.
     const choice =
       store.inferenceMode === "direct"
-        ? { mode: "direct" as const }
-        : { mode: "agent" as const, agent_id: store.activeAgent?.id };
+        ? { mode: "direct" as const, model: model ?? store.selectedModel }
+        : { mode: "agent" as const, model, agent_id: store.activeAgent?.id };
+    this.outbox.keepTurn({
+      messageId,
+      content,
+      attachments: store.pendingSelfPrompts.find((p) => p.messageId === messageId)?.attachments ?? this.staged(attachmentIds),
+      waits,
+      at: Date.now(),
+      frame: {
+        type: "turn",
+        content,
+        message_id: messageId,
+        attachment_ids: attachmentIds?.length ? attachmentIds : undefined,
+        delivery,
+        reasoning_effort: reasoningEffort,
+        ...choice,
+      },
+    });
+    // A supervision mode chosen just before is the one this message runs under.
+    await choicesSaved();
+    const held = this.outbox.turn(messageId);
+    if (held) await this.transmitTurn(held);
+  }
 
-    // If WebSocket is currently connecting, await briefly for handshake before falling back
-    if (this.ws && this.ws.readyState === WebSocket.CONNECTING) {
-      await new Promise<void>((resolve) => {
-        const timeout = setTimeout(resolve, 2000);
-        const check = () => {
-          if (!this.ws || this.ws.readyState !== WebSocket.CONNECTING) {
-            clearTimeout(timeout);
-            resolve();
-          } else {
-            setTimeout(check, 50);
-          }
-        };
-        check();
-      });
+  /** The files of a message that waits, as the composer had them. */
+  private staged(attachmentIds: string[] = []): AttachmentInfo[] {
+    return useMissionStore.getState().pendingAttachments.filter((a) => attachmentIds.includes(a.attachmentId));
+  }
+
+  /** Sends a held message once on this connection. One still opening sends it after its snapshot,
+   *  and without a connection it goes as a request. */
+  private async transmitTurn(turn: HeldTurn): Promise<void> {
+    if (this.sentHere.has(turn.messageId)) return;
+    if (this.ws?.readyState === WebSocket.OPEN) {
+      this.sentHere.add(turn.messageId);
+      this.outbox.keepTurn({ ...turn, sent: true });
+      this.ws.send(JSON.stringify(turn.frame));
+      this.probe(REPLY_MS.sent);
+    } else if (this.ws?.readyState !== WebSocket.CONNECTING) {
+      await this.postTurn(turn);
     }
+  }
 
-    // If WebSocket is open and ready, transmit through WebSocket frame
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-      try {
-        const turn = JSON.stringify({
-          type: "turn",
-          content,
-          model,
-          message_id: messageId,
-          attachment_ids: ids,
-          delivery,
-          reasoning_effort: reasoningEffort,
-          ...choice,
-        });
-        this.unackedTurns.remember(messageId, turn);
-        this.ws.send(turn);
-        return;
-      } catch (err) {
-        console.warn("[MissionWebSocket] Failed to send via socket, falling back to HTTP:", err);
-      }
-    }
-
-    // HTTP fallback / universal guarantee: dispatch turn via /v1/sessions/:id/turns
+  /** Sends a held message as a request. Not reaching the server keeps it for the next connection;
+   *  a refusal gives it back, with the reason. */
+  private async postTurn(turn: HeldTurn): Promise<void> {
+    const { messageId, frame } = turn;
+    if (this.posting.has(messageId)) return;
+    this.posting.add(messageId);
     try {
-      const headers: Record<string, string> = { "Content-Type": "application/json" };
-      if (this.token) {
-        headers["Authorization"] = `Bearer ${this.token}`;
-      }
       const res = await fetch(`/v1/sessions/${this.sessionId}/turns`, {
         method: "POST",
-        headers,
-        body: JSON.stringify({
-          prompt: content,
-          model,
-          message_id: messageId,
-          attachment_ids: ids,
-          delivery,
-          reasoning_effort: reasoningEffort,
-          ...choice,
-        }),
+        headers: this.requestHeaders(),
+        body: JSON.stringify({ ...frame, type: undefined, content: undefined, prompt: frame.content }),
+        signal: AbortSignal.timeout(REACH_MS),
       });
-      if (!res.ok) {
-        const errorText = await res.text();
-        throw new Error(`HTTP ${res.status}: ${errorText || res.statusText}`);
-      }
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : String(err);
-      store.setIsExecuting(false);
-      store.setIsReasoningActive(false);
-      store.setStatusMessage(`Failed to dispatch message: ${msg}`);
-      store.appendFlightLog(
-        noticeEntry(`err-send-${Date.now()}`, { kind: "send_failed", message: msg }, new Date().toLocaleTimeString())
-      );
+      if (res.ok) this.outbox.settle(messageId);
+      else if (![502, 503, 504].includes(res.status)) {
+        this.giveBack(turn, await detailOf(res, `the server answered with an error (${res.status}).`));
+        return;
+      } else this.keepForLater(messageId);
+    } catch {
+      this.keepForLater(messageId);
+    } finally {
+      this.posting.delete(messageId);
+    }
+  }
+
+  private keepForLater(messageId: string): void {
+    const held = this.outbox.turn(messageId);
+    if (held?.stopped) {
+      this.giveBack(held, STOPPED_FIRST);
+      return;
+    }
+    if (activeMissionWebSocket !== this) return;
+    useMissionStore.getState().setStatusMessage("Not connected: your message is sent when the connection is back.");
+  }
+
+  private requestHeaders(): Record<string, string> {
+    return {
+      "Content-Type": "application/json",
+      ...(this.token ? { Authorization: `Bearer ${this.token}` } : {}),
+    };
+  }
+
+  /** A Stop ends the turn, not what waits for after it: the server keeps those messages, so they
+   *  are still sent. One that was to start the turn goes back to the composer, as soon as it is
+   *  known not to have arrived. */
+  private stopHeld(): void {
+    this.outbox.forgetAnswers();
+    for (const turn of this.outbox.turns()) {
+      if (turn.waits) continue;
+      const stopped = { ...turn, stopped: true };
+      if (turn.sent || this.posting.has(turn.messageId)) this.outbox.keepTurn(stopped);
+      else this.giveBack(stopped, STOPPED_FIRST);
     }
   }
 
   public async cancelTurn(): Promise<void> {
-    this.unackedTurns.clear();
+    this.stopHeld();
     const store = useMissionStore.getState();
     store.setIsExecuting(false);
     store.setIsReasoningActive(false);
@@ -1467,8 +1639,8 @@ export class MissionWebSocket {
     }
   }
 
-  public answerQuestion(questionId: string, selectedOptions: string[], customText?: string): boolean {
-    return this.sendAnswer({
+  public answerQuestion(questionId: string, selectedOptions: string[], customText?: string): void {
+    void this.sendAnswer(questionId, "questions", {
       type: "answer_question",
       question_id: questionId,
       selected_options: selectedOptions,
@@ -1477,9 +1649,8 @@ export class MissionWebSocket {
   }
 
   /** Answer an approval; ``remember`` saves a "yes" for the session or the repository. */
-  public submitApproval(actionId: string, approved: boolean, remember?: ApprovalRememberScope): boolean {
-    this.answeredApproval = useMissionStore.getState().activeApproval;
-    return this.sendAnswer({
+  public submitApproval(actionId: string, approved: boolean, remember?: ApprovalRememberScope): void {
+    void this.sendAnswer(actionId, "approvals", {
       type: "approval",
       action_id: actionId,
       approved,
@@ -1487,14 +1658,40 @@ export class MissionWebSocket {
     });
   }
 
-  /** False, and said in the conversation, when there is no connection to send the answer on. */
-  private sendAnswer(frame: Record<string, unknown>): boolean {
-    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+  /** The gate is settled: its answer is not to be sent again. */
+  private closeGate(gateId: string | undefined): void {
+    if (!gateId) return;
+    this.outbox.settle(gateId);
+    useMissionStore.getState().closeGate(gateId);
+  }
+
+  /** Its card goes away at once, and comes back if the answer is refused or cannot be sent. */
+  private async sendAnswer(gateId: string, route: "approvals" | "questions", frame: Record<string, unknown>): Promise<void> {
+    const store = useMissionStore.getState();
+    store.setGateAnswered(gateId, true);
+    if (this.ws?.readyState === WebSocket.OPEN) {
+      this.outbox.keepAnswer(gateId, frame);
       this.ws.send(JSON.stringify(frame));
-      return true;
+      this.probe(REPLY_MS.sent);
+      return;
     }
-    this.addNotice({ kind: "alert", text: "Not connected: your answer was not sent. Try again in a moment." });
-    return false;
+    const res = await fetch(`/v1/sessions/${this.sessionId}/${route}/${encodeURIComponent(gateId)}`, {
+      method: "POST",
+      headers: this.requestHeaders(),
+      body: JSON.stringify(frame),
+      signal: AbortSignal.timeout(REACH_MS),
+    }).catch(() => null);
+    if (activeMissionWebSocket !== this) return;
+    if (res?.ok) {
+      store.closeGate(gateId);
+      return;
+    }
+    store.setGateAnswered(gateId, false);
+    const unreachable = !res || [502, 503, 504].includes(res.status);
+    const text = unreachable
+      ? "Not connected: your answer was not sent. Try again in a moment."
+      : await detailOf(res, "Your answer was not taken.");
+    this.addNotice({ kind: "alert", text });
   }
 
   public sendTerminalInput(data: string): void {

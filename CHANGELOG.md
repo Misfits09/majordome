@@ -18,8 +18,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `git`:
 - `helm`: `MAJORDOME_DB_POOL_SIZE`, `MAJORDOME_DB_MAX_OVERFLOW` and `MAJORDOME_DB_COMMAND_TIMEOUT_SECONDS` size the API's database pools and end a query the server never answers (after two minutes by default; `0`: never). The production guide says how many connections a replica uses.
 
-### Changed
-
 ### Fixed
 - `api`: turns that wait for a person no longer hold a database connection each. A replica keeps all its session locks on one connection, so many open questions or approvals cannot stop new turns from starting; a turn that finds the database full or away starts once it answers.
 - `api`: the first requests after a database restart or failover no longer fail.
@@ -30,8 +28,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `web`: a page that follows a running turn asks for the session's cost once every eight seconds instead of twice, and the answer no longer reads the whole conversation. An update of a session is read once per server for all the open session lists.
 - `api`: checking who may use a session (each file of a preview, each panel, each incoming event) and changing its title, mode or sharing no longer read and write its whole conversation. The answers of `PATCH /v1/sessions/{id}`, `PATCH /v1/sessions/{id}/flags` and `POST /v1/sessions/{id}/share` leave the conversation out; read it with `GET /v1/sessions/{id}`.
 - `api`: the session list no longer sends the agent's plan and progress files with each session, only what a list shows; no answer of the API holds those two files.
-
-### Security
+- A conversation created twice by a slow or lost answer is made once: `POST /v1/sessions` takes a `message_id`, and sending the request again returns the same conversation.
+- Sending the same words again after an interrupted turn counts as a turn of its own, so Edit and Rewind no longer refuse until the page is reloaded.
+- A message made only of files is taken by the API and the live connection, instead of being dropped.
+- When several approvals or questions wait at once, all of them are kept: answering one no longer hides the others and leaves the turn hanging.
+- A message or an answer sent as the connection drops is kept by the page, across a reload too, and sent again until the server has it, once. The page notices within seconds that a connection went silent.
+- Stop pressed while disconnected puts a message that was not sent back in the composer; queued messages are still sent.
+- The composer shows the supervision mode a plan was approved in.
+- A message that was refused goes back in the composer with its files and the reason; one sent without a live connection goes out as an ordinary request.
+- Someone who can only read a conversation sees why beside a disabled composer, and a page whose sign-in ended or whose access was withdrawn says so, with a way back, instead of "Reconnecting…".
+- A question chooses only what the agent recommends in advance, and your own answer no longer carries an option you did not choose.
+- A refused change of agent, model, supervision mode or reasoning effort is taken back with the reason. A collaborator can change the agent and model of a shared conversation.
+- The reasoning effort chosen before the first message applies to it.
+- Reloading during an answer keeps the order of what came before it, and a conversation whose server restarted says that the work goes on.
+- An approval answered in Slack, in another tab or through the API leaves every other screen at once (`approval_decided` event), and does not come back after a reload.
 
 ## [0.20.0] - 2026-12-29
 

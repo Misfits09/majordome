@@ -11,10 +11,15 @@ import type { RunningTurnData, SyncFrame, TelemetryFrame } from "../types/missio
  * a reconnect): the second would otherwise skip events the first applied to a transcript that
  * no longer exists.
  */
+export type SettledItem = { step: RunningTurnData["steps"][number] } | { event: TelemetryFrame };
+
 export interface SyncPlan {
   /** Rewind the cursor to this sequence (0 clears it) before applying `events`. */
   rewindCursorTo: number | null;
-  /** Events to apply on top of the snapshot, ascending. */
+  /** What the running turn did before the text it is writing now: its recorded steps and the
+   * events between them (a delegation, a message of the person), in the order they happened. */
+  settled: SettledItem[];
+  /** Events to apply on top of that, ascending. */
   events: TelemetryFrame[];
   /** The sequence the stream continues from once `events` are applied. */
   continueFrom: number | null;
@@ -47,41 +52,43 @@ export function isCoveredText(event: Pick<TelemetryFrame, "event_type" | "seq">,
 }
 
 /**
- * The catch-up minus what the running turn's snapshot already shows. The catch-up starts where
- * the turn began, so without this every finished step would render twice: once from its record
- * and once rebuilt from its replayed tool and token events. Completions stay: applying one again
- * is harmless and clears the call's live output.
+ * The catch-up, with each finished step in the place of the call it records, split where the
+ * running turn's snapshot ends. The catch-up starts where the turn began, so without this every
+ * finished step would render twice, and what happened between two steps after the answer. A step
+ * whose call is no longer among the retained events is older than all of them. Completions stay:
+ * applying one again is harmless and clears the call's live output.
  */
-function eventsNotInSnapshot(events: TelemetryFrame[], runningTurn: RunningTurnData | null): TelemetryFrame[] {
-  if (!runningTurn) return events;
-  const recordedIds = new Set((runningTurn.steps ?? []).map((step) => step.id).filter(Boolean));
-  const covered = textCoveredThrough(runningTurn);
-  return events.filter((event) => {
-    if (event.event_type === "tool_started") return !recordedIds.has(String(event.payload?.id ?? ""));
-    return !isCoveredText(event, covered);
-  });
+function inOrder(events: TelemetryFrame[], runningTurn: RunningTurnData | null): Pick<SyncPlan, "settled" | "events"> {
+  if (!runningTurn) return { settled: [], events };
+  const steps = runningTurn.steps ?? [];
+  const covered = textCoveredThrough(runningTurn) ?? 0;
+  const startedCall = (event: TelemetryFrame) =>
+    event.event_type === "tool_started" ? steps.find((step) => step.id && step.id === event.payload?.id) : undefined;
+  const placed = new Set(events.map(startedCall));
+  const settled: SettledItem[] = steps.filter((step) => !placed.has(step)).map((step) => ({ step }));
+  const later: TelemetryFrame[] = [];
+  for (const event of events) {
+    const step = startedCall(event);
+    if (step) settled.push({ step });
+    else if ((event.seq ?? 0) > covered) later.push(event);
+    else if (!isCoveredText(event, covered)) settled.push({ event });
+  }
+  return { settled, events: later };
 }
 
 export function planSync(frame: SyncFrame): SyncPlan {
-  const lastSeq = typeof frame.last_seq === "number" ? frame.last_seq : null;
   const runningTurn = frame.running_turn ?? null;
-  if (frame.catch_up) {
-    const ordered = [...frame.catch_up.events].sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
-    return {
-      rewindCursorTo: frame.catch_up.from_seq,
-      events: eventsNotInSnapshot(ordered, runningTurn),
-      continueFrom: lastSeq,
-      runningTurn,
-      textCoveredThrough: textCoveredThrough(runningTurn),
-    };
-  }
-  // An idle session's snapshot is complete through `last_seq`: the record holds every answer
-  // published before it. A resuming tab adopts that mark too, so the replay that follows
-  // skips events the record already covers instead of appending them a second time.
+  // The mode a plan was approved in is in the record, with any the person chose since.
+  const recordSeq = frame.catch_up?.record_seq ?? Infinity;
+  const isOlderChoice = (event: TelemetryFrame) => event.event_type === "plan_decided" && (event.seq ?? 0) <= recordSeq;
+  const caughtUp = (frame.catch_up?.events ?? []).filter((event) => !isOlderChoice(event)).sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
   return {
-    rewindCursorTo: null,
-    events: [],
-    continueFrom: lastSeq,
+    rewindCursorTo: frame.catch_up ? frame.catch_up.from_seq : null,
+    ...inOrder(caughtUp, runningTurn),
+    // An idle session's snapshot is complete through `last_seq`: the record holds every answer
+    // published before it. A resuming tab adopts that mark too, so the replay that follows
+    // skips events the record already covers instead of appending them a second time.
+    continueFrom: typeof frame.last_seq === "number" ? frame.last_seq : null,
     runningTurn,
     textCoveredThrough: textCoveredThrough(runningTurn),
   };

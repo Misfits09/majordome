@@ -117,7 +117,7 @@ class HumanGates(DecisionGateManager):
         reply = await self.ask(session_id, queue, question, asker=_asker())
         if stop is not None and stop.stopped:
             return None
-        await self._resume(session_id, queue)
+        await self._resume(session_id, queue, {"question_id": question.question_id})
         return reply
 
     async def approval_of(
@@ -154,11 +154,11 @@ class HumanGates(DecisionGateManager):
             answered = True
         finally:
             approved = self.forget_approval(action_id)
-            queue.put_nowait(gate_settled(session_id, action_id, answered))
+            queue.put_nowait(gate_settled(session_id, action_id, answered, approved=approved))
 
         if stop is not None and stop.stopped:
             return "Approval aborted: execution was cancelled by the user."
-        await self._resume(session_id, queue)
+        await self._resume(session_id, queue, {"action_id": action_id})
         if approved:
             return f"{APPROVAL_GRANTED_PREFIX}: proceed with '{action_type}'."
         return (
@@ -172,10 +172,10 @@ class HumanGates(DecisionGateManager):
         state = OrchestratorState.PAUSED_FOR_INPUT.value
         await self._put(session_id, queue, "status", {"state": state, **gate})
 
-    async def _resume(self, session_id: str, queue: EventQueue) -> None:
+    async def _resume(self, session_id: str, queue: EventQueue, gate: dict[str, str]) -> None:
         state = OrchestratorState.RUNNING.value
         self._states[session_id] = state
-        await self._put(session_id, queue, "status", {"state": state})
+        await self._put(session_id, queue, "status", {"state": state, **gate})
 
     @staticmethod
     async def _put(

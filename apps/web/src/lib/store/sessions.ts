@@ -7,7 +7,8 @@ import type {
   PermissionMode,
   SessionData,
 } from "../../types/mission";
-import { convertHistoryToFlightLogs, usableDefaultAgent } from "./helpers";
+import { NO_GATES } from "./gates";
+import { convertHistoryToFlightLogs, ownPromptEntry, unrecordedPrompts, usableDefaultAgent } from "./helpers";
 import { hearUpdate, readSessions, withUpdate } from "./listing";
 import type { MissionStore, SessionsScope, SessionsSlice, SessionsView } from "./types";
 
@@ -20,34 +21,49 @@ function listingParams(scope: SessionsScope, view: SessionsView): URLSearchParam
   return new URLSearchParams({ limit: "50", scope, view: scope === "organization" ? "all" : view });
 }
 
-interface FirstTurn {
-  prompt: string;
-  /** Only in direct mode: an agent's model is the server's to decide. */
-  model?: string;
-  agentId: string;
-  mode: string;
+/** The server answered that it would not: a failure to hear from it leaves open whether it did. */
+class Refused extends Error {}
+
+/**
+ * Posts something the server takes once for its `message_id`. An answer that is slow or lost says
+ * nothing of what became of the request, so it is asked again before calling it a failure.
+ */
+async function postOnce(url: string, body: Record<string, unknown>): Promise<Response> {
+  const post = () =>
+    fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      signal: AbortSignal.timeout(15_000),
+      body: JSON.stringify(body),
+    });
+  const res = await post().catch(post).catch(() => {
+    throw new Error("the server did not answer. Sending it again does not start it twice.");
+  });
+  if (res.ok) return res;
+  const reason =
+    res.status === 401
+      ? "you are signed out. Sign in again."
+      : await detailOf(res, `the server answered with an error (${res.status}).`);
+  // An error of the server, or of what stands before it, does not say that nothing was started.
+  throw res.status < 500 ? new Refused(reason) : new Error(reason);
 }
 
 /** Upload the files chosen before the session existed, then start its first turn with them. */
-async function startFirstTurnWithFiles(sessionId: string, files: File[], turn: FirstTurn): Promise<void> {
+async function startFirstTurnWithFiles(sessionId: string, files: File[], turn: Record<string, unknown>): Promise<void> {
+  let keepsSession = false;
   try {
     const uploaded = await Promise.all(files.map((file) => postAttachment(sessionId, file)));
-    const res = await fetch(`/v1/sessions/${sessionId}/turns`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      signal: AbortSignal.timeout(8000),
-      body: JSON.stringify({
-        prompt: turn.prompt,
-        model: turn.model,
-        agent_id: turn.agentId,
-        mode: turn.mode,
-        attachment_ids: uploaded.map((item) => item.attachment_id),
-      }),
+    await postOnce(`/v1/sessions/${sessionId}/turns`, {
+      ...turn,
+      attachment_ids: uploaded.map((item) => item.attachment_id),
+    }).catch((err: unknown) => {
+      // The turn may be running: the conversation stays, and sending again finds it.
+      if (!(err instanceof Refused)) keepsSession = true;
+      throw err;
     });
-    if (!res.ok) throw new Error((await res.text()) || `HTTP ${res.status}`);
   } catch (err) {
     // The empty session would otherwise stay in the list with nothing in it.
-    void fetch(`/v1/sessions/${sessionId}`, { method: "DELETE" }).catch(() => {});
+    if (!keepsSession) await fetch(`/v1/sessions/${sessionId}`, { method: "DELETE" }).catch(() => {});
     throw err;
   }
 }
@@ -166,8 +182,10 @@ export const createSessionsSlice: StateCreator<MissionStore, [], [], SessionsSli
     const initialLogs = convertHistoryToFlightLogs(history, session.session_id, startIndex);
 
     // A pending human gate must survive re-hydration of the *same* session
-    // (reconnect sync / snapshot refetch); only switching sessions clears it.
+    // (reconnect sync / snapshot refetch); only switching sessions clears it. So must a message
+    // sent here that the record was read too early to hold.
     const sessionChanged = get().session?.session_id !== session.session_id;
+    const ownPrompts = sessionChanged ? [] : unrecordedPrompts(get().pendingSelfPrompts, history);
 
     set({
       session,
@@ -176,7 +194,7 @@ export const createSessionsSlice: StateCreator<MissionStore, [], [], SessionsSli
       inferenceMode: mode,
       activeAgent: targetAgent || get().activeAgent,
       selectedModel: mode === "agent" && targetAgent?.model ? targetAgent.model : targetModel,
-      flightLog: initialLogs,
+      flightLog: [...initialLogs, ...ownPrompts.map(ownPromptEntry)],
       reasoningStream: "",
       isReasoningActive: false,
       isExecuting: false,
@@ -184,12 +202,12 @@ export const createSessionsSlice: StateCreator<MissionStore, [], [], SessionsSli
       historyStartIndex: startIndex,
       historyUserTurnsBefore: session.user_turns_before ?? 0,
       turnBinding: sessionChanged ? null : get().turnBinding,
-      activeDecision: sessionChanged ? null : get().activeDecision,
-      activeApproval: sessionChanged ? null : get().activeApproval,
+      ...(sessionChanged ? { ...NO_GATES, readOnlyReason: null } : {}),
       // A reconnect re-hydrates the same session, so a discontinuity recorded for it
       // must survive; switching sessions starts from a fresh, complete snapshot.
       isStreamContinuous: sessionChanged ? true : get().isStreamContinuous,
-      pendingSelfPrompts: sessionChanged ? [] : get().pendingSelfPrompts,
+      pendingSelfPrompts: ownPrompts,
+      pendingMessages: sessionChanged ? [] : get().pendingMessages,
       pendingAttachments: sessionChanged ? [] : get().pendingAttachments,
       attachmentError: sessionChanged ? null : get().attachmentError,
       // Per-session ephemeral state: reset on switch
@@ -391,8 +409,9 @@ export const createSessionsSlice: StateCreator<MissionStore, [], [], SessionsSli
       reasoningStream: "",
       isReasoningActive: false,
       isExecuting: false,
-      activeDecision: null,
-      activeApproval: null,
+      ...NO_GATES,
+      readOnlyReason: null,
+      pendingMessages: [],
       checklist: [],
       suggestedFollowup: null,
       statusMessage: "System Ready. Standing by for instructions.",
@@ -406,86 +425,76 @@ export const createSessionsSlice: StateCreator<MissionStore, [], [], SessionsSli
     const cleanPrompt = prompt.trim();
     const promptMessageId = messageId || newMessageId();
     const rawModel = get().inferenceMode === "direct" ? model || get().selectedModel : undefined;
+    const effort = get().session?.metadata?.reasoning_effort;
+    // What both the creation and a first turn sent after it say.
+    const choices = { agent_id: targetAgentId, mode: get().inferenceMode, ...(rawModel ? { model: rawModel } : {}) };
     set({ isExecuting: true, statusMessage: "Initializing mission session and dispatching..." });
     try {
-      const res = await fetch("/v1/sessions", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        signal: AbortSignal.timeout(8000),
-        body: JSON.stringify({
-          // Files can only be uploaded to a session that exists: with some, the session is
-          // created empty and its first turn starts below, once they are uploaded.
-          ...(files.length ? {} : { initial_prompt: cleanPrompt }),
-          agent_id: targetAgentId,
-          mode: get().inferenceMode,
-          ...(rawModel ? { model: rawModel } : {}),
-          message_id: promptMessageId,
-          ...(get().permissionMode ? { permission_mode: get().permissionMode } : {}),
-          ...(get().selectedSandboxId ? { sandbox_id: get().selectedSandboxId } : {}),
-        }),
+      const res = await postOnce("/v1/sessions", {
+        // Files can only be uploaded to a session that exists: with some, the session is
+        // created empty and its first turn starts below, once they are uploaded.
+        ...(files.length ? {} : { initial_prompt: cleanPrompt }),
+        ...choices,
+        message_id: promptMessageId,
+        ...(effort ? { metadata: { reasoning_effort: effort } } : {}),
+        ...(get().permissionMode ? { permission_mode: get().permissionMode } : {}),
+        ...(get().selectedSandboxId ? { sandbox_id: get().selectedSandboxId } : {}),
       });
-      if (res.ok) {
-        const newSession: SessionData = await res.json();
-        if (files.length) {
-          await startFirstTurnWithFiles(newSession.session_id, files, {
-            prompt: cleanPrompt,
-            model: rawModel,
-            agentId: targetAgentId,
-            mode: get().inferenceMode,
-          });
-        }
-        const initialLogs: FlightLogEntry[] = [
-          {
-            id: promptMessageId,
-            role: "USER",
-            content: cleanPrompt,
-            timestamp: new Date().toLocaleTimeString(),
-            messageId: promptMessageId,
-            authorUserId: null,
-          },
-        ];
-        set((state) => ({
-          sessions: [
-            newSession,
-            ...state.sessions.filter(
-              (s) => s.session_id !== "draft" && s.session_id !== newSession.session_id
-            ),
-          ],
-          session: newSession,
-          // Created here, so already complete: the prompt shows at once, and the snapshot follows.
-          hydratedSessionId: newSession.session_id,
-          artifacts: [],
-          selectedArtifactId: null,
-          ...NO_CONTEXT_USAGE,
-          flightLog: initialLogs,
-          pendingSelfPrompts: [
-            ...state.pendingSelfPrompts,
-            { messageId: promptMessageId, content: cleanPrompt, authorUserId: null },
-          ],
-          terminalLogs: `\x1b[38;5;208m[AVIONICS]\x1b[0m Session initialized for ${newSession.session_id}.\r\n`,
-          terminalBase: 0,
-          terminalActivity: false,
-          terminalOpen: null,
-          inspectorAutoOpened: false,
-          runningProcesses: 0,
-          terminalEpoch: get().terminalEpoch + 1,
-          liveToolOutput: {},
-          fileDiffs: [],
-          isExecuting: true,
-          statusMessage: "Executing mission turn...",
-        }));
-        if (typeof window !== "undefined" && newSession.session_id) {
-          try {
-            localStorage.setItem(LAST_SESSION_KEY, newSession.session_id);
-          } catch {}
-        }
-        return newSession;
+      const newSession: SessionData = await res.json();
+      if (files.length) {
+        await startFirstTurnWithFiles(newSession.session_id, files, {
+          ...choices,
+          prompt: cleanPrompt,
+          message_id: promptMessageId,
+          ...(effort ? { reasoning_effort: effort } : {}),
+        });
       }
-      throw new Error(
-        res.status === 401
-          ? "you are signed out. Sign in again."
-          : await detailOf(res, `the server answered with an error (${res.status}).`),
-      );
+      const initialLogs: FlightLogEntry[] = [
+        {
+          id: promptMessageId,
+          role: "USER",
+          content: cleanPrompt,
+          timestamp: new Date().toLocaleTimeString(),
+          messageId: promptMessageId,
+          authorUserId: null,
+        },
+      ];
+      set((state) => ({
+        sessions: [
+          newSession,
+          ...state.sessions.filter(
+            (s) => s.session_id !== "draft" && s.session_id !== newSession.session_id
+          ),
+        ],
+        session: newSession,
+        // Created here, so already complete: the prompt shows at once, and the snapshot follows.
+        hydratedSessionId: newSession.session_id,
+        artifacts: [],
+        selectedArtifactId: null,
+        ...NO_CONTEXT_USAGE,
+        flightLog: initialLogs,
+        pendingSelfPrompts: [
+          ...state.pendingSelfPrompts,
+          { messageId: promptMessageId, content: cleanPrompt, authorUserId: null },
+        ],
+        terminalLogs: `\x1b[38;5;208m[AVIONICS]\x1b[0m Session initialized for ${newSession.session_id}.\r\n`,
+        terminalBase: 0,
+        terminalActivity: false,
+        terminalOpen: null,
+        inspectorAutoOpened: false,
+        runningProcesses: 0,
+        terminalEpoch: get().terminalEpoch + 1,
+        liveToolOutput: {},
+        fileDiffs: [],
+        isExecuting: true,
+        statusMessage: "Executing mission turn...",
+      }));
+      if (typeof window !== "undefined" && newSession.session_id) {
+        try {
+          localStorage.setItem(LAST_SESSION_KEY, newSession.session_id);
+        } catch {}
+      }
+      return newSession;
     } catch (err) {
       console.error("Failed to create session with prompt:", err);
       set({
@@ -493,7 +502,8 @@ export const createSessionsSlice: StateCreator<MissionStore, [], [], SessionsSli
         statusMessage: "Failed to initialize session",
         // Nothing was sent: the message goes back in the box, with the reason beside it.
         flightLog: get().flightLog.filter((entry) => entry.messageId !== promptMessageId),
-        composerSeed: cleanPrompt ? { text: cleanPrompt, nonce: Date.now() } : null,
+        pendingSelfPrompts: [],
+        composerSeed: { text: cleanPrompt, messageId: promptMessageId, nonce: Date.now() },
         ...(files.length
           ? restoreStagedFiles(files, err)
           : { attachmentError: `Your message was not sent: ${err instanceof Error ? err.message : String(err)}` }),

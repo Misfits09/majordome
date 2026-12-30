@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import logging
-from collections.abc import AsyncGenerator, AsyncIterator, Awaitable
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Sequence
 from contextlib import aclosing
 from dataclasses import replace
 from typing import Any, cast
@@ -616,13 +616,11 @@ class TurnRunner:
         req = self.req
         # A resumed turn continues the user's last instruction: the notice in `prompt` is for
         # the model only and must not appear as something the user said.
+        message_id = req.message_id or (req.accepted.id if req.accepted else _new_message_id())
         if (
             req.synthetic_prompt
             or req.resume_attempt
-            or (
-                session.conversation_history
-                and session.conversation_history[-1].content == req.prompt
-            )
+            or _is_recorded(session.conversation_history, message_id, req.prompt)
         ):
             return
         author = req.author_user_id or session.tenant_user_id
@@ -631,7 +629,9 @@ class TurnRunner:
             await GithubWatchStore(req.db_mgr).person_wrote(
                 session.tenant_org_id, session.session_id
             )
-        message = ChatMessage(role="user", content=req.prompt, author_user_id=author)
+        message = ChatMessage(
+            role="user", content=req.prompt, author_user_id=author, message_id=message_id
+        )
         saved = await req.store.mutate_session(
             session.session_id,
             session.tenant_org_id,
@@ -643,12 +643,12 @@ class TurnRunner:
             session.conversation_history.append(message)
         # Multi-participant prompt propagation: the author renders the
         # instruction optimistically, so every other participant learns what was asked only
-        # from this event. An identical trailing prompt is not re-appended, and must not be
-        # re-broadcast either.
+        # from this event. A message recorded already (by the session's creation, or by a replica
+        # that stopped before the turn began) is not re-broadcast either.
         await self._publish(
             EventType.USER_MESSAGE,
             {
-                "message_id": req.message_id or _new_message_id(),
+                "message_id": message_id,
                 "role": "user",
                 "content": req.prompt,
                 "author_user_id": author,
@@ -1367,6 +1367,21 @@ async def execute_turn_background(**request: Any) -> None:
     runner = TurnRunner(TurnRequest(**request))
     await run_traced(runner.req.session_id, runner)
     await runner.aftercare()
+
+
+def _is_recorded(history: Sequence[ChatMessage], message_id: str, content: str) -> bool:
+    """Whether the history has this very message already. The same words under another id were
+    said again: they are a message of their own. An entry from before ids were kept is told by
+    its words, as the last thing said."""
+    if any(m.message_id == message_id for m in history if m.role == "user"):
+        return True
+    last = history[-1] if history else None
+    return (
+        last is not None
+        and last.role == "user"
+        and last.message_id is None
+        and last.content == content
+    )
 
 
 def _restriction(whitelist: list[str] | None) -> list[str] | None:

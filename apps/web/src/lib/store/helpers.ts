@@ -56,22 +56,45 @@ export function usableDefaultAgent(agents: AgentPersonaConfig[], defaultAgentId:
 /**
  * Whether a broadcast `user_message` is the echo of a prompt this tab submitted.
  *
- * The primary contract is the client-generated `message_id` echoed back by the
- * server. The content check covers a server that assigns its own id: without it the
- * originating tab would render its own prompt twice, which is the duplicate-prompt
- * failure this guards against.
+ * The contract is the client-generated `message_id` echoed back by the server. The content is
+ * compared only for an echo that names none: without it the originating tab would render its own
+ * prompt twice.
  */
 export function matchesPendingEcho(
   pending: OwnUserMessage,
   incoming: IncomingUserMessage,
   content: string
 ): boolean {
-  if (incoming.messageId && pending.messageId === incoming.messageId) return true;
+  // Two ids tell two messages apart, whatever they say.
+  if (incoming.messageId) return pending.messageId === incoming.messageId;
   if (pending.content !== content) return false;
   if (pending.authorUserId && incoming.authorUserId) {
     return pending.authorUserId === incoming.authorUserId;
   }
   return true;
+}
+
+/** This tab's prompts that a session record does not hold yet: it was read before they arrived. */
+export function unrecordedPrompts(
+  prompts: OwnUserMessage[],
+  history: NonNullable<SessionData["conversation_history"]>
+): OwnUserMessage[] {
+  const recorded = new Set(history.map((m) => m.message_id).filter(Boolean));
+  const last = history.findLast((m) => m.role === "user");
+  // A record made before messages kept their id tells them by their words.
+  return prompts.filter((p) => !recorded.has(p.messageId) && !(last && !last.message_id && last.content === p.content));
+}
+
+export function ownPromptEntry(message: OwnUserMessage): FlightLogEntry {
+  return {
+    id: message.messageId,
+    role: "USER",
+    content: message.content,
+    timestamp: formatEventTime(),
+    messageId: message.messageId,
+    authorUserId: message.authorUserId ?? null,
+    attachments: message.attachments,
+  };
 }
 
 export function formatTimestamp(ts?: number | string | null): string {
@@ -111,6 +134,7 @@ export function convertHistoryToFlightLogs(
         content: m.content,
         timestamp,
         isPersisted: true,
+        messageId: m.message_id ?? undefined,
         authorUserId: m.author_user_id ?? null,
         attachments: m.files?.map((file) => ({
           attachmentId: file.id ?? "",

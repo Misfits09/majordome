@@ -50,6 +50,7 @@ class EventType(str, Enum):
     BUDGET_WARNING = "budget_warning"  # A spend limit is nearly used
     BUDGET_BLOCKED = "budget_blocked"  # A spend limit refused the turn's next model call
     AGENT_ACCESS_DENIED = "agent_access_denied"  # The requester may not use the session's agent
+    APPROVAL_DECIDED = "approval_decided"  # An approval request no longer waits for a person
     PLAN_DECIDED = "plan_decided"  # A person approved or rejected a proposed plan on its card
     GIT_PUBLISHED = "git_published"  # A person committed, pushed or opened a PR from the cockpit
     HARNESS_STATUS = "harness_status"  # An external harness reported its quota or context use

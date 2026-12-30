@@ -60,8 +60,8 @@ def _pin(client: TestClient, session_id: str) -> None:
 
 def test_sidebar_socket_requires_authentication(locked_down: TestClient) -> None:
     with pytest.raises(WebSocketDisconnect) as closed:
-        with locked_down.websocket_connect("/v1/sidebar/ws"):
-            pass
+        with locked_down.websocket_connect("/v1/sidebar/ws") as ws:
+            ws.receive_json()
     assert closed.value.code == 1008
 
 

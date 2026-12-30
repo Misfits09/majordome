@@ -1,5 +1,6 @@
 """Create, read, update, share and delete sessions."""
 
+import hashlib
 import logging
 import uuid
 from typing import Any
@@ -11,6 +12,7 @@ from fastapi import (
     Request,
 )
 from pydantic import BaseModel, Field
+from sqlalchemy.exc import IntegrityError
 
 from api.auth.access import (
     _get_request_identity,
@@ -34,6 +36,7 @@ from api.services.sandbox_catalogue import SandboxCatalogue
 from api.services.session_purge import purge_session
 from api.services.session_support import (
     _CLIENT_PATCHABLE_METADATA,
+    _new_message_id,
     _to_response,
     apply_sharing,
     slice_history_tail,
@@ -100,6 +103,30 @@ async def _choose_sandbox(
     return image
 
 
+def _session_id_for(org_id: str, user_id: str, message_id: str | None) -> str:
+    """A new session's id. The one of a message with an id follows from it, so that however many
+    times and wherever the request arrives, it can only ever make one session."""
+    if message_id is None:
+        return f"session_{uuid.uuid4().hex[:10]}"
+    named = "\n".join((org_id, user_id, message_id)).encode()
+    return f"session_{hashlib.sha256(named).hexdigest()[:16]}"
+
+
+async def _create_once(store: SessionStoreProtocol, record: SessionRecord) -> SessionRecord:
+    """Store the session; the stored one when the same request already made it."""
+    known = await store.get_session(record.session_id, record.tenant_org_id)
+    if known is not None:
+        return known
+    try:
+        await store.create_session(record)
+    except IntegrityError:
+        known = await store.get_session(record.session_id, record.tenant_org_id)
+        if known is None:
+            raise
+        return known
+    return record
+
+
 @router.post("/sessions", response_model=SessionResponse)
 async def create_session(req: CreateSessionRequest, request: Request) -> SessionResponse:
     """Create a new agent session with optional sandbox provisioning."""
@@ -142,7 +169,7 @@ async def create_session(req: CreateSessionRequest, request: Request) -> Session
     metadata["is_shared"] = is_shared
     metadata["collaborators"] = req.collaborators
 
-    session_id = f"session_{uuid.uuid4().hex[:10]}"
+    session_id = _session_id_for(effective_org, effective_user, req.message_id)
 
     title = req.title
     title_is_placeholder = (
@@ -171,11 +198,17 @@ async def create_session(req: CreateSessionRequest, request: Request) -> Session
         collaborators=req.collaborators,
         metadata=metadata,
     )
+    message_id = req.message_id or _new_message_id()
     if req.initial_prompt:
         record.conversation_history.append(
-            ChatMessage(role="user", content=req.initial_prompt, author_user_id=effective_user)
+            ChatMessage(
+                role="user",
+                content=req.initial_prompt,
+                author_user_id=effective_user,
+                message_id=message_id,
+            )
         )
-    await store.create_session(record)
+    record = await _create_once(store, record)
 
     if req.initial_prompt:
         await start_turn(
@@ -183,6 +216,7 @@ async def create_session(req: CreateSessionRequest, request: Request) -> Session
             session_id,
             req.initial_prompt,
             model=req.model,
+            message_id=message_id,
             author_user_id=effective_user,
             selection=TurnSelection(agent_id=req.agent_id, raw=req.mode == "direct"),
         )

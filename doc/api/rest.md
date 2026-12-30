@@ -3204,6 +3204,7 @@ Create a new agent session with optional sandbox provisioning.
 | model | string | no | Optional model override |
 | mode | `agent` / `direct` | no | 'direct' runs the first turn without an agent, on `model` with every tool |
 | initial_prompt | string | no | Initial prompt to ignite the first turn on creation |
+| message_id | string | no | Your own id for the first message. Creating again with it returns the session it made and starts nothing twice, so a request whose answer was lost can be repeated |
 | sandbox_id | string | no | A sandbox from the organization's catalogue (GET /v1/sandboxes); empty uses the catalogue's default |
 | container_image | string | no | An image from the catalogue; prefer sandbox_id |
 | is_shared | boolean | no | Whether session is shared with organization |
@@ -3457,7 +3458,7 @@ Dispatch user prompt to the ReAct engine in the background.
 
 | Field | Type | Required | Description |
 | :--- | :--- | :--- | :--- |
-| prompt | string | yes | Instruction or steer message for the agent |
+| prompt | string | no | Instruction or steer message for the agent; may be empty when files are attached |
 | delivery | `steer` / `queue` | no | While a turn of the session runs: 'steer' joins it at its next step, 'queue' runs after it as a turn of its own. Ignored when no turn runs |
 | message_id | string | no | Your own id for this message. Posting it again to the same session does nothing, so a request whose answer was lost can safely be repeated |
 | model | string | no | Override LLM model name |

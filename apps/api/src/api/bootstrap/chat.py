@@ -33,7 +33,7 @@ from api.services.chat_listening import catch_up_since
 from api.services.chat_policy import chat_policy
 from api.services.cluster import LeaderElection
 from api.services.decision_answer import decision_answer_prompt
-from api.services.pending_gates import pending_gates
+from api.services.pending_gates import read_pending_gates
 from api.services.queued_messages import hold_for_running_turn, turn_running
 from api.services.slack_link import chat_guest_id, ensure_chat_guest
 from api.services.trigger_intake import claim_delivery
@@ -181,12 +181,13 @@ class _Callbacks:
     async def pending_gate(
         self, session_id: str, message: IncomingChatMessage
     ) -> PendingGate | None:
-        """Read from the session's events, which every replica has, not from the replica that
+        """Read from the session's record, which every replica has, not from the replica that
         happened to show the question; after a restart, from the question's stored copy."""
         if await self._asked_by(session_id, message) is None:
             return None
-        history, _ = self._core.event_bus.replay_since(session_id, 0)
-        gates = pending_gates(history)
+        gates = await read_pending_gates(
+            self._core.session_store, self._core.event_bus, self.org_id, session_id
+        )
         decision = gates.decision
         if decision is None and gates.approval is None and self._core.db_manager is not None:
             decision = await TurnTraceStore(self._core.db_manager).latest_pending_decision(

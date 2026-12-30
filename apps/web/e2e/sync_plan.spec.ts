@@ -77,7 +77,46 @@ test.describe("what a sync frame asks of the tab", () => {
     // the record, as is the call it made. A call still running, the completion (idempotent) and
     // the thought since then are not.
     expect(plan.textCoveredThrough).toBe(4);
-    expect(plan.events.map((e) => e.seq)).toEqual([4, 5, 6]);
+    expect(plan.settled.map((item) => ("step" in item ? item.step.id : item.event.seq))).toEqual(["call_1", 4]);
+    expect(plan.events.map((e) => e.seq)).toEqual([5, 6]);
+  });
+
+  test("what happened between two recorded steps stays between them, and before the text being written", () => {
+    const step = (id: string, seq: number) => ({ id, name: "bash_exec", status: "success", seq });
+    const frame = {
+      type: "sync",
+      last_seq: 9,
+      running_turn: {
+        turn_index: 1,
+        started_at: 1,
+        seq: 9,
+        current_text: "The answer starts here",
+        steps: [step("older_than_the_events", 1), step("call_1", 3), step("call_2", 8)],
+      },
+      catch_up: {
+        from_seq: 1,
+        events: [
+          { ...event(2, "tool_started"), payload: { id: "call_1" } },
+          event(4, "subagent_started"),
+          event(5, "user_message"),
+          { ...event(6, "tool_started"), payload: { id: "call_2" } },
+          event(7, "log_chunk"),
+          event(9, "token"),
+        ],
+      },
+    } as SyncFrame;
+
+    const plan = planSync(frame);
+
+    expect(plan.settled.map((item) => ("step" in item ? item.step.id : item.event.event_type))).toEqual([
+      "older_than_the_events",
+      "call_1",
+      "subagent_started",
+      "user_message",
+      "call_2",
+      "log_chunk",
+    ]);
+    expect(plan.events).toEqual([]);
   });
 
   test("a snapshot taken at a sequence covers the text streamed up to it, replayed or live", () => {
@@ -112,6 +151,7 @@ test.describe("what a sync frame asks of the tab", () => {
     const frame = { type: "sync", last_seq: 12, catch_up: null } as SyncFrame;
     expect(planSync(frame)).toEqual({
       rewindCursorTo: null,
+      settled: [],
       events: [],
       continueFrom: 12,
       runningTurn: null,

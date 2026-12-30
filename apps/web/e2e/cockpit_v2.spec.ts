@@ -111,10 +111,12 @@ test("only the member whose runner works can answer its question", async ({ page
   await expect(card.getByTestId("decision-submit")).toBeDisabled();
   await card.getByTestId("decision-other").fill("US please");
   await card.getByTestId("decision-other").press("Enter");
-  // Another person's question is answered as usual, and is the first answer sent.
+  // Another person's question is answered as usual beside it, and is the first answer sent.
   socket.emit("decision_required", { question_id: "q3", question_text: "Which files?", options: ["a.py"] });
-  await expect(card.getByTestId("decision-not-yours")).toHaveCount(0);
-  await card.getByTestId("decision-other").press("Enter");
+  const own = card.filter({ hasText: "Which files?" });
+  await expect(own.getByTestId("decision-not-yours")).toHaveCount(0);
+  await own.getByLabel("a.py").check();
+  await own.getByTestId("decision-submit").click();
   await expect
     .poll(() => socket.sent.filter((f) => (f as { type?: string }).type === "answer_question"))
     .toMatchObject([{ question_id: "q3" }]);

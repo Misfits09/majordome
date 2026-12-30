@@ -136,11 +136,11 @@ const GateCard: React.FC<ApprovalCardProps> = ({ approval, onApprove, onReject }
           data-testid="approval-approve"
           disabled={!confirmed}
           onClick={() => onApprove(approval.action_id)}
-          className="flex cursor-pointer items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-emerald-500 disabled:cursor-not-allowed disabled:opacity-50"
+          className="flex cursor-pointer items-center gap-1.5 rounded-lg bg-emerald-700 px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-50"
         >
           <ShieldCheck className="h-3.5 w-3.5" aria-hidden="true" />
           <span>Approve</span>
-          {!critical && <kbd className="rounded bg-white/20 px-1 text-[11px] font-mono">Enter</kbd>}
+          {!critical && <kbd className="rounded border border-white/60 px-1 text-[11px] font-mono">Enter</kbd>}
         </button>
         {!critical &&
           !notTheirs &&

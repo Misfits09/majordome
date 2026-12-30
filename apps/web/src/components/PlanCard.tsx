@@ -54,7 +54,7 @@ export const PlanCard: React.FC<{ approval: ApprovalRequestInfo }> = ({ approval
       setError(typeof body.detail === "string" ? body.detail : "The decision was not saved.");
       return;
     }
-    useMissionStore.getState().setActiveApproval(null);
+    useMissionStore.getState().closeGate(approval.action_id);
   };
 
   return (

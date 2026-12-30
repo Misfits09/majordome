@@ -20,6 +20,7 @@ from api.auth.roles import with_live_roles
 from api.db.session import current_tenant_org_id
 from api.services.metrics import websocket_connection_closed, websocket_connection_opened
 from api.services.teams import bind_caller_teams
+from api.sockets.live_access import SIGN_IN_NEEDED, refuse
 from api.sockets.session_socket import FELL_BEHIND_CODE
 from api.sockets.shared_reads import shared_session_reads
 from specifications.interfaces.events import (
@@ -88,7 +89,7 @@ class SidebarSocket:
         if caller is not None:
             caller = await with_live_roles(caller, self._db)
         if caller is None:
-            await self._ws.close(code=1008, reason="Unauthorized: authentication required")
+            await refuse(self._ws, SIGN_IN_NEEDED)
             return False
         # The tenant middleware does not run for WebSockets: without this, row-level security
         # hides every session from the access check.

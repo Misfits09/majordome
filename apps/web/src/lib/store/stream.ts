@@ -1,6 +1,6 @@
 import { recordedWaitIndex } from "../waits";
 import type { StateCreator } from "zustand";
-import { formatEventTime, matchesPendingEcho } from "./helpers";
+import { formatEventTime, matchesPendingEcho, ownPromptEntry } from "./helpers";
 import type { MissionStore, StreamSlice, TurnProgress } from "./types";
 
 const TERMINAL_MAX_CHARS = 400_000;
@@ -14,6 +14,8 @@ const MAX_SUBAGENT_STEPS = 50;
 
 export const createStreamSlice: StateCreator<MissionStore, [], [], StreamSlice> = (set, get) => ({
   connected: false,
+  liveRefusal: null,
+  setLiveRefusal: (liveRefusal) => set({ liveRefusal }),
   statusMessage: "System Ready. Standing by for instructions.",
   isExecuting: false,
   isStreamContinuous: true,
@@ -21,8 +23,6 @@ export const createStreamSlice: StateCreator<MissionStore, [], [], StreamSlice> 
   flightLog: [],
   reasoningStream: "",
   isReasoningActive: false,
-  activeDecision: null,
-  activeApproval: null,
   checklist: [],
   fileDiffs: [],
   goal: null,
@@ -164,19 +164,11 @@ export const createStreamSlice: StateCreator<MissionStore, [], [], StreamSlice> 
   appendOwnUserMessage: (message) =>
     set((state) => {
       const content = message.content.trim();
-      if (!content) return state;
+      if (!content || state.flightLog.some((entry) => entry.messageId === message.messageId)) return state;
       return {
         flightLog: [
           ...state.flightLog,
-          {
-            id: message.messageId,
-            role: "USER" as const,
-            content,
-            timestamp: formatEventTime(),
-            messageId: message.messageId,
-            authorUserId: message.authorUserId ?? null,
-            attachments: message.attachments,
-          },
+          ownPromptEntry({ ...message, content }),
         ],
         pendingSelfPrompts: [...state.pendingSelfPrompts, { ...message, content }],
       };
@@ -297,9 +289,7 @@ export const createStreamSlice: StateCreator<MissionStore, [], [], StreamSlice> 
       }
       return { reasoningStream: "", isReasoningActive: false };
     }),
-  setIsReasoningActive: (active) => set({ activeDecision: null, isReasoningActive: active }),
-  setActiveDecision: (decision) => set({ activeDecision: decision }),
-  setActiveApproval: (approval) => set({ activeApproval: approval }),
+  setIsReasoningActive: (active) => set({ isReasoningActive: active }),
   setChecklist: (tasks) => set({ checklist: tasks }),
   addFileDiff: (diff) =>
     set((state) => {
