@@ -111,7 +111,7 @@ backend:
   extraVolumeMounts: []
   image:
     repository: ghcr.io/misfits09/majordome-backend
-    tag: "0.20.0"
+    tag: "0.21.0"
     pullPolicy: IfNotPresent
   # More than one replica (here or by autoscaling) needs attachments.s3.bucket: uploaded files
   # are otherwise on one pod's volume, and the chart refuses to install.
@@ -457,7 +457,7 @@ mcpRunner:
   enabled: true
   image:
     repository: ghcr.io/misfits09/majordome-mcp-runner
-    tag: "0.20.0"
+    tag: "0.21.0"
     pullPolicy: IfNotPresent
   # Secret shared with the backend. Empty generates one and keeps it across upgrades.
   token: ""
@@ -523,7 +523,7 @@ frontend:
   extraVolumeMounts: []
   image:
     repository: ghcr.io/misfits09/majordome-frontend
-    tag: "0.20.0"
+    tag: "0.21.0"
     pullPolicy: IfNotPresent
   replicas: 2
   service:

@@ -10,6 +10,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- `orchestrator`:
+- `sandboxes`:
+- `api`:
+- `web`:
+- `settings`:
+- `git`:
+- `helm`:
+
+### Changed
+
+### Fixed
+
+### Security
+
+## [0.21.0] - 2026-12-31
+
+### Added
 - Roles and teams from your identity provider, by OpenID Connect groups and SCIM 2.0 (Okta, Entra ID).
 - Approvals and questions reach their person in Slack once no cockpit page is open; `turn.needs_input` webhook event.
 - **Settings → Spend & usage → Pull request results**: merge rate, time and cost per merged pull request, with a CSV.
@@ -31,6 +48,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Helm: documented values that did nothing now work, and installing, upgrading and uninstalling lose no data.
 - Turns that wait for a person no longer hold a database connection, and the first requests after a failover succeed.
 - The cost alert, the restore runbook and the recovery drill work as documented.
+- A message keeps its files when the page is reloaded right after sending, and signing out clears what arrives last.
+- Docker sandboxes keep to their memory limit on hosts with swap.
 - Repository imports keep files named with `#` or `?`.
 
 ### Security

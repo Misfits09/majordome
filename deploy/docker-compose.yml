@@ -65,7 +65,7 @@ services:
 
   # Fetches the image sandboxes start from, then ends: the first task does not wait for it.
   sandbox-image:
-    image: ghcr.io/misfits09/majordome-sandbox:${MAJORDOME_VERSION:-0.20.0}
+    image: ghcr.io/misfits09/majordome-sandbox:${MAJORDOME_VERSION:-0.21.0}
     entrypoint: ["true"]
     restart: "no"
     network_mode: none
@@ -76,7 +76,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/docker/Dockerfile.mcp-runner
-    image: ghcr.io/misfits09/majordome-mcp-runner:${MAJORDOME_VERSION:-0.20.0}
+    image: ghcr.io/misfits09/majordome-mcp-runner:${MAJORDOME_VERSION:-0.21.0}
     restart: unless-stopped
     logging: *logging
     # 0: no limit, here and for the API below.
@@ -110,7 +110,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/docker/Dockerfile.backend
-    image: ghcr.io/misfits09/majordome-backend:${MAJORDOME_VERSION:-0.20.0}
+    image: ghcr.io/misfits09/majordome-backend:${MAJORDOME_VERSION:-0.21.0}
     restart: unless-stopped
     logging: *logging
     # For running turns to be stored, or to finish within MAJORDOME_DRAIN_WAIT_SECONDS: Docker's own
@@ -173,7 +173,7 @@ services:
       SANDBOX_DOCKER_DISK_LIMIT: ${SANDBOX_DOCKER_DISK_LIMIT:-50Gi}
       MAJORDOME_INSTALLATION_ID: ${MAJORDOME_INSTALLATION_ID:-}
       DOCKER_SNAPSHOT_HELPER_IMAGE: ${DOCKER_SNAPSHOT_HELPER_IMAGE:-alpine:3.20}
-      MAJORDOME_DEFAULT_SANDBOX_IMAGE: ghcr.io/misfits09/majordome-sandbox:${MAJORDOME_VERSION:-0.20.0}
+      MAJORDOME_DEFAULT_SANDBOX_IMAGE: ghcr.io/misfits09/majordome-sandbox:${MAJORDOME_VERSION:-0.21.0}
       MAJORDOME_GIT_GATEWAY_URL: http://host.docker.internal:${MAJORDOME_GIT_PORT:-7071}
       NEXTAUTH_URL: http://localhost:${MAJORDOME_PORT:-7070}
       # Where links written outside a request lead (Slack and chat threads, tickets, prompts).
@@ -286,7 +286,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/docker/Dockerfile.frontend
-    image: ghcr.io/misfits09/majordome-frontend:${MAJORDOME_VERSION:-0.20.0}
+    image: ghcr.io/misfits09/majordome-frontend:${MAJORDOME_VERSION:-0.21.0}
     restart: unless-stopped
     logging: *logging
     environment:
