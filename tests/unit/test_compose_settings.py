@@ -139,7 +139,7 @@ def test_a_server_still_starts_with_developer_sign_in_left_in_its_env_file(
     """Up to 0.20 these lines did nothing there; the API refuses to start in production with them."""
     left = dict.fromkeys(("DEV_AUTH_BYPASS", "MAJORDOME_DEV_LOGIN", "ALLOW_DEV_LOGIN"), "true")
     api = _resolved(tmp_path / "stack", "docker-compose.prod.yml", left)["backend"]
-    for name in ("ENVIRONMENT", "SESSION_SECRET", "ENCRYPTION_MASTER_KEY", *left):
+    for name in ("ENVIRONMENT", "DATABASE_URL", "SESSION_SECRET", "ENCRYPTION_MASTER_KEY", *left):
         monkeypatch.setenv(name, api[name])
     assert production_config_problems() == []
 

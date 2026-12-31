@@ -134,7 +134,6 @@ services:
       DATABASE_URL: postgresql+asyncpg://majordome_app:${POSTGRES_PASSWORD:-postgres_prod_password}@postgres:5432/majordome
       ADMIN_DATABASE_URL: postgresql+asyncpg://postgres:${POSTGRES_PASSWORD:-postgres_prod_password}@postgres:5432/majordome
       MAJORDOME_ALLOW_IN_MEMORY_STORE: ${MAJORDOME_ALLOW_IN_MEMORY_STORE:-false}
-      MAJORDOME_PROVIDER_CATALOGUE: ${MAJORDOME_PROVIDER_CATALOGUE:-1}
       # The API drops to an unprivileged user; true keeps it root.
       MAJORDOME_RUN_AS_ROOT: ${MAJORDOME_RUN_AS_ROOT:-false}
       ENCRYPTION_MASTER_KEY: ${ENCRYPTION_MASTER_KEY:-0123456789abcdef0123456789abcdef}
@@ -245,10 +244,9 @@ services:
       # "true" for a provider that never sends email_verified (Entra ID): its addresses are
       # believed, and decide the organization and who is an administrator.
       OIDC_ASSUME_EMAIL_VERIFIED: ${OIDC_ASSUME_EMAIL_VERIFIED:-false}
-      # Groups that give a role or a team (Settings > Members & teams): the claim they are in, and
-      # the scopes asked for, which some providers need "groups" added to.
+      # Groups that give a role or a team (Settings > Members & teams): the claim they are in.
+      # Some providers need "groups" added to OIDC_SCOPES, which .env passes too.
       OIDC_GROUPS_CLAIM: ${OIDC_GROUPS_CLAIM:-groups}
-      OIDC_SCOPES: ${OIDC_SCOPES:-openid email profile}
       # Bearer tokens of the provider sent to the API: refused without the audience they were
       # issued for. OIDC_BEARER_TRUST_CLAIMS=true takes the organization and role they claim.
       OIDC_AUDIENCE: ${OIDC_AUDIENCE:-}

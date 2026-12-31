@@ -78,6 +78,9 @@ class Database:
             )
 
 
+# What two databases migrated one after the other do not share: identifiers and times.
+UNLIKE = ("id", "created_at", "updated_at", "results_since")
+
 MakeDatabase = Callable[[bool], Awaitable[Database]]
 
 
@@ -174,10 +177,7 @@ async def _contents(db: Database) -> dict[str, list[dict[str, Any]]]:
         contents: dict[str, list[dict[str, Any]]] = {}
         for name in names.all():
             found = await session.scalars(text(f"SELECT to_jsonb(t) FROM {name} t"))
-            rows = [
-                {k: v for k, v in row.items() if k not in ("id", "created_at", "updated_at")}
-                for row in found
-            ]
+            rows = [{k: v for k, v in row.items() if k not in UNLIKE} for row in found]
             if rows:
                 contents[name] = sorted(rows, key=lambda row: json.dumps(row, sort_keys=True))
     return contents

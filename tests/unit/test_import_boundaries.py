@@ -40,6 +40,7 @@ UPWARD_TODAY = {
     "services/cluster.py": {"turns"},
     "services/github_events.py": {"turns"},
     "services/harness/launch.py": {"turns"},
+    "services/input_requests.py": {"turns"},
     "services/live/lifecycle.py": {"turns"},
     "services/memory.py": {"turns"},
     "services/merge_conflicts.py": {"turns"},

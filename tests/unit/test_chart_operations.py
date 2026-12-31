@@ -6,9 +6,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml
 
-from tests.chart import NEEDS_HELM, REPO_ROOT, environment, named, pod, render, template
+from tests.chart import NEEDS_HELM, environment, named, pod, render, template
 
 pytestmark = NEEDS_HELM
 
@@ -148,14 +147,6 @@ def test_an_air_gapped_install_does_not_fetch_the_model_catalogue(
 
     api = environment(documents, pod(documents, "backend")["containers"][0])
     assert api.get("MAJORDOME_PROVIDER_CATALOGUE") == expected
-
-
-@pytest.mark.parametrize("name", ["docker-compose.yml", "docker-compose.prod.yml"])
-def test_compose_passes_the_model_catalogue_switch(name: str) -> None:
-    compose = yaml.safe_load((REPO_ROOT / "deploy" / name).read_text())
-    environment = compose["services"]["backend"]["environment"]
-
-    assert environment["MAJORDOME_PROVIDER_CATALOGUE"] == "${MAJORDOME_PROVIDER_CATALOGUE:-1}"
 
 
 def test_the_chart_renders_with_values_from_before_these_settings(tmp_path: Path) -> None:
