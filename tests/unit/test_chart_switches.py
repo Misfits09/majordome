@@ -95,9 +95,9 @@ def test_without_a_bucket_uploads_are_on_a_volume_of_the_one_backend() -> None:
     container = deployment["template"]["spec"]["containers"][0]
 
     assert claims == ["t-majordome-attachments"]
-    assert container["volumeMounts"] == [
-        {"name": "attachments", "mountPath": environment["MAJORDOME_ATTACHMENTS_DIR"]}
-    ]
+    assert {"name": "attachments", "mountPath": environment["MAJORDOME_ATTACHMENTS_DIR"]} in (
+        container["volumeMounts"]
+    )
     assert deployment["strategy"] == {"type": "Recreate"}
 
 
@@ -145,7 +145,8 @@ def test_several_backends_are_refused_without_a_bucket(several: str) -> None:
     assert ("kind: HorizontalPodAutoscaler" in with_bucket.stdout) == ("autoscaling" in several)
     assert ("replicas" in deployment) == ("autoscaling" not in several)
     assert environment["MAJORDOME_EVENT_BUS"] == "postgres"
-    assert claims == [] and "volumeMounts" not in container
+    assert claims == []
+    assert "attachments" not in {mount["name"] for mount in container["volumeMounts"]}
     assert deployment["strategy"]["type"] == "RollingUpdate"
 
 

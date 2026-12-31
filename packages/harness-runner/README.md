@@ -48,5 +48,8 @@ majordome-runner connect --url https://<your-majordome> --token rcrun_...
 
 ## Tests
 
-`tests/unit/harness/test_runner.py` (the runner's job relay and path mapping) and
-`tests/harness/test_harness_turns.py` (whole turns through the supervisor).
+* `tests/integration/test_runner_command.py`: the installed command (sign-in, connection, refusals).
+* `tests/integration/test_runner_connection.py`: jobs that outlive a dropped connection.
+* `tests/integration/test_docker_runner_host.py`: the session containers, on a real Docker.
+* `tests/unit/test_runner_file_writes.py`: hostile paths and links.
+* `tests/harness/test_harness_turns.py`: whole turns through the supervisor.

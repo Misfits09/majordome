@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 from pathlib import Path
 
 HOME = Path(os.environ.get("MAJORDOME_RUNNER_HOME") or Path.home() / ".majordome-runner")
@@ -22,8 +23,12 @@ def save(kind: str, token: str) -> None:
     HOME.mkdir(parents=True, exist_ok=True)
     data = load()
     data[kind] = token.strip()
-    _FILE.write_text(json.dumps(data))
-    os.chmod(_FILE, 0o600)
+    # Never readable by others, not even while it is written, and never left half written.
+    temporary = _FILE.with_name(f".{secrets.token_hex(8)}.tmp")
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with open(descriptor, "w") as handle:
+        handle.write(json.dumps(data))
+    os.replace(temporary, _FILE)
 
 
 def codex_login() -> Path:

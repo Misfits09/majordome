@@ -117,7 +117,8 @@ test("a key is stored for a provider the list does not name", async ({ page }) =
   await panel.getByTestId("credential-key-user").fill("not-a-real-key-000000");
   await expectPartAccessible(page, '[data-testid="credential-form-user"]');
   await panel.getByTestId("credential-save-user").click();
-  await page.reload();
   const row = page.getByTestId("credentials-panel-user").getByRole("listitem").filter({ hasText: label });
+  await expect(row).toBeVisible();
+  await page.reload();
   await expect(row).toContainText("azure");
 });

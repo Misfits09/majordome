@@ -23,6 +23,7 @@ from specifications.interfaces.agent import (
 )
 from specifications.interfaces.llm import ModelRequest, StreamChunk, ToolDefinition
 from specifications.interfaces.sandbox import ExecResult, WorkspaceSpec
+from tests.support.sandbox import put_file, running
 from tests.turn_harness import run_turn
 
 
@@ -209,6 +210,8 @@ async def test_isolated_subagent_uses_stash_commit_and_surfaces_branch_in_report
         isolation="worktree",
     )
 
+    running(driver, "s_isolated")
+    put_file(driver, "s_isolated", "repo/README.md", "a repository\n")
     registry = ToolRegistry(driver=driver)
     runner = SubagentRunner(
         gateway=_AlwaysCallsTools(),
@@ -258,6 +261,8 @@ async def test_a_sandbox_of_its_own_that_cannot_be_used_leaves_no_copy(failing: 
     driver.script_command("subagent base", ExecResult(128, "", "not a git repository", 1))
     parent = WorkspaceSpec("s_parent", "org", "user", container_image="img")
     await driver.ensure_workspace(parent)
+    running(driver, "s_parent")
+    put_file(driver, "s_parent", "repo/README.md", "a repository\n")
 
     async def spec_of(child_id: str) -> WorkspaceSpec:
         return dataclasses.replace(parent, session_id=child_id)
@@ -277,16 +282,16 @@ async def test_a_sandbox_of_its_own_that_cannot_be_used_leaves_no_copy(failing: 
     )
     token = current_execution_ctx.set(ctx)
     try:
-        running = asyncio.create_task(
+        delegated = asyncio.create_task(
             runner.run(SubagentTaskRequest(role="worker", task="t"), session_id="s_parent")
         )
         await asyncio.wait_for(starting.wait(), 5)
         if failing == "stopped":
-            running.cancel()
+            delegated.cancel()
             with pytest.raises(asyncio.CancelledError):
-                await running
+                await delegated
         else:
-            assert (await running).status == "failed"
+            assert (await delegated).status == "failed"
     finally:
         current_execution_ctx.reset(token)
 

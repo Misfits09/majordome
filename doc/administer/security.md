@@ -70,10 +70,14 @@ spec:
     - to:
         - ipBlock:
             cidr: 0.0.0.0/0
-            except:
-              - 169.254.169.254/32
+            except:  # abridged: see `kubectl get networkpolicy`
+              - 169.254.0.0/16   # metadata, link-local
+              - 10.0.0.0/8       # private networks, the cluster's own included
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 100.64.0.0/10
 ```
-All agent sandboxes can access the public internet (to clone repositories, install packages, and query APIs), but cannot communicate with the cloud instance metadata IP.
+All agent sandboxes can access the public internet (to clone repositories, install packages, and query APIs), but not cloud metadata, your private networks or the cluster. To let them reach an internal service, name its range: see [Network egress](/administer/sandboxes#network-egress).
 
 ---
 
@@ -252,7 +256,11 @@ terminal log, and to any value written through the memory service:
 * what the agent writes itself (text, reasoning, checklist, working plan, file diffs) loses
   secret values and known token formats only, so its code is not rewritten;
 * PII patterns and org-supplied regexes (`redaction_patterns`) are **off by default** and
-  org-tunable, because a false positive silently destroys legitimate content;
+  org-tunable, because a false positive silently destroys legitimate content. Write one expression
+  per line, in [RE2 syntax](https://github.com/google/re2/wiki/Syntax): it takes a time
+  proportional to the text whatever the expression, so none can stall the platform. Look-around and
+  back-references are refused at the save; one saved by an earlier version still runs, and a text it
+  takes too long over is withheld;
 * the replacement marker and a count are always recorded (`redacted`/`redaction_count` on
   the audit row, `redacted` on the stored tool call), and `CredentialCipher.fingerprint`
   provides a correlation token that never reveals the removed value.
@@ -342,7 +350,7 @@ config edit or a data migration.
 | Secret | Protects | Rotation effect |
 | :--- | :--- | :--- |
 | `ENCRYPTION_MASTER_KEY` | Every secret stored in the database: provider keys, members' Git tokens, signing keys and Slack connections, MCP server and member credentials, Slack bot tokens, sandbox variables, mission and webhook secrets (AES-256-GCM) | **Follow §A.** Changing it alone makes every stored secret unreadable. |
-| `SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN` | Socket Mode connectivity | Safe to rotate: regenerate in the Slack app, update the secret, rolling-restart the backend; Socket Mode reconnects automatically. |
+| Slack bot and app tokens | Each bot's connection to Slack | Safe to rotate: regenerate them in the Slack app, then enter them in **Settings → Slack**; the bot reconnects. They are database rows: there is no variable for them. |
 | Provider keys (`OPENROUTER_API_KEY`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `DEEPSEEK_API_KEY`, `GEMINI_API_KEY`) | Platform-provided model access | Safe to rotate: issue a new key at the provider, update `values.yaml` (or the `existingSecret`), rolling-restart. Organization and member credentials are database rows, see §A below. |
 | `MAJORDOME_ATTACHMENT_SIGNING_KEY` | Signed attachment retrieval URLs | Safe to rotate: it only invalidates outstanding preview tokens. When unset, an ephemeral per-process key is used and tokens never leave the pod. |
 | Auth secrets (`NEXTAUTH_SECRET`, OIDC/Google/GitHub client secrets, `GITHUB_APP_PRIVATE_KEY`, `GITHUB_WEBHOOK_SECRET`) | SSO sessions, webhook signature verification, Git automation | Rotate at the identity provider / GitHub App, then update the secret and rolling-restart. Session cookies signed with the old `NEXTAUTH_SECRET` are invalidated. |

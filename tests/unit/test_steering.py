@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 from agent_core.orchestrator import AsyncReActOrchestrator
+from api.store import InMemorySessionStore
 
 from specifications.interfaces.agent import SteeringMessage
 from specifications.interfaces.events import EventType
@@ -87,24 +88,33 @@ def _registry() -> Any:
     return ToolRegistry(driver=FakeSandboxDriver(), session_id="session_idle")
 
 
+async def _history(store: InMemorySessionStore, session_id: str) -> list[Any]:
+    record = await store.get_session(session_id)
+    assert record is not None
+    return list(record.conversation_history)
+
+
 async def test_a_message_that_arrives_as_the_turn_ends_runs_as_the_next_turn(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     org = "org_steering_late"
     _steer_during_request(monkeypatch, 2, f"session_{org}")
 
-    outcome = await run_turn(org, prompt="Summarize the repo", script=[("list_dir", {"path": "."})])
+    store = InMemorySessionStore()
+    outcome = await run_turn(
+        org, store=store, prompt="Summarize the repo", script=[("list_dir", {"path": "."})]
+    )
 
     for _ in range(200):
-        history = outcome.session.conversation_history
+        history = await _history(store, f"session_{org}")
         if any(m.role == "user" and m.content == STEER.content for m in history) and (
             history[-1].role == "assistant"
         ):
             break
         await asyncio.sleep(0.01)
-    users = [m.content for m in outcome.session.conversation_history if m.role == "user"]
-    assert users == ["Summarize the repo", STEER.content]
-    assert outcome.session.conversation_history[-1].role == "assistant"
+    history = await _history(store, f"session_{org}")
+    assert [m.content for m in history if m.role == "user"] == ["Summarize the repo", STEER.content]
+    assert history[-1].role == "assistant" and outcome.model.requests
 
 
 async def test_a_message_queued_during_a_turn_runs_after_it_not_inside_it(
@@ -126,12 +136,15 @@ async def test_a_message_queued_during_a_turn_runs_after_it_not_inside_it(
 
     monkeypatch.setattr(ScriptedModel, "chat_stream", stream)
 
-    outcome = await run_turn(org, prompt="Fix the bug", script=[("list_dir", {"path": "."})])
+    store = InMemorySessionStore()
+    outcome = await run_turn(
+        org, store=store, prompt="Fix the bug", script=[("list_dir", {"path": "."})]
+    )
 
     steps = [r for r in outcome.model.requests if r.tools]
     assert not any("update the changelog" in (m.content or "") for m in steps[1].messages)
     for _ in range(200):
-        users = [m.content for m in outcome.session.conversation_history if m.role == "user"]
+        users = [m.content for m in await _history(store, session_id) if m.role == "user"]
         if users == ["Fix the bug", "Then update the changelog"]:
             break
         await asyncio.sleep(0.01)
@@ -157,19 +170,24 @@ async def test_several_messages_queued_during_a_turn_run_as_one_turn_with_one_an
 
     monkeypatch.setattr(ScriptedModel, "chat_stream", stream)
 
-    outcome = await run_turn(org, prompt="Fix the bug", script=[("list_dir", {"path": "."})])
+    store = InMemorySessionStore()
+    outcome = await run_turn(
+        org, store=store, prompt="Fix the bug", script=[("list_dir", {"path": "."})]
+    )
 
     expected = ["Fix the bug", "you can continue\n\nrun it again please"]
 
-    def roles() -> list[str]:
-        return [m.role for m in outcome.session.conversation_history]
+    async def roles() -> list[str]:
+        return [m.role for m in await _history(store, session_id)]
 
     for _ in range(300):
-        if roles() == ["user", "assistant", "user", "assistant"]:
+        if await roles() == ["user", "assistant", "user", "assistant"]:
             break
         await asyncio.sleep(0.01)
     await asyncio.sleep(0.2)  # a separate turn for the second message would have run by now
-    users = [m.content for m in outcome.session.conversation_history if m.role == "user"]
+    users = [m.content for m in await _history(store, session_id) if m.role == "user"]
     assert users == expected, "one next turn for both messages"
-    assert roles() == ["user", "assistant", "user", "assistant"], "one answer to the merged message"
+    assert await roles() == ["user", "assistant", "user", "assistant"], (
+        "one answer to the merged message"
+    )
     assert len([r for r in outcome.model.requests if r.tools]) == 3, "2 steps, then 1 step"

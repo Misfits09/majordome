@@ -17,12 +17,10 @@ from pydantic import BaseModel, Field
 from api.auth.access import _get_request_identity
 from api.auth.roles import can_write
 from api.models import CreateSessionRequest, SessionResponse
-from api.routers.session_crud import create_session
+from api.routers.session_crud import create_session, usable_agent
 from api.services.agent_access import (
     TEMPLATE_BLOCKED_REASON,
-    AgentAccessDenied,
     blocked_for,
-    require_usable_agent,
 )
 from api.services.ownership import (
     OwnershipError,
@@ -124,7 +122,7 @@ async def create_template(body: TemplateBody, request: Request) -> TemplateRespo
         raise HTTPException(
             status_code=422, detail=f"permission_mode must be one of: {', '.join(PERMISSION_MODES)}"
         )
-    await _usable_agent(request, org_id, user_id, roles, body.agent_id)
+    await usable_agent(request, org_id, user_id, roles, body.agent_id)
     try:
         repo = parse_repository(body.git_repo).url if body.git_repo else None
         branch = validate_branch(body.git_branch) if body.git_branch else None
@@ -171,7 +169,7 @@ async def replace_template(
         )  # fmt: skip
     except OwnershipError as err:
         raise err.as_http() from err
-    await _usable_agent(request, org_id, user_id, roles, body.agent_id)
+    await usable_agent(request, org_id, user_id, roles, body.agent_id)
     try:
         repo = parse_repository(body.git_repo).url if body.git_repo else None
         branch = validate_branch(body.git_branch) if body.git_branch else None
@@ -214,15 +212,3 @@ async def start_from_template(template_id: str, request: Request) -> SessionResp
     ):
         raise HTTPException(status_code=403, detail=TEMPLATE_BLOCKED_REASON)
     return await create_session(CreateSessionRequest(**as_session_request(template)), request)
-
-
-async def _usable_agent(
-    request: Request, org_id: str, user_id: str, roles: list[str], agent_id: str | None
-) -> None:
-    """403 for an agent the caller may not use (``agent_access``)."""
-    try:
-        await require_usable_agent(
-            getattr(request.app.state, "db_manager", None), org_id, user_id, roles, agent_id
-        )
-    except AgentAccessDenied as err:
-        raise HTTPException(status_code=403, detail=str(err)) from err

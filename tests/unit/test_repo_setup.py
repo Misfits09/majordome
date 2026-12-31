@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from api.services import git_gateway_config
 from api.services.git_gateway_config import CONTENT_VARIABLE, HIDE, write_gateway_config
 from api.services.repo_setup import (
     DEVCONTAINER,
@@ -19,6 +20,7 @@ from api.turns.provisioning import run_repository_setup
 from sandbox_driver.fake_driver import FakeSandboxDriver
 
 from specifications.interfaces.sandbox import ExecResult
+from tests.support.sandbox import running
 
 # --- reading the repository's intent ------------------------------------------------------
 
@@ -64,7 +66,7 @@ async def test_the_repository_script_beats_the_devcontainer() -> None:
             DEVCONTAINER: '{"postCreateCommand": "make"}',
         }
     )
-    plan = await find_setup_plan(driver, "s1")
+    plan = await find_setup_plan(running(driver, "s1"), "s1")
     assert plan is not None and plan.source == SETUP_SCRIPT
 
 
@@ -78,6 +80,7 @@ async def test_no_files_means_no_setup() -> None:
 class _Driver(FakeSandboxDriver):
     def __init__(self, setup_exit: int = 0, **kw: Any) -> None:
         super().__init__(**kw)
+        running(self, "s1", "session_abc123")
         self.setup_exit = setup_exit
         self.calls: list[tuple[str, dict[str, str]]] = []
         self.markers: dict[str, str] = {}
@@ -97,6 +100,12 @@ class _Driver(FakeSandboxDriver):
         return ExecResult(
             self.setup_exit, "installed 3 packages\n", "warn\n" if self.setup_exit else "", 1
         )
+
+
+@pytest.fixture(autouse=True)
+def no_grant_from_another_test(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A gateway grant outlives its test, and a later setup of "s1" would rewrite its file.
+    monkeypatch.setattr(git_gateway_config, "_grants", {})
 
 
 PLAN = SetupPlan(source=SETUP_SCRIPT, command="sh .majordome/setup.sh")

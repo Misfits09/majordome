@@ -62,4 +62,5 @@ helm upgrade majordome oci://ghcr.io/misfits09/charts/majordome --namespace majo
 
 1. **Slack Socket Mode:** No public ingress or webhook URL is required for Slack. The backend connects outbound to Slack using WebSocket Socket Mode.
 2. **Dedicated Sandbox Namespace:** Agent execution sandboxes are completely isolated in the `agent-sandboxes` namespace with ResourceQuotas and NetworkPolicies (preventing cloud metadata access).
-3. **Storage Configuration:** Sandboxes use persistent volume claims backed by `sandbox.storageClass`.
+3. **Unprivileged pods:** every pod meets the Kubernetes `restricted` Pod Security Standard. `helm uninstall` keeps the sandbox namespace and its workspace volumes.
+4. **Storage Configuration:** Sandboxes use persistent volume claims backed by `sandbox.storageClass`.

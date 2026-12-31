@@ -9,7 +9,6 @@ until the guidance is in effect.
 
 from __future__ import annotations
 
-from itertools import pairwise
 from typing import Any
 
 import pytest
@@ -28,12 +27,16 @@ from agent_core.guidance import (
 from agent_core.orchestrator import AsyncReActOrchestrator
 from agent_core.tool_loading import ESSENTIAL_TOOLS
 from agent_core.tools.registry import ToolRegistry
+from api.services.compaction import InMemoryCompactionStore
 from api.services.mcp_turn import McpTurnTools
 from api.services.tool_loading import GUIDANCE_READ_KEY, LOADED_TOOLS_KEY
+from api.services.transcript import InMemoryTranscriptStore
+from api.store import InMemorySessionStore
 from api.turns import runner
 
 from specifications.interfaces.agent import McpGuidance, ServerGuidance
 from specifications.interfaces.llm import ToolDefinition
+from tests.support.prompt_prefix import assert_each_extends_the_one_before
 from tests.turn_harness import ScriptedModel, run_turn
 
 SEARCH = "mcp__signoz__search_logs"
@@ -436,29 +439,9 @@ async def test_an_agent_list_without_load_guidance_still_reads_the_guidance() ->
 # -- the prompt cache --------------------------------------------------------------------------
 
 
-def _content(message: Any) -> tuple[Any, ...]:
-    """A message without its cache breakpoint, which moves to the last message of every request."""
-    return (message.role, message.content, message.tool_calls, message.tool_call_id)
-
-
-def _shared_prefix(earlier: Any, later: Any) -> int:
-    """How many leading messages two requests have in common: what a provider can serve from cache."""
-    count = 0
-    for before, after in zip(earlier.messages, later.messages, strict=False):
-        same = _content(before) == _content(after)
-        if not same:
-            break
-        count += 1
-    return count
-
-
 async def test_guidance_put_in_effect_joins_the_conversation_once_and_for_good(
     servers: _Servers,
 ) -> None:
-    from api.services.compaction import InMemoryCompactionStore
-    from api.services.transcript import InMemoryTranscriptStore
-    from api.store import InMemorySessionStore
-
     org = await _on_demand("org_guidance_two_turns")
     shared = {
         "store": InMemorySessionStore(),
@@ -474,5 +457,51 @@ async def test_guidance_put_in_effect_joins_the_conversation_once_and_for_good(
     assert [_mentions(r, "Never query") for r in requests] == [0, 1, 1, 1, 1], (
         "said when it comes into effect, and not said again by the next turn"
     )
-    for earlier, later in pairwise(requests):
-        assert _shared_prefix(earlier, later) == len(earlier.messages)
+    assert_each_extends_the_one_before(requests)
+
+
+async def test_the_checklist_a_loaded_tool_a_subagent_and_the_next_turn_only_add_to_the_request(
+    servers: _Servers,
+) -> None:
+    """Whole session, main agent and subagent apart: each sends what it sent before, then more."""
+    org, store = await _on_demand("org_prefix_kept"), InMemorySessionStore()
+    kept = {
+        "store": store,
+        "transcript_store": InMemoryTranscriptStore(),
+        "compaction_store": InMemoryCompactionStore(),
+    }
+
+    def checklist(status: str) -> tuple[str, str, dict[str, Any]]:
+        return (
+            "call",
+            "update_task_checklist",
+            {"tasks": [{"id": "1", "title": "Read the logs", "status": status}]},
+        )
+
+    first = await run_turn(
+        org,
+        steps=[
+            checklist("in_progress"),
+            ("call", "load_tools", {"names": [SEARCH]}),
+            ("call", SEARCH, {"q": "a"}),
+            ("call", "delegate_subagent", {"role": "explorer", "task": "look around"}),
+            ("call", "list_dir", {"path": "."}),
+            ("call", "glob_files", {"pattern": "*.py"}),
+            ("say", "What the child found."),
+            ("say", "Its report."),
+            checklist("completed"),
+            ("say", "Done."),
+        ],
+        **kept,
+    )
+    second = await run_turn(org, prompt="And now?", steps=[checklist("completed")], **kept)
+
+    requests = [r for r in [*first.model.requests, *second.model.requests] if r.tools]
+    mine = [r for r in requests if "delegate_subagent" in _names(r)]
+    childs = [r for r in requests if "delegate_subagent" not in _names(r)]
+    assert len(mine) == 8 and len(childs) == 4
+    assert_each_extends_the_one_before(mine)
+    assert_each_extends_the_one_before(childs)
+    assert [len(r.tools) - len(mine[0].tools) for r in mine] == [0, 0, 1, 1, 1, 1, 1, 1], (
+        "a loaded tool is added after the others, once"
+    )

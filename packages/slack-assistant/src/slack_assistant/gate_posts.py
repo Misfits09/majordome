@@ -7,6 +7,8 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
+from slack_assistant.block_kit import build_approval_blocks
+from specifications.interfaces.agent import InteractiveQuestion
 from specifications.interfaces.chat import approval_content, approval_target
 
 # What the approval message shows of a long call; the rest goes in a file.
@@ -54,6 +56,31 @@ def approval_view(payload: dict[str, Any], *, attach: bool, where: str) -> Appro
         description=description,
         context="\n".join(notes),
         files=files if attach else (),
+    )
+
+
+def approval_card(
+    payload: dict[str, Any], view: ApprovalView, *, session_id: str
+) -> list[dict[str, Any]]:
+    action = str(payload.get("action_type") or "action")
+    return build_approval_blocks(
+        action_id=str(payload.get("action_id", "")),
+        title=f"Approval Required — {action} ({payload.get('risk_level', 'medium')} risk)",
+        description=view.description,
+        context=view.context,
+        action_type=action,
+        session_id=session_id,
+    )
+
+
+def question_of(payload: dict[str, Any]) -> InteractiveQuestion:
+    """``payload`` is a ``DecisionRequiredPayload``."""
+    return InteractiveQuestion(
+        question_id=payload["question_id"],
+        question_text=payload["question_text"],
+        options=payload.get("options", []),
+        is_multi_select=payload.get("is_multi_select", False),
+        default_recommended_option=payload.get("default_recommended_option"),
     )
 
 

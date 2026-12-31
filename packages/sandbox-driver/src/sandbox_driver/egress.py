@@ -47,6 +47,27 @@ def _network_of(entry: str) -> str | None:
         return None
 
 
+_HOST_ENTRY = re.compile(r"[\w*?-]+(\.[\w*?-]+)*\.?")
+
+
+def entry_error(entry: str, *, host_patterns: bool) -> str | None:
+    """Why an allowlist entry would allow nothing, if so. ``host_patterns``: whether the driver
+    can apply ``*.suffix``."""
+    if _network_of(entry) is not None:
+        return None
+    if not _HOST_ENTRY.fullmatch(entry):
+        return (
+            f"'{entry}' is not a host name, an IP address or a CIDR block (leave out the scheme, "
+            "the port and the path)"
+        )
+    if not host_patterns and set("*?") & set(entry):
+        return (
+            f"'{entry}' cannot be enforced on Kubernetes, whose network policies know addresses "
+            "only: list each host name, or the CIDR blocks behind them"
+        )
+    return None
+
+
 async def resolve_hosts(entries: Iterable[str]) -> dict[str, list[str]]:
     """The addresses of every allowlist entry that is a resolvable host name."""
     names = [entry for raw in entries if (entry := raw.strip()) and _network_of(entry) is None]

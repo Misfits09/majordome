@@ -8,6 +8,7 @@ import base64
 import hashlib
 import hmac
 import json
+import re
 from collections.abc import Callable
 from typing import Any
 
@@ -203,6 +204,62 @@ async def test_a_comment_on_an_unchanged_line_is_kept_in_the_review(
     assert "Changes requested" in posted[1] and "`a.py:99` about 99" in posted[1]
 
 
+async def test_a_review_is_written_answered_and_settled_on_bitbucket(
+    serve: Callable[[Handler], None],
+) -> None:
+    """Over what Bitbucket keeps: the agent reads back the threads its review opened."""
+    pull = "/2.0/repositories/acme/app/pullrequests/7"
+    kept: list[dict[str, Any]] = []
+    verdicts: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.headers["authorization"]
+        what = request.url.path.removeprefix(pull)
+        if request.method == "GET" and what == "/comments":
+            return httpx.Response(200, json={"values": kept})
+        if request.method == "POST" and what == "/comments":
+            body = json.loads(request.content)
+            if (body.get("inline") or {}).get("to") == 99:
+                return httpx.Response(400, json={"error": {"message": "not in the diff"}})
+            kept.append({"id": len(kept) + 1, "user": {"nickname": "bot"}, **body})
+            return httpx.Response(201, json=kept[-1])
+        if request.method == "POST" and what in ("/approve", "/request-changes"):
+            verdicts.append(what)
+            return httpx.Response(200, json={})
+        if request.method == "POST" and (named := re.fullmatch(r"/comments/(\d+)/resolve", what)):
+            kept[int(named[1]) - 1]["resolution"] = {"type": "comment_resolution"}
+            return httpx.Response(200, json={})
+        return httpx.Response(404, json={"error": {"message": f"{request.method} {what}"}})
+
+    async def change(action: str, **fields: Any) -> str:
+        return await _call(
+            "forge_change_request",
+            {"repository": BITBUCKET, "number": 7, "actions": [action], **fields},
+        )
+
+    serve(handler)
+    comments = [{"path": "a.py", "line": n, "body": f"about {n}"} for n in (2, 5, 99)]
+    said = await change(
+        "review", event="request_changes", body="Three things.", review_comments=comments
+    )
+    assert "2 inline; 1 on lines the diff does not change" in said
+    assert verdicts == ["/request-changes"]
+
+    await change("reply", thread_id="1", body="Fixed.")
+    await change("resolve", thread_id="1")
+    assert "Give the thread id" in await change("reply", thread_id="../7/merge", body="x")
+
+    read = (await change("threads")).split("thread ")
+    assert [block.split("\n")[0] for block in read[1:]] == [
+        "2 [open] a.py:5", "3 [open]", "1 [resolved] a.py:2",
+    ]  # fmt: skip
+    assert "Three things." in read[2] and "`a.py:99` about 99" in read[2]
+    assert "about 2" in read[3] and "Fixed." in read[3]
+
+    await change("review", event="approve")
+    assert verdicts[1:] == ["/approve"] and len(kept) == 4, "an approval needs no words"
+
+
 async def test_without_a_credential_nothing_is_sent(serve: Callable[[Handler], None]) -> None:
     serve(lambda request: pytest.fail("a request left without a credential"))
     read = {"repository": BITBUCKET, "number": 1, "actions": ["view"]}
@@ -224,6 +281,7 @@ def test_a_batch_is_as_risky_as_its_riskiest_action() -> None:
     merge = approval_needed("auto", tool, call("view", "merge"))
     assert merge is not None and merge.risk_level == "critical"
     assert changes_forge("forge_ci", {"action": "retry"})
+    assert changes_forge("git_push", {}) and not changes_forge("git_commit", {})
     assert not changes_forge("forge_issues", {"action": "view"})
 
 

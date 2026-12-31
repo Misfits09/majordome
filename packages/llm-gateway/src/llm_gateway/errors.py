@@ -10,6 +10,7 @@ from email.utils import parsedate_to_datetime
 import httpx
 import litellm
 
+from llm_gateway.usage_totals import FailureReason
 from specifications.interfaces.llm import ModelExecutionError
 
 
@@ -39,6 +40,23 @@ def is_context_overflow(error: Exception) -> bool:
     if status != 400:
         return False
     return _TOO_LONG.search(f"{error} {getattr(error, 'body', '') or ''}") is not None
+
+
+def failure_reason(error: Exception) -> FailureReason:
+    """What kind of failure this is, for whoever watches the provider."""
+    if is_context_overflow(error):
+        return "context_window"
+    kinds: tuple[tuple[type[Exception], FailureReason], ...] = (
+        (litellm.exceptions.AuthenticationError, "credentials"),
+        (litellm.exceptions.PermissionDeniedError, "credentials"),
+        (litellm.exceptions.NotFoundError, "not_found"),
+        (litellm.exceptions.RateLimitError, "rate_limit"),
+        (litellm.exceptions.Timeout, "timeout"),
+        (litellm.exceptions.BadRequestError, "refused"),
+        (DataGovernanceError, "refused"),
+        (TimeoutError, "timeout"),
+    )
+    return next((reason for kind, reason in kinds if isinstance(error, kind)), "unavailable")
 
 
 # Non-retryable error substrings / signatures that represent user or client configuration mistakes

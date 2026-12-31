@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING
 
 from starlette.requests import HTTPConnection
 
-from api.auth.api_tokens import ApiTokens, is_api_token
+from api.auth.api_tokens import SCIM_TOKEN_PREFIX, ApiTokens, is_api_token
 from api.auth.context import RequestContext
 from api.auth.jwt_validator import JWTValidationError, JWTValidator
 from api.auth.oidc_bearer import oidc_member
@@ -143,7 +143,8 @@ async def token_member(raw: str, db_mgr: DatabaseSessionManager | None) -> Reque
     """The member a personal API token or an OpenID Connect token acts as now."""
     if is_api_token(raw):
         return await ApiTokens(db_mgr).authenticate(raw)
-    if not raw or verify_session_token(raw) is not None:
+    # What provisions an organization is nobody's sign-in, and no identity provider's token.
+    if not raw or raw.startswith(SCIM_TOKEN_PREFIX) or verify_session_token(raw) is not None:
         return None
     return await oidc_member(raw, db_mgr)
 

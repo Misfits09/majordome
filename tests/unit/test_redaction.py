@@ -7,6 +7,7 @@ the pipeline cannot quietly corrupt ordinary tool output.
 
 from __future__ import annotations
 
+import re
 import time
 
 import pytest
@@ -121,12 +122,12 @@ def test_policy_from_settings_defaults_are_safe() -> None:
         {
             "redaction_enabled": False,
             "pii_redaction_enabled": True,
-            "redaction_patterns": "TENANT-[0-9]+, BUILD-[0-9]+",
+            "redaction_patterns": "TENANT-[0-9]{1,3}\nBUILD-[0-9]+",
         }
     )
     assert configured.enabled is False
     assert configured.pii_enabled is True
-    assert configured.extra_patterns == ("TENANT-[0-9]+", "BUILD-[0-9]+")
+    assert configured.extra_patterns == ("TENANT-[0-9]{1,3}", "BUILD-[0-9]+")
 
 
 # Built from pieces so that no scanner takes this file for a leak.
@@ -345,3 +346,55 @@ def test_one_huge_output_is_redacted_in_reasonable_time() -> None:
     Redactor().settled(hostile + "-----BEGIN " + "A " * 100_000 + "!")
 
     assert time.monotonic() - started < 5
+
+
+def _with_pattern(pattern: str) -> Redactor:
+    return Redactor(RedactionPolicy(extra_patterns=(pattern,)))
+
+
+@pytest.mark.parametrize(
+    "pattern", [r"(a+)+$", r"(a|aa)+$", r"(?<!x)(a+)+$", r"(a+)+\1$", r"\b(a+)+$"]
+)
+@pytest.mark.parametrize("end", ["!", "é!"])
+def test_no_expression_can_stall_the_platform(pattern: str, end: str) -> None:
+    text = "a" * 40_000 + end
+    redactor = _with_pattern(pattern)
+    started = time.monotonic()
+    shown = redactor.redact(text).text
+    redactor.settled(text)
+    assert time.monotonic() - started < 5
+    # An expression too slow to answer hides the text: it may hold what it was written for.
+    assert shown == text or shown.startswith("[withheld")
+
+
+@pytest.mark.parametrize(
+    ("pattern", "secret", "text"),
+    [
+        (r"\bEMP\d{1,3}\b", "EMP123", "id EMP123."),
+        (r"dossier-\w+", "dossier-é8ü", "le dossier-é8ü ici"),
+        (r"n°[\d]+", "n°٣٤", "n°٣٤"),
+        (r"code=\S+$", "code=q1w2", "code=q1w2\n"),
+        (r"(?m)^pin \d+$", "pin 42", "a\npin 42\nb"),
+        (r"[]$\w]{4}!", "a]$b!", "x a]$b!"),
+        (r"(?<=badge )\d+", "777", "badge 777"),
+        (r"(\d)\1{3}", "4444", "x4444"),
+        (r"x{0,1500}y{4}", "yyyy", "yyyy"),
+        (r"code\s\d{6}", "123456", "code\u00a0123456"),
+        (r"code[\s:]\d{6}", "123456", "code\u202f123456"),
+        (r"code\S\d{6}", "123456", "codeé123456"),
+        (r"\bÉclair-\d+\b", "Éclair-7", "un Éclair-7."),
+        (r"\bcafe\b", "cafe", "cafe\u0301"),
+        (r"ref\W\d+", "ref§12", "ref§12"),
+        (r"ref[\W_]\d+", "ref§12", "ref§12"),
+        (r"tok[[-]\d+", "tok[12", "tok[12"),
+        (r"ax{,5}b\d", "axxb1", "axxb1"),
+        (r"\bpin \d+", "pin 42", "\ud800 pin 42"),
+        (r"pin \d+", "pin 42", "\ud800 pin 42"),
+    ],
+)
+def test_expressions_saved_earlier_still_remove_what_they_did(
+    pattern: str, secret: str, text: str
+) -> None:
+    result = _with_pattern(pattern).redact(text)
+    assert re.search(pattern, text), "the case itself"
+    assert result.count >= 1 and secret not in result.text

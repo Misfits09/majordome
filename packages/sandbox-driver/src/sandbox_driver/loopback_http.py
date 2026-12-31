@@ -14,6 +14,7 @@ import re
 import shlex
 import uuid
 from dataclasses import dataclass, field
+from urllib.parse import quote, unquote
 
 from sandbox_driver.blobs import DEFAULT_MAX_BYTES, read_bytes
 from sandbox_driver.exceptions import SandboxExecutionError
@@ -44,7 +45,7 @@ def _validate(port: int, method: str, path: str) -> None:
         raise LoopbackError(f"Port must be between {MIN_PORT} and {MAX_PORT}.")
     if method not in ALLOWED_METHODS:
         raise LoopbackError(f"Method {method} is not allowed.")
-    if not _PATH.match(path) or ".." in path.split("?", 1)[0].split("/"):
+    if not _PATH.match(path) or ".." in unquote(path.split("?", 1)[0]).split("/"):
         raise LoopbackError("Invalid request path.")
 
 
@@ -63,6 +64,13 @@ def _parse_headers(raw: str) -> tuple[int, dict[str, str]]:
         if name and _HEADER_NAME.match(name.strip()):
             headers[name.strip().lower()] = value.strip()
     return int(parts[1]), headers
+
+
+def quoted_target(raw_path: bytes, query: bytes) -> str:
+    """A path and query as a browser sent them, with what a URL does not carry as is (a space,
+    an accent) encoded, and what it had encoded left alone."""
+    target = quote(raw_path, safe="/%:@!$&'()*+,;=~[]")
+    return target + (f"?{quote(query, safe="/%:@!$&'()*+,;=~[]?")}" if query else "")
 
 
 async def request_loopback(
@@ -99,7 +107,8 @@ async def request_loopback(
     else:
         stage = ""
     command = (
-        f"{stage}curl -sS --max-time {int(timeout_seconds)} {method_arg} "
+        # Brackets are a path of the app (``/posts/[id].js``), never ranges for curl to expand.
+        f"{stage}curl -sS --globoff --path-as-is --max-time {int(timeout_seconds)} {method_arg} "
         f"-D {head_file} -o {body_file}{header_args}{body_arg} "
         f"{shlex.quote(f'http://127.0.0.1:{port}{path}')} "
         f"&& base64 -w0 {head_file}"

@@ -209,6 +209,7 @@ async def build_launch(ctx: TurnContext, spec: HarnessSpec, prompt: str) -> Harn
         ctx.binding.policy.gated_tools
         or any(hook.event == "pre_tool" for hook in ctx.binding.policy.hooks)
     )
+    reviews = ctx.binding.policy.review_base is not None
     overlay = ctx.req.overlay
     listed = ctx.binding.whitelisted_tools
     blocked = (
@@ -240,6 +241,7 @@ async def build_launch(ctx: TurnContext, spec: HarnessSpec, prompt: str) -> Harn
         transcript=seed_transcript(history, 0, ctx.req.prompt),
         checklist=tuple(dict(task) for task in checklist if isinstance(task, dict)),
         gate_every_call=gate_every_call,
+        ignores_checkout_instructions=reviews,
         thread_id=thread_id,
         thread_turns=turns_of(session.metadata or {}, spec, requester),
         files=files,
@@ -262,6 +264,7 @@ async def build_launch(ctx: TurnContext, spec: HarnessSpec, prompt: str) -> Harn
             ctx.binding.policy.permission_mode,
             blocked,
             gate_every_call,
+            reviews,
             # A warm CLI is never another person's, nor on another runner.
             requester,
             host.connection.runner_id if host is not None else "",

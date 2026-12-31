@@ -93,6 +93,12 @@ Administrators can also turn on **auto link by verified e-mail** (see [Administr
 
 An administrator binds the connected workspace to the organization under **Settings → Slack → Workspace**. Unbound workspaces use `SLACK_DEFAULT_ORG_ID` (see the [configuration reference](/install/configuration)).
 
+## When you left the page
+
+When a turn you started in Majordome, or your mission, waits for your approval or your answer, and you have had no page of Majordome open for a minute, the request comes to you as a direct message with its buttons. Answer there and the work goes on in its own conversation. Answer anywhere else, or stop the turn, and the message says so and loses its buttons a few seconds later. Each request is sent once, and only to a [connected account](#connect-your-account) that may still write in the conversation. A conversation that is already in Slack, Teams, Mattermost or Discord shows its requests there instead.
+
+**Slack message while away**, in **Settings → Preferences**, switches it off.
+
 ## Missions
 
 A [mission](/use/automation#missions) can deliver each run's result to a Slack channel through one of your bots, with a link to the session.

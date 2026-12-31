@@ -26,6 +26,7 @@ from sandbox_driver.fake_driver import FakeSandboxDriver
 from specifications.interfaces.sandbox import ExecResult, SandboxStatus
 from specifications.interfaces.session import SessionRecord
 from tests.support.git_gateway import capability_in, gateway_writes
+from tests.support.sandbox import running
 
 ORG, USER, SESSION = "org_cap", "user_cap", "sess"
 HOUR = git_gateway_token.GIT_GATEWAY_TTL_SECONDS
@@ -67,7 +68,7 @@ def test_an_expired_token_is_distinguished_from_a_forged_one(
 async def test_the_gateway_file_gets_a_new_capability_once_less_than_twenty_minutes_remain(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    driver = FakeSandboxDriver()
+    driver = running(FakeSandboxDriver(), SESSION)
     driver.script_command("git config", ExecResult(0, "", "", 0))
     clock = {"now": START}
     monkeypatch.setattr(git_gateway_token.time, "time", lambda: clock["now"])
@@ -93,7 +94,7 @@ async def test_the_gateway_file_gets_a_new_capability_once_less_than_twenty_minu
 async def test_a_stopped_sandbox_is_not_started_to_renew_its_file(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    driver = FakeSandboxDriver()
+    driver = running(FakeSandboxDriver(), SESSION)
     driver.script_command("git config", ExecResult(0, "", "", 0))
     await _inject(driver)
     await driver.hibernate_sandbox(SESSION)
@@ -128,7 +129,7 @@ async def test_an_expired_capability_is_served_only_while_the_session_has_a_turn
 
 
 def _sandbox_refused_with(stderr: str) -> tuple[_Sandbox, FakeSandboxDriver]:
-    driver = FakeSandboxDriver()
+    driver = running(FakeSandboxDriver(), SESSION)
     driver.script_command("git fetch", ExecResult(128, "", stderr, 0))
     return _Sandbox(driver, SESSION, "/workspace/app"), driver
 

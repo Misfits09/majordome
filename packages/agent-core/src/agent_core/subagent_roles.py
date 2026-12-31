@@ -14,12 +14,14 @@ import shlex
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from agent_core.tools.base_branch import list_from_base, read_from_base
 from agent_core.tools.project_instructions import clamp_instructions
 from specifications.interfaces.agent import (
     DEFAULT_SUBAGENT_COST_USD,
     DEFAULT_SUBAGENT_STEPS,
     SUBAGENT_ISOLATIONS,
     SUBAGENT_TIERS,
+    ReviewBase,
     SubagentConfig,
 )
 from specifications.interfaces.llm import ToolDefinition
@@ -303,11 +305,26 @@ def parse_role_file(path: str, text: str) -> SubagentConfig | None:
     )
 
 
-async def load_repository_roles(
-    driver: SandboxDriverProtocol, session_id: str, folder: str
+async def _roles_from_base(
+    driver: SandboxDriverProtocol, session_id: str, directory: str, base: ReviewBase
 ) -> dict[str, SubagentConfig]:
-    """The roles ``folder`` defines in ``.majordome/agents/*.md`` (best effort, at most a dozen)."""
+    paths = await list_from_base(driver, session_id, directory, base, r"^[^/]+\.md$")
+    roles: dict[str, SubagentConfig] = {}
+    for path in paths[:MAX_REPOSITORY_ROLES]:
+        role = parse_role_file(path, await read_from_base(driver, session_id, path, base) or "")
+        if role is not None:
+            roles.setdefault(role.id, role)
+    return roles
+
+
+async def load_repository_roles(
+    driver: SandboxDriverProtocol, session_id: str, folder: str, base: ReviewBase | None = None
+) -> dict[str, SubagentConfig]:
+    """The roles ``folder`` defines in ``.majordome/agents/*.md`` (best effort, at most a dozen);
+    in a review (``base``), those of the base branch."""
     directory = posixpath.join(folder, REPOSITORY_ROLES_DIR)
+    if base is not None:
+        return await _roles_from_base(driver, session_id, directory, base)
     listing = await driver.exec_command(
         session_id,
         f"ls -1 {shlex.quote(directory)}/*.md 2>/dev/null | head -n {MAX_REPOSITORY_ROLES}",

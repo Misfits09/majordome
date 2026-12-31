@@ -354,7 +354,7 @@ async def update_session(
     _check_patch_rights(req, owns_or_administers_session(record, req_user, roles))
     if req.is_shared is not None or req.collaborators is not None:
         require_shareable(record)
-    await _usable_agent(request, record.tenant_org_id, req_user, roles, req.agent_id)
+    await usable_agent(request, record.tenant_org_id, req_user, roles, req.agent_id)
     # Applied to the stored record under its row lock: a turn may be recording its answer or
     # its active repository at the same moment, and a whole-record write would erase them.
     updated = await store.mutate_session(
@@ -413,7 +413,7 @@ async def _bind_agent(
     caller's default agent (``default_agent``), else none (the platform's). A raw session has
     no agent to default to."""
     if req.agent_id:
-        await _usable_agent(request, org_id, user_id, roles, req.agent_id)
+        await usable_agent(request, org_id, user_id, roles, req.agent_id)
         metadata["agent_id"] = req.agent_id
         return
     if req.mode == "direct" or metadata.get("agent_id"):
@@ -424,7 +424,7 @@ async def _bind_agent(
         metadata["agent_id"] = choice.agent_id
 
 
-async def _usable_agent(
+async def usable_agent(
     request: Request, org_id: str, user_id: str, roles: list[str], agent_id: str | None
 ) -> None:
     """403 for an agent the caller may not use (``agent_access``)."""

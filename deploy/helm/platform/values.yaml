@@ -8,10 +8,15 @@ global:
   # Model prices and sizes come from the table shipped with the release. true downloads LiteLLM's
   # current table from its public repository at each start instead (never when air-gapped).
   downloadModelPrices: false
+  # Secrets (in the release namespace) that pull the platform's images from a private registry:
+  # names, or {name: ...}. Sandboxes have their own: sandbox.imagePullSecrets.
+  imagePullSecrets: []
 
 # Enterprise Identity & Authentication Configuration
 auth:
-  enabled: false # Set true to enforce OIDC / OAuth in production
+  # Offers the identity providers below. Unset, they are offered once one is named (oidc.issuer or
+  # a google or github clientId); false never offers them.
+  enabled: ~
   nextauthUrl: "" # Custom full canonical URL (e.g. https://majordome.example.com). Defaults to https://{{ .Values.global.domain }} if ingress.tls is configured, else http://
   # Signs session cookies. REQUIRED (>= 32 chars) unless existingSecret provides NEXTAUTH_SECRET.
   sessionSecret: ""
@@ -56,6 +61,7 @@ auth:
     # true: for a provider that never sends email_verified (Microsoft Entra ID). Only when people
     # cannot choose their address there: it decides their organization and who is an administrator.
     assumeEmailVerified: false
+    groupsClaim: "" # the claim that lists a person's groups (default: "groups")
     clientId: ""
     clientSecret: ""
     existingSecret: ""
@@ -77,9 +83,35 @@ auth:
 
 
 backend:
+  # The API runs unprivileged. runAsUser: 0 with runAsNonRoot: false makes it root again.
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+    fsGroup: 10001
+    fsGroupChangePolicy: OnRootMismatch
+    seccompProfile:
+      type: RuntimeDefault
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop: ["ALL"]
+  # Releases up to 0.20.0 wrote the volume of uploads as root. "" hands it over in an init
+  # container (which runs as root) when that volume predates this; set false for a namespace that
+  # refuses root, true when you render without reading the cluster and your storage has no fsGroup.
+  volumePermissions:
+    enabled: ""
+  # Where the pods may run, and volumes of your own (a corporate CA, say).
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  topologySpreadConstraints: []
+  extraVolumes: []
+  extraVolumeMounts: []
   image:
     repository: ghcr.io/misfits09/majordome-backend
-    tag: "0.20.0"
+    tag: "0.21.0"
     pullPolicy: IfNotPresent
   # More than one replica (here or by autoscaling) needs attachments.s3.bucket: uploaded files
   # are otherwise on one pod's volume, and the chart refuses to install.
@@ -187,6 +219,8 @@ backend:
     # "true" starts the API although its maintenance connection (ADMIN_DATABASE_URL) cannot see
     # every organization's rows: schedules, turn recovery, retention and Slack bots then do nothing.
     MAJORDOME_ALLOW_LIMITED_MAINTENANCE: "false"
+    # "true" lets production start without a database: everything is then lost at each restart.
+    MAJORDOME_ALLOW_IN_MEMORY_STORE: "false"
 
   migrations:
     # Run `alembic upgrade head` in an init container before each rollout. Disable only if your
@@ -194,7 +228,9 @@ backend:
     enabled: true
   database:
     # Inline database URL (only used if existingSecret is not provided)
-    url: "postgresql+asyncpg://majordome_app:postgres_prod_password@majordome-postgres:5432/majordome"
+    url: ""
+    # The schema owner's URL, for the migrations: required with url (the same one if a single
+    # role does both).
     adminUrl: ""
     # External Secret reference for database connection string
     existingSecret: ""
@@ -299,8 +335,10 @@ backend:
     maxReplicas: "" # empty: 4
     targetCPUUtilizationPercentage: "" # empty: 70
   podDisruptionBudget:
+    # Made only when two replicas are guaranteed: over a single pod it blocks every node drain.
     enabled: true
     minAvailable: 1
+    blockDrains: false # true: keep it with one replica too
   # Memory sizing follows the M2 code-index math: a full session is ~9 MB, the global
   # code-index ceiling is 192 MiB, and tiktoken/context buffers add further headroom.
   # 2Gi leaves room for the index ceiling plus base runtime and concurrent turns.
@@ -409,10 +447,17 @@ integrations:
 # turn and connection and ends with the turn. Without the runner, command servers are unavailable;
 # remote (HTTP/SSE) servers are unaffected.
 mcpRunner:
+  # Where the pods may run, and volumes of your own (a corporate CA, say).
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  topologySpreadConstraints: []
+  extraVolumes: []
+  extraVolumeMounts: []
   enabled: true
   image:
     repository: ghcr.io/misfits09/majordome-mcp-runner
-    tag: "0.20.0"
+    tag: "0.21.0"
     pullPolicy: IfNotPresent
   # Secret shared with the backend. Empty generates one and keeps it across upgrades.
   token: ""
@@ -455,9 +500,30 @@ mcpRunner:
     allowedEgressRules: [] # e.g. a cluster-internal service a server must reach
 
 frontend:
+  # The web app runs as the image's own unprivileged user.
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 1001
+    runAsGroup: 1001
+    fsGroup: 1001
+    fsGroupChangePolicy: OnRootMismatch
+    seccompProfile:
+      type: RuntimeDefault
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop: ["ALL"]
+  # Where the pods may run, and volumes of your own (a corporate CA, say).
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  topologySpreadConstraints: []
+  extraVolumes: []
+  extraVolumeMounts: []
   image:
     repository: ghcr.io/misfits09/majordome-frontend
-    tag: "0.20.0"
+    tag: "0.21.0"
     pullPolicy: IfNotPresent
   replicas: 2
   service:
@@ -507,7 +573,6 @@ ingress:
     nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
     nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
     # Uploaded files (MAJORDOME_ATTACHMENT_MAX_BYTES, 25 MB) pass through the ingress.
-    nginx.ingress.kubernetes.io/proxy-body-size: "30m"
     nginx.ingress.kubernetes.io/websocket-services: "majordome-backend"
   hosts:
     - host: "" # empty: global.domain
@@ -589,6 +654,12 @@ sandbox:
   # Names of image-pull Secrets (in the sandbox namespace) for a private/mirrored registry.
   imagePullSecrets: []
   namespace: "agent-sandboxes"
+  # false: the namespace exists already, and the chart does not make it. Either way uninstalling
+  # leaves it, with its workspaces.
+  createNamespace: true
+  # Pod Security level the namespace the chart makes enforces; "" sets none.
+  podSecurity:
+    enforce: baseline
   # Cloud storage class mapping:
   # - AWS EKS: "gp3"
   # - Azure AKS: "managed-csi"
@@ -607,7 +678,11 @@ sandbox:
       enabled: false
       schedule: "0 3 * * *"
       keep: 7
-      image: "bitnami/kubectl:1.31"
+      image: "alpine/kubectl:1.35.4" # any image with kubectl and a shell
+      # Over 0: backups of a session whose workspace is gone are deleted once this many days old.
+      # That includes idle sessions whose workspace was released (sandboxes.workspace_release_days),
+      # for which these may be the only copy of work that was not pushed. 0: they are all kept.
+      orphanDays: 0
   # Inactivity lifecycle reconciliation
   inactivity:
     pauseSeconds: 1800 # Seconds of inactivity before hibernating sandbox pod (30 minutes)
@@ -635,10 +710,22 @@ sandbox:
   #     storageClassName: ""
   #     resources: {requests: {cpu: "2", memory: 8Gi}, limits: {cpu: "8", memory: 32Gi}}
   profiles: {}
+  # What a sandbox may write outside its workspace (/tmp, installed packages), on the disk its
+  # node shares with other sandboxes. Past the limit that sandbox is evicted and starts again,
+  # its workspace kept. "0" sets none, as before 0.21. A profile's `resources` may set its own.
+  ephemeralStorage:
+    limit: "10Gi"
+    request: "512Mi"
   quota:
     enabled: true
+    # Sandboxes running at once.
     pods: "50"
-    requestsStorage: "500Gi"
+    # Workspace volumes. A sleeping session keeps its volume and has no pod, so there are many
+    # more of them; empty allows 4 per pod.
+    volumes: ""
+    # What those volumes ask for together: `volumes` times the workspace disk (30Gi by default,
+    # Settings > Sandboxes). Past any of these limits a new session is told what is full.
+    requestsStorage: "6000Gi"
   networkPolicy:
     enabled: true
     # Mitigate SSRF by blocking access to cloud instance metadata (169.254.169.254/32)
@@ -688,14 +775,47 @@ serviceAccount:
   name: "majordome-backend"
 
 postgresql:
+  # 999 is the postgres user of the Debian images (70 in the Alpine ones).
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 999
+    runAsGroup: 999
+    fsGroup: 999
+    fsGroupChangePolicy: OnRootMismatch
+    seccompProfile:
+      type: RuntimeDefault
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop: ["ALL"]
+  # Where the pods may run, and volumes of your own (a corporate CA, say).
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  topologySpreadConstraints: []
+  extraVolumes: []
+  extraVolumeMounts: []
   enabled: true
   image:
     repository: pgvector/pgvector
     tag: pg16
   database: majordome
   username: postgres
-  password: postgres_prod_password
+  # The superuser's password, and the application role's (appPassword). Empty: the ones the
+  # release already uses, else generated. A given password without appPassword serves both roles.
+  # Set them where the chart is rendered without reading the cluster (Argo CD, "helm template"):
+  # with no secret in the values to derive them from, that renders 0.20.0's public default.
+  password: ""
   appUsername: majordome_app
+  appPassword: ""
+  # The bundled database takes these passwords again each time it starts, so that changing them
+  # on upgrade works. false: the roles are never touched after the database is created.
+  syncPasswords: true
+  # Only the backend may connect. additionalFrom lists further peers (NetworkPolicy "from").
+  networkPolicy:
+    enabled: true
+    additionalFrom: []
   # Persistence configuration for PostgreSQL data (StatefulSet PVC)
   persistence:
     enabled: true
@@ -704,3 +824,12 @@ postgresql:
   # External Secret reference for PostgreSQL password
   existingSecret: ""
   existingSecretPasswordKey: "POSTGRES_PASSWORD"
+
+# For the Prometheus Operator (its CRDs must be installed). Labels: what your Prometheus selects on,
+# for example {release: prometheus}.
+monitoring:
+  # The alerts of files/alerts.yaml: failing turns, model providers, sandboxes and HTTP answers,
+  # latency, cost, queue.
+  prometheusRule:
+    enabled: false
+    labels: {}

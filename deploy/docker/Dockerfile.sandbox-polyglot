@@ -5,21 +5,43 @@
 ARG BASE_IMAGE=majordome-sandbox:dev
 FROM ${BASE_IMAGE}
 
+# Change a version together with its checksums: https://go.dev/dl and
+# https://static.rust-lang.org/rustup/archive/<version>/<target>/rustup-init.sha256
 ARG GO_VERSION=1.25.3
-ARG RUST_TOOLCHAIN=stable
+ARG GO_SHA256_AMD64=0335f314b6e7bfe08c3d0cfaa7c19db961b7b99fb20be62b0a826c992ad14e0f
+ARG GO_SHA256_ARM64=1d42ebc84999b5e2069f5e31b67d6fc5d67308adad3e178d5a2ee2c9ff2001f5
+ARG RUSTUP_VERSION=1.29.4
+ARG RUSTUP_SHA256_AMD64=dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13
+ARG RUSTUP_SHA256_ARM64=62688ed6e38d7331725d3d7d6029811188350be85d74f07f6edf22929a8a9125
+ARG RUST_TOOLCHAIN=1.101.0
+# The key Adoptium signs its packages with.
+ARG ADOPTIUM_KEY_FINGERPRINT=3B04D753C9050D9A5D343F39843C48A565F8F04B
 USER root
 # Java 21 from Adoptium (Debian bookworm ships 17), with Maven.
 RUN mkdir -p /etc/apt/keyrings \
-    && curl -fsSL https://packages.adoptium.net/artifactory/api/gpg/key/public | gpg --dearmor -o /etc/apt/keyrings/adoptium.gpg \
+    && curl -fsSL -o /tmp/adoptium.asc https://packages.adoptium.net/artifactory/api/gpg/key/public \
+    && [ "$(gpg --show-keys --with-colons /tmp/adoptium.asc | awk -F: '$1 == "fpr" { print $10; exit }')" = "${ADOPTIUM_KEY_FINGERPRINT}" ] \
+    && gpg --dearmor -o /etc/apt/keyrings/adoptium.gpg /tmp/adoptium.asc \
+    && rm /tmp/adoptium.asc \
     && echo "deb [signed-by=/etc/apt/keyrings/adoptium.gpg] https://packages.adoptium.net/artifactory/deb bookworm main" > /etc/apt/sources.list.d/adoptium.list \
     && apt-get update \
     && apt-get install -y --no-install-recommends temurin-21-jdk maven \
     && rm -rf /var/lib/apt/lists/*
 RUN ARCH="$(dpkg --print-architecture)" \
-    && curl -fsSL "https://go.dev/dl/go${GO_VERSION}.linux-${ARCH}.tar.gz" | tar -C /usr/local -xz
+    && if [ "$ARCH" = "arm64" ]; then sum="${GO_SHA256_ARM64}"; else sum="${GO_SHA256_AMD64}"; fi \
+    && curl -fsSL -o /tmp/go.tar.gz "https://go.dev/dl/go${GO_VERSION}.linux-${ARCH}.tar.gz" \
+    && echo "$sum  /tmp/go.tar.gz" | sha256sum -c - \
+    && tar -C /usr/local -xzf /tmp/go.tar.gz \
+    && rm /tmp/go.tar.gz
 ENV RUSTUP_HOME=/opt/rustup \
     PATH=/usr/local/go/bin:/opt/cargo/bin:${PATH}
-RUN curl -fsSL https://sh.rustup.rs | CARGO_HOME=/opt/cargo sh -s -- -y --no-modify-path --profile minimal --default-toolchain "${RUST_TOOLCHAIN}" \
+RUN if [ "$(dpkg --print-architecture)" = "arm64" ]; then target=aarch64-unknown-linux-gnu sum="${RUSTUP_SHA256_ARM64}"; \
+    else target=x86_64-unknown-linux-gnu sum="${RUSTUP_SHA256_AMD64}"; fi \
+    && curl -fsSL -o /tmp/rustup-init "https://static.rust-lang.org/rustup/archive/${RUSTUP_VERSION}/${target}/rustup-init" \
+    && echo "$sum  /tmp/rustup-init" | sha256sum -c - \
+    && chmod +x /tmp/rustup-init \
+    && CARGO_HOME=/opt/cargo /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain "${RUST_TOOLCHAIN}" \
+    && rm /tmp/rustup-init \
     && chmod -R a+rX /opt/rustup /opt/cargo
 # The toolchains live in /opt, so the devbox's caches under /workspace/.majordome/cache (crates
 # included, through its CARGO_HOME) can be wiped without reinstalling them.

@@ -77,6 +77,9 @@ class TeamMemberView(BaseModel):
     email: str
     name: str
     role: str
+    from_groups: bool = Field(
+        default=False, description="Put there by a group of the identity provider"
+    )
 
 
 class TeamMemberList(BaseModel):
@@ -119,7 +122,11 @@ def _view(team: Team, viewer: Viewer) -> TeamView:
 
 def _member_view(member: TeamMember) -> TeamMemberView:
     return TeamMemberView(
-        user_id=member.user_id, email=member.email, name=member.name, role=member.role
+        user_id=member.user_id,
+        email=member.email,
+        name=member.name,
+        role=member.role,
+        from_groups=member.from_groups,
     )
 
 
@@ -255,7 +262,11 @@ async def delete_team_member(team_id: str, user_id: str, request: Request) -> No
     org_id, viewer = await _viewer(request)
     if user_id != viewer.user_id and not can_manage(viewer, Owner("team", team_id=team_id)):
         raise HTTPException(status_code=403, detail="Only the team's administrators can do this.")
-    if not await remove_team_member(_database(request), org_id, team_id, user_id):
+    try:
+        removed = await remove_team_member(_database(request), org_id, team_id, user_id)
+    except TeamError as err:
+        raise _http(err) from err
+    if not removed:
         raise HTTPException(status_code=404, detail="Not a member of this team.")
     await _audit(
         request,

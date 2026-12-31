@@ -3,6 +3,7 @@
 import React from "react";
 import { Coins } from "lucide-react";
 import { SettingsPage } from "../../../../components/settings/SettingsPage";
+import { ResultsPanel } from "../../../../components/settings/ResultsPanel";
 import { SpendLimitsPanel } from "../../../../components/settings/SpendLimitsPanel";
 import { UsageBreakdown } from "../../../../components/settings/UsageBreakdown";
 import { SchemaSettingsForm } from "../../../../components/settings/SchemaSettingsForm";
@@ -16,7 +17,7 @@ export default function Page() {
       section="Governance"
       title="Spend & usage"
       icon={<Coins className="h-5 w-5" aria-hidden="true" />}
-      description="Limits on what the organization, its teams, members and agents spend, and where the money goes."
+      description="Limits on what the organization, its teams, members and agents spend, where the money goes and what came of it."
     >
       {unmanaged && <NotManaged team={unmanaged} what="spend limits" />}
       {showOrg && <SpendLimitsPanel />}
@@ -24,6 +25,7 @@ export default function Page() {
         <SpendLimitsPanel key={team.id} team={team} />
       ))}
       {showOrg && <UsageBreakdown scope="org" />}
+      {showOrg && <ResultsPanel />}
       {showOrg && (
         <SchemaSettingsForm
           domain="budgets"

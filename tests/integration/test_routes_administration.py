@@ -501,7 +501,7 @@ def test_knowledge_is_imported_and_deleted_by_those_who_manage_it(
     created = client.post("/v1/knowledge/bases", json={"name": "Runbooks"}, headers=tenant.admin)
     assert created.status_code in (200, 201), created.text
     base = f"/v1/knowledge/bases/{created.json()['id']}"
-    page = ImportedDocument(title="Restart", content="Restart the worker.", source="web")
+    page = ImportedDocument("Restart", "Restart the worker.", "web", notice="Cut at 2 MB.")
     monkeypatch.setattr(knowledge, "import_url", AsyncMock(return_value=[page]))
     body = {"kind": "url", "url": "https://docs.example.com/restart"}
 
@@ -518,6 +518,7 @@ def test_knowledge_is_imported_and_deleted_by_those_who_manage_it(
         assert imported.status_code == 503, imported.text
     else:
         assert imported.status_code == 200, imported.text
+        assert imported.json()["notices"] == ["Cut at 2 MB."]
         found = client.post(f"{base}/query", json={"query": "worker"}, headers=tenant.admin)
         assert "Restart the worker." in found.text, found.text
     assert client.delete(base, headers=tenant.admin).status_code == 200

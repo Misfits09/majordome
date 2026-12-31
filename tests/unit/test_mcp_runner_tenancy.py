@@ -8,11 +8,13 @@ import pathlib
 import sys
 from collections.abc import Callable, Iterator
 
+import httpx
 import pytest
 from api.services.mcp_runner import runner_config, runner_status
 from mcp import Client
 from mcp_runner.client import RunnerError, runner_stdio_transport
 from mcp_runner.protocol import InvalidStart, validate_start
+from mcp_runner.server import create_app
 
 from tests.support.runner_thread import TOKEN, start_runner
 
@@ -171,3 +173,29 @@ async def test_the_api_reaches_each_organizations_runner_and_says_when_there_is_
     config = runner_config("org_b")
     assert config is not None and config.url == own
     assert runner_config("org_a").url == default  # type: ignore[union-attr]
+
+
+async def test_a_runner_configured_by_its_environment_serves_the_organization_it_names(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def serves(org_id: str) -> bool:
+        transport = httpx.ASGITransport(app=create_app())
+        async with httpx.AsyncClient(transport=transport, base_url="http://runner") as client:
+            headers = {"Authorization": f"Bearer {TOKEN}"}
+            answer = await client.get("/v1/serves", params={"org_id": org_id}, headers=headers)
+            return bool(answer.json()["serves"])
+
+    monkeypatch.setenv("MCP_RUNNER_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.delenv("MCP_RUNNER_SHARED", raising=False)
+    monkeypatch.setenv("MCP_RUNNER_ORG_ID", " org_a ")
+    for short in ("", "fifteen-chars-x"):
+        monkeypatch.setenv("MCP_RUNNER_TOKEN", short)
+        with pytest.raises(RuntimeError, match="at least 16 characters"):
+            create_app()
+
+    monkeypatch.setenv("MCP_RUNNER_TOKEN", TOKEN)
+    assert [await serves("org_a"), await serves("org_b")] == [True, False]
+    monkeypatch.setenv("MCP_RUNNER_SHARED", "false")
+    assert not await serves("org_b")
+    monkeypatch.setenv("MCP_RUNNER_SHARED", "True")
+    assert await serves("org_b")

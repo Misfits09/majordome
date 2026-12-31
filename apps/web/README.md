@@ -17,7 +17,7 @@ This application serves as the primary Mission Control cockpit for developers. R
    - Interactive single/multi-choice clarification cards with numeric keyboard shortcuts `[1]`, `[2]`, `[3]`.
    - Write-in custom steering instructions.
 4. **The Ignition Console (`IgnitionConsole.tsx`):**
-   - Bottom-docked launch deck with hotkey trigger `⌘⏎` / `Ctrl+Enter` and hyper-orange `[IGNITE MISSION]` button.
+   - Bottom-docked launch deck with hotkey trigger `⌘⏎` / `Ctrl+Enter` and hyper-orange **Run** button.
    - The first message of a session lifts Rocky out of the Run button (`LaunchAnimation.tsx`): `launchAnimation(origin)` asks, `LaunchAnimationHost` in the root layout draws the flight, so it outlives the page change that sending the message causes. Nothing is drawn for reduced motion.
    - Rocky, the brand robot (`components/brand/MajordomeRobot.tsx`), is drawn from `robotArt.ts` and animated by `majordome-motion.css`. Both are generated, with the favicons and the docs artwork, by `uv run --with pillow python scripts/brand/build.py` (needs `rsvg-convert`): change the drawing in `scripts/brand/robot.py`, never the outputs.
 5. **Monaco DiffEditor Panel (`MonacoDiffViewer.tsx`):**
@@ -47,6 +47,9 @@ pnpm --filter web type-check
 # Lint check (ESLint CLI, eslint.config.mjs)
 pnpm --filter web lint
 
+# Unit tests of src/lib: the socket client and the store (Vitest, no browser)
+pnpm --filter web test
+
 # Production build
 pnpm --filter web build
 ```
@@ -57,6 +60,10 @@ pnpm --filter web build
 - `NEXT_PUBLIC_WS_URL`: (Optional) Base WebSocket URL for telemetry streaming (default: `ws://localhost:8000`).
 - `BACKEND_URL` (or `BACKEND_INTERNAL_URL`): where this server passes `/v1`, `/api` and `/health` (default: `http://127.0.0.1:8000`).
 - `MAJORDOME_WEB_TRUST_FORWARDED_FOR`: (Optional) `true` passes a request's `X-Forwarded-For` on to the API; only behind a proxy that writes it (default: the header is dropped).
+
+## End-to-end tests
+
+`pnpm --filter web test:e2e` starts its own servers. When their ports are taken, set `E2E_WEB_PORT`, `E2E_API_PORT`, `E2E_SERVICES_PORT` or `E2E_MCP_RUNNER_PORT`; specs take addresses from `e2e/support/env.ts` only, which the lint checks, so they never touch another instance.
 
 ## Documentation images
 

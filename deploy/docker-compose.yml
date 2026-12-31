@@ -8,10 +8,18 @@
 # an administrator, so it only listens on this machine. For a server, use docker-compose.prod.yml.
 name: majordome-try
 
+# Docker keeps every line of a container's output unless told otherwise: at most 5 files of 20 MB each.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: ${MAJORDOME_LOG_MAX_SIZE:-20m}
+    max-file: "5"
+
 services:
   gateway:
     image: caddy:2-alpine
     restart: unless-stopped
+    logging: *logging
     ports:
       # Not 3000 for MAJORDOME_PORT: there the web app looks for the API's live updates on 8000.
       - "127.0.0.1:${MAJORDOME_PORT:-7070}:80"
@@ -35,6 +43,11 @@ services:
   postgres:
     image: pgvector/pgvector:pg16
     restart: unless-stopped
+    logging: *logging
+    # Time to write its last checkpoint, instead of a recovery at the next start.
+    stop_grace_period: 1m
+    # Away from the MCP runner, which runs other people's programs: only the API reaches it.
+    networks: [database]
     environment:
       POSTGRES_DB: majordome
       POSTGRES_USER: postgres
@@ -52,7 +65,7 @@ services:
 
   # Fetches the image sandboxes start from, then ends: the first task does not wait for it.
   sandbox-image:
-    image: ghcr.io/misfits09/majordome-sandbox:${MAJORDOME_VERSION:-0.20.0}
+    image: ghcr.io/misfits09/majordome-sandbox:${MAJORDOME_VERSION:-0.21.0}
     entrypoint: ["true"]
     restart: "no"
     network_mode: none
@@ -63,8 +76,12 @@ services:
     build:
       context: ..
       dockerfile: deploy/docker/Dockerfile.mcp-runner
-    image: ghcr.io/misfits09/majordome-mcp-runner:${MAJORDOME_VERSION:-0.20.0}
+    image: ghcr.io/misfits09/majordome-mcp-runner:${MAJORDOME_VERSION:-0.21.0}
     restart: unless-stopped
+    logging: *logging
+    # 0: no limit, here and for the API below.
+    mem_limit: ${MCP_RUNNER_MEMORY_LIMIT:-2g}
+    pids_limit: 2048
     environment:
       MCP_RUNNER_TOKEN: ${MCP_RUNNER_TOKEN:-eval-mcp-runner-token-0123456789}
       # A runner serves one organization: this one, or (empty) the first that uses it.
@@ -72,6 +89,9 @@ services:
       MCP_RUNNER_ORG_ID: ${MCP_RUNNER_ORG_ID:-}
       # true serves every organization from this runner, with no isolation between them.
       MCP_RUNNER_SHARED: ${MCP_RUNNER_SHARED:-false}
+      MCP_RUNNER_MAX_PROCESSES: ${MCP_RUNNER_MAX_PROCESSES:-32}
+      MCP_RUNNER_MAX_PROCESSES_PER_ORG: ${MCP_RUNNER_MAX_PROCESSES_PER_ORG:-8}
+      MCP_RUNNER_MAX_LIFETIME_SECONDS: ${MCP_RUNNER_MAX_LIFETIME_SECONDS:-1800}
     volumes:
       # A new volume name: what an earlier version kept in mcp_runner_cache was shared by every
       # organization, so no server sees it again (it stays on disk).
@@ -90,12 +110,32 @@ services:
     build:
       context: ..
       dockerfile: deploy/docker/Dockerfile.backend
-    image: ghcr.io/misfits09/majordome-backend:${MAJORDOME_VERSION:-0.20.0}
+    image: ghcr.io/misfits09/majordome-backend:${MAJORDOME_VERSION:-0.21.0}
     restart: unless-stopped
+    logging: *logging
+    # For running turns to be stored, or to finish within MAJORDOME_DRAIN_WAIT_SECONDS: Docker's own
+    # delay is 10 seconds. It stops sooner when it can.
+    stop_grace_period: ${MAJORDOME_STOP_GRACE_PERIOD:-60s}
+    mem_limit: ${MAJORDOME_BACKEND_MEMORY_LIMIT:-4g}
+    networks: [default, database]
+    # Every setting of .env reaches the API (doc/install/configuration.md), except where a value
+    # below is computed here: those win. Another file: `docker compose --env-file`, and
+    # MAJORDOME_ENV_FILE with the same path in it.
+    env_file:
+      - path: ${MAJORDOME_ENV_FILE:-.env}
+        required: false
     environment:
+      MAJORDOME_COMPOSE_ENV_FILE: "1"
+      # The API has its connection strings below; these are for PostgreSQL's own container.
+      POSTGRES_PASSWORD: ""
+      MAJORDOME_APP_DB_PASSWORD: ""
+      ENVIRONMENT: development
       MAJORDOME_DEV_LOGIN: "true"
       DATABASE_URL: postgresql+asyncpg://majordome_app:${POSTGRES_PASSWORD:-postgres_prod_password}@postgres:5432/majordome
       ADMIN_DATABASE_URL: postgresql+asyncpg://postgres:${POSTGRES_PASSWORD:-postgres_prod_password}@postgres:5432/majordome
+      MAJORDOME_ALLOW_IN_MEMORY_STORE: ${MAJORDOME_ALLOW_IN_MEMORY_STORE:-false}
+      # The API drops to an unprivileged user; true keeps it root.
+      MAJORDOME_RUN_AS_ROOT: ${MAJORDOME_RUN_AS_ROOT:-false}
       ENCRYPTION_MASTER_KEY: ${ENCRYPTION_MASTER_KEY:-0123456789abcdef0123456789abcdef}
       ENCRYPTION_PREVIOUS_KEYS: ${ENCRYPTION_PREVIOUS_KEYS:-}
       CREDENTIALS_ENCRYPTION_KEY: ${CREDENTIALS_ENCRYPTION_KEY:-}
@@ -130,8 +170,10 @@ services:
       MAJORDOME_TERMINAL_RECONNECT_SECONDS: ${MAJORDOME_TERMINAL_RECONNECT_SECONDS:-30}
       SANDBOX_KEEP_TERMINAL_PROCESSES: ${SANDBOX_KEEP_TERMINAL_PROCESSES:-false}
       SANDBOX_FILE_TOOLS_AS_ROOT: ${SANDBOX_FILE_TOOLS_AS_ROOT:-false}
+      SANDBOX_DOCKER_DISK_LIMIT: ${SANDBOX_DOCKER_DISK_LIMIT:-50Gi}
+      MAJORDOME_INSTALLATION_ID: ${MAJORDOME_INSTALLATION_ID:-}
       DOCKER_SNAPSHOT_HELPER_IMAGE: ${DOCKER_SNAPSHOT_HELPER_IMAGE:-alpine:3.20}
-      MAJORDOME_DEFAULT_SANDBOX_IMAGE: ghcr.io/misfits09/majordome-sandbox:${MAJORDOME_VERSION:-0.20.0}
+      MAJORDOME_DEFAULT_SANDBOX_IMAGE: ghcr.io/misfits09/majordome-sandbox:${MAJORDOME_VERSION:-0.21.0}
       MAJORDOME_GIT_GATEWAY_URL: http://host.docker.internal:${MAJORDOME_GIT_PORT:-7071}
       NEXTAUTH_URL: http://localhost:${MAJORDOME_PORT:-7070}
       # Where links written outside a request lead (Slack and chat threads, tickets, prompts).
@@ -202,6 +244,9 @@ services:
       # "true" for a provider that never sends email_verified (Entra ID): its addresses are
       # believed, and decide the organization and who is an administrator.
       OIDC_ASSUME_EMAIL_VERIFIED: ${OIDC_ASSUME_EMAIL_VERIFIED:-false}
+      # Groups that give a role or a team (Settings > Members & teams): the claim they are in.
+      # Some providers need "groups" added to OIDC_SCOPES, which .env passes too.
+      OIDC_GROUPS_CLAIM: ${OIDC_GROUPS_CLAIM:-groups}
       # Bearer tokens of the provider sent to the API: refused without the audience they were
       # issued for. OIDC_BEARER_TRUST_CLAIMS=true takes the organization and role they claim.
       OIDC_AUDIENCE: ${OIDC_AUDIENCE:-}
@@ -241,8 +286,9 @@ services:
     build:
       context: ..
       dockerfile: deploy/docker/Dockerfile.frontend
-    image: ghcr.io/misfits09/majordome-frontend:${MAJORDOME_VERSION:-0.20.0}
+    image: ghcr.io/misfits09/majordome-frontend:${MAJORDOME_VERSION:-0.21.0}
     restart: unless-stopped
+    logging: *logging
     environment:
       BACKEND_URL: http://backend:8000
       # enforce, report-only (the browser only reports what it would refuse) or off.
@@ -258,6 +304,9 @@ services:
       interval: 5s
       timeout: 3s
       retries: 30
+
+networks:
+  database:
 
 volumes:
   postgres_data:

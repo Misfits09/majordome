@@ -1,12 +1,12 @@
-"""CLI runner for the deterministic golden-task evaluation harness.
+"""CLI runner for the deterministic pipeline check.
 
 Usage (from the repository root, inside the uv environment)::
 
-    uv run python -m tests.harness.run_golden              # deterministic golden report
-    uv run python -m tests.harness.run_golden --twice      # run twice, assert byte-identical
-    uv run python -m tests.harness.run_golden --metrics    # also capture the metrics baseline
+    uv run python -m tests.harness.run_pipeline_check              # the report
+    uv run python -m tests.harness.run_pipeline_check --twice      # run twice, assert byte-identical
+    uv run python -m tests.harness.run_pipeline_check --metrics    # also capture the metrics baseline
 
-The golden report is a pure function of the stub gateway and fake sandbox, so two runs
+The report is a pure function of the stub gateway and fake sandbox, so two runs
 produce byte-identical pass/fail and cost/token columns. ``--metrics`` is deliberately a
 separate flag because it is wall-clock-based and therefore not byte-stable.
 """
@@ -16,15 +16,15 @@ from __future__ import annotations
 import argparse
 import asyncio
 
-from tests.harness.golden_tasks import render_report, run_golden_suite
+from tests.harness.pipeline_tasks import render_report, run_pipeline_check
 
 
 async def _report() -> str:
-    return render_report(await run_golden_suite())
+    return render_report(await run_pipeline_check())
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Run the golden-task evaluation harness.")
+    parser = argparse.ArgumentParser(description="Run the pipeline check.")
     parser.add_argument(
         "--twice",
         action="store_true",

@@ -155,3 +155,24 @@ test("several tabs tell the person once, and not of a conversation one of them s
     await request.delete(`${API_URL}/v1/settings/user_preferences/turn_notifications`);
   }
 });
+
+test("a person switches off the Slack message sent while they are away", async ({ page, request }) => {
+  const reset = () => request.delete(`${API_URL}/v1/settings/user_preferences/slack_when_away`);
+  await reset();
+  try {
+    await page.goto("/settings/user/preferences");
+    const away = page.getByLabel("Slack message while away");
+    await expect(away).toBeChecked();
+    await away.uncheck();
+    await page.getByTestId("settings-save-all").click();
+    await expect(page.getByRole("status").filter({ hasText: "All changes saved" })).toBeVisible();
+    await page.reload();
+    await expect(away).not.toBeChecked();
+    const held = await (await request.get(`${API_URL}/v1/settings/user_preferences`)).json();
+    expect(held.effective.slack_when_away).toBe(false);
+    await page.setViewportSize(PHONE);
+    await expectAccessibleInBothThemes(page);
+  } finally {
+    await reset();
+  }
+});

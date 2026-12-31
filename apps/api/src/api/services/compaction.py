@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 import uuid
+from copy import deepcopy
 from typing import Any
 
 from sqlalchemy import delete, desc, select
@@ -63,18 +64,19 @@ class InMemoryCompactionStore(CompactionStoreProtocol):
         records = self._checkpoints.setdefault(key, [])
         for idx, rec in enumerate(records):
             if rec.boundary_seq == checkpoint.boundary_seq:
-                records[idx] = checkpoint
+                records[idx] = deepcopy(checkpoint)
                 return
-        records.append(checkpoint)
+        records.append(deepcopy(checkpoint))
+        records.sort(key=lambda rec: rec.boundary_seq)
 
     async def get_latest_compaction(
         self, session_id: str, org_id: str
     ) -> CompactionCheckpoint | None:
         records = self._checkpoints.get((org_id, session_id), [])
-        return records[-1] if records else None
+        return deepcopy(records[-1]) if records else None
 
     async def list_compactions(self, session_id: str, org_id: str) -> list[CompactionCheckpoint]:
-        return list(self._checkpoints.get((org_id, session_id), []))
+        return deepcopy(self._checkpoints.get((org_id, session_id), []))
 
     async def delete_compactions(self, session_id: str, org_id: str) -> None:
         self._checkpoints.pop((org_id, session_id), None)

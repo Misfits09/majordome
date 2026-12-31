@@ -72,6 +72,7 @@ from specifications.interfaces.agent import (
     ExternalToolProvider,
     FolderSetupOutcome,
     GithubAccess,
+    ReviewBase,
     SkillInstructions,
     TurnCallbacks,
 )
@@ -160,6 +161,7 @@ async def repository_extras(
     folder: str,
     sandbox_cfg: dict[str, Any],
     general: dict[str, Any],
+    review_base: ReviewBase | None = None,
 ) -> list[str]:
     """What a fresh clone brings besides its files: the dev container image the session switches
     to (``sandboxes.use_devcontainer_image``) and the repository's skills
@@ -171,7 +173,7 @@ async def repository_extras(
         ):
             notes.append(switched)
     if general.get("repository_skills", True):
-        found = await repository_skills.discover(driver, session_id, folder)
+        found = await repository_skills.discover(driver, session_id, folder, review_base)
         if found:
             await store.mutate_session(session_id, org_id, repository_skills.remember(found))
             notes.append(repository_skills.describe(found, folder))
@@ -329,7 +331,9 @@ async def _repository_skill(
     if ctx.req.driver is not None and repository_skills.is_known(record, name):
         await ensure_sandbox(ctx.session_id)
     try:
-        text = await repository_skills.read_skill(ctx.req.driver, record, name)
+        text = await repository_skills.read_skill(
+            ctx.req.driver, record, name, ctx.binding.policy.review_base
+        )
     except repository_skills.SkillUnreadableError:
         return (
             f"Skill '{name}' could not be read from the repository: the sandbox did not "
@@ -547,7 +551,15 @@ def _session_record_callbacks(ctx: TurnContext) -> _SessionRecordCallbacks:
         general = await effective_settings(req.db_mgr, org, "general")
         notes.extend(
             await repository_extras(
-                req.db_mgr, store, driver, target_session_id, org, folder, sandbox_cfg, general
+                req.db_mgr,
+                store,
+                driver,
+                target_session_id,
+                org,
+                folder,
+                sandbox_cfg,
+                general,
+                ctx.binding.policy.review_base,
             )
         )
         try:

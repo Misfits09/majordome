@@ -137,7 +137,18 @@ async def test_words_the_agent_just_said_are_recorded_when_a_person_says_them(
     assert await platform.questions() == ["one", "Answer to: one"]
 
 
-async def test_a_message_made_only_of_files_reaches_the_agent_with_them(platform: Platform) -> None:
+async def test_a_message_made_only_of_files_reaches_the_agent_with_them(
+    platform: Platform, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service, preparing, seen = app.state.attachment_service, asyncio.Event(), asyncio.Event()
+    read = service.build_ref
+
+    async def slowly(record: Any) -> Any:
+        preparing.set()
+        await seen.wait()
+        return await read(record)
+
+    monkeypatch.setattr(service, "build_ref", slowly)
     uploaded = await platform.http.post(
         f"/v1/sessions/{platform.session_id}/attachments",
         files={"file": ("notes.txt", b"the notes", "text/plain")},
@@ -152,6 +163,10 @@ async def test_a_message_made_only_of_files_reaches_the_agent_with_them(platform
 
     assert empty.status_code == 422
     assert sent.status_code == 200, sent.text
+    await asyncio.wait_for(preparing.wait(), 10)
+    (loaded_meanwhile,) = (await platform.session())["conversation_history"]
+    assert [f["name"] for f in loaded_meanwhile["files"]] == ["notes.txt"]
+    seen.set()
     (message, _) = await _settled(platform, 1)
     assert message["content"] == FILES_ONLY_MESSAGE
     assert [f["name"] for f in message["files"]] == ["notes.txt"]

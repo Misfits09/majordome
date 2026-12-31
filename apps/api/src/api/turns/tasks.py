@@ -23,6 +23,7 @@ from api.services.accepted_turns import (
 )
 from api.services.chat_links import links_of_member
 from api.services.interrupted_work import build_interrupted_work, resume_notice
+from api.services.metrics import session_locks_of
 from api.services.mission_records import RUN_ID_KEY, RunStore
 from api.services.queued_messages import MergedMessage, QueuedMessage, QueuedMessageStore
 from api.services.shutdown import is_draining
@@ -74,7 +75,7 @@ def _services_of(state: Any) -> dict[str, Any]:
         "db_mgr": getattr(state, "db_manager", None),
         "attachment_service": getattr(state, "attachment_service", None),
         "concurrency_gate": getattr(state, "global_concurrency_gate", None),
-        "session_locks": getattr(state, "session_write_locks", None),
+        "session_locks": session_locks_of(state),
     }
 
 

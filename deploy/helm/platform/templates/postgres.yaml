@@ -8,16 +8,15 @@ metadata:
     app.kubernetes.io/component: postgres
 data:
   init-rls.sql: |
+    -- Run by psql when the database is created, and again at each start of the server when the
+    -- chart knows the passwords (see postgresql.syncPasswords).
+    \set admin_password `printf '%s' "$POSTGRES_PASSWORD"`
+    \set app_password `printf '%s' "$MAJORDOME_APP_DB_PASSWORD"`
     CREATE EXTENSION IF NOT EXISTS vector;
-    DO $$
-    BEGIN
-        IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '{{ .Values.postgresql.appUsername | default "majordome_app" }}') THEN
-            CREATE ROLE {{ .Values.postgresql.appUsername | default "majordome_app" }} WITH LOGIN PASSWORD '{{ .Values.postgresql.password }}';
-        ELSE
-            ALTER ROLE {{ .Values.postgresql.appUsername | default "majordome_app" }} WITH PASSWORD '{{ .Values.postgresql.password }}';
-        END IF;
-    END
-    $$;
+    SELECT 'CREATE ROLE {{ .Values.postgresql.appUsername | default "majordome_app" }}'
+    WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '{{ .Values.postgresql.appUsername | default "majordome_app" }}') \gexec
+    ALTER ROLE {{ .Values.postgresql.appUsername | default "majordome_app" }} WITH LOGIN PASSWORD :'app_password';
+    ALTER ROLE {{ .Values.postgresql.username | default "postgres" }} WITH PASSWORD :'admin_password';
     -- Least privilege: the API reads and writes rows; only the migration init container
     -- (schema owner) changes the schema.
     GRANT CONNECT ON DATABASE {{ .Values.postgresql.database | default "majordome" }} TO {{ .Values.postgresql.appUsername | default "majordome_app" }};
@@ -41,11 +40,24 @@ spec:
       app.kubernetes.io/instance: {{ .Release.Name }}
   template:
     metadata:
+      {{- if not .Values.postgresql.existingSecret }}
+      annotations:
+        # A changed password restarts the server, which takes it then.
+        checksum/passwords: {{ include "majordome.postgresPasswords" . | sha256sum }}
+      {{- end }}
       labels:
         app.kubernetes.io/name: {{ include "majordome.name" . }}-postgres
         app.kubernetes.io/instance: {{ .Release.Name }}
         app.kubernetes.io/component: postgres
     spec:
+      automountServiceAccountToken: false
+      {{- with .Values.postgresql.podSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with include "majordome.placement" (dict "root" . "of" .Values.postgresql) }}
+      {{- . | indent 6 }}
+      {{- end }}
       containers:
         - name: postgres
           image: "{{ .Values.postgresql.image.repository }}:{{ .Values.postgresql.image.tag }}"
@@ -61,22 +73,49 @@ spec:
               value: {{ .Values.postgresql.database | default "majordome" | quote }}
             - name: POSTGRES_USER
               value: {{ .Values.postgresql.username | default "postgres" | quote }}
-            {{- if .Values.postgresql.existingSecret }}
+            {{- $passwords := include "majordome.postgresPasswordSecret" . | fromJson }}
             - name: POSTGRES_PASSWORD
               valueFrom:
                 secretKeyRef:
-                  name: {{ .Values.postgresql.existingSecret }}
-                  key: {{ .Values.postgresql.existingSecretPasswordKey | default "POSTGRES_PASSWORD" }}
-            {{- else }}
-            - name: POSTGRES_PASSWORD
-              value: {{ .Values.postgresql.password | quote }}
-            {{- end }}
+                  name: {{ $passwords.admin.name }}
+                  key: {{ $passwords.admin.key }}
+            - name: MAJORDOME_APP_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $passwords.app.name }}
+                  key: {{ $passwords.app.key }}
+          {{- if and (include "majordome.ownsDatabaseUrls" .) (ne (toString (get .Values.postgresql "syncPasswords")) "false") }}
+          lifecycle:
+            postStart:
+              exec:
+                command:
+                  - sh
+                  - -c
+                  - |
+                    # The server that initialises a new database listens on no address.
+                    for _ in $(seq 1 300); do pg_isready -q -h 127.0.0.1 && break; sleep 1; done
+                    psql -q -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" \
+                      -f /docker-entrypoint-initdb.d/init-rls.sql \
+                      || echo "the database roles were not updated" > /proc/1/fd/2
+          {{- end }}
+          {{- with .Values.postgresql.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           volumeMounts:
+            # Where the server puts its socket and what it sorts on the side.
+            - name: run
+              mountPath: /var/run/postgresql
+            - name: tmp
+              mountPath: /tmp
             - name: init-script
               mountPath: /docker-entrypoint-initdb.d
             - name: data
               mountPath: /var/lib/postgresql/data
               subPath: pgdata
+            {{- with .Values.postgresql.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
           livenessProbe:
             exec:
               command:
@@ -100,12 +139,19 @@ spec:
             periodSeconds: 5
             timeoutSeconds: 5
       volumes:
+        - name: run
+          emptyDir: {}
+        - name: tmp
+          emptyDir: {}
         - name: init-script
           configMap:
             name: {{ include "majordome.fullname" . }}-postgres-init
         {{- if not .Values.postgresql.persistence.enabled }}
         - name: data
           emptyDir: {}
+        {{- end }}
+        {{- with .Values.postgresql.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
         {{- end }}
   {{- if .Values.postgresql.persistence.enabled }}
   volumeClaimTemplates:
@@ -151,4 +197,33 @@ spec:
   selector:
     app.kubernetes.io/name: {{ include "majordome.name" . }}-postgres
     app.kubernetes.io/instance: {{ .Release.Name }}
+{{- if ne (toString (dig "networkPolicy" "enabled" true .Values.postgresql)) "false" }}
+---
+# Only the backend (and its migration step) speaks to the database.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "majordome.fullname" . }}-postgres
+  labels:
+    {{- include "majordome.labels" . | nindent 4 }}
+    app.kubernetes.io/component: postgres
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: {{ include "majordome.name" . }}-postgres
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "majordome.backendSelectorLabels" . | nindent 14 }}
+        {{- with (.Values.postgresql.networkPolicy).additionalFrom }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: 5432
+{{- end }}
 {{- end }}

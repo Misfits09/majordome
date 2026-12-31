@@ -109,6 +109,7 @@ async def test_cached_offload_file_read_skips_ensure_sandbox() -> None:
 
     from agent_core.tools.builtin.files import register
     from agent_core.tools.registry import ToolRegistry
+    from sandbox_driver.fake_driver import FakeSandboxDriver
 
     lines = [f"Data line {i}" for i in range(100)]
     res = await offload_tool_output(
@@ -118,7 +119,8 @@ async def test_cached_offload_file_read_skips_ensure_sandbox() -> None:
         threshold=200,
         driver=None,
     )
-    registry = ToolRegistry(driver=AsyncMock(), session_id="s_fast")
+    # A driver that would refuse any use: its sandbox does not run.
+    registry = ToolRegistry(driver=FakeSandboxDriver(), session_id="s_fast")
     registry._ensure_sandbox = AsyncMock()
     register(registry)
 

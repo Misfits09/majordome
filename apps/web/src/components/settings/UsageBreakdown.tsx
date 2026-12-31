@@ -1,9 +1,9 @@
 "use client";
 
 import React, { useCallback, useEffect, useState } from "react";
-import { tabKeyHandler } from "../../lib/tab-keys";
 import { LoadError } from "../ui/LoadError";
 import { getJson, useLoad } from "../../lib/useLoad";
+import { Figures, GroupTabs } from "./GroupTabs";
 
 interface Group {
   key: string;
@@ -74,38 +74,14 @@ export const UsageBreakdown: React.FC<{ scope: "org" | "user" }> = ({ scope }) =
         {scope === "org" ? "This month's spend" : "Your usage this month"}
       </h2>
       <LoadError what="the usage" error={error} onRetry={() => void reload()} />
-      <div className="grid gap-3 sm:grid-cols-3">
-        {[
+      <Figures
+        values={[
           ["Spent", usage ? `$${(usage.total_cost_usd ?? 0).toFixed(2)}` : "…"],
           ["Tokens", usage ? (usage.total_tokens ?? 0).toLocaleString() : "…"],
           ["On members' own keys", usage ? `$${(usage.own_key_cost_usd ?? 0).toFixed(2)}` : "…"],
-        ].map(([label, value]) => (
-          <div key={label} className="rounded-xl border border-surface-border bg-surface-card p-4">
-            <p className="text-[12px] text-neutral-500">{label}</p>
-            <p className="font-display text-lg font-semibold text-foreground">{value}</p>
-          </div>
-        ))}
-      </div>
-      {views.length > 1 && (
-        <div role="tablist" aria-label="Group spend" className="flex gap-1">
-          {views.map((v) => (
-            <button
-              key={v.key}
-              type="button"
-              role="tab"
-              id={`usage-tab-${v.key}`}
-              aria-selected={view === v.key}
-              aria-controls="usage-tabpanel"
-              tabIndex={view === v.key ? 0 : -1}
-              onClick={() => setView(v.key)}
-              onKeyDown={tabKeyHandler(views.map((x) => x.key), view, setView, (key) => `usage-tab-${key}`)}
-              className={`rounded-lg px-2.5 py-1 text-xs ${view === v.key ? "bg-surface-elevated font-semibold text-foreground" : "text-neutral-500 hover:text-foreground"}`}
-            >
-              {v.label}
-            </button>
-          ))}
-        </div>
-      )}
+        ]}
+      />
+      {views.length > 1 && <GroupTabs id="usage" label="Group spend" views={views} current={view} onSelect={setView} />}
       <div
         id="usage-tabpanel"
         role={views.length > 1 ? "tabpanel" : undefined}

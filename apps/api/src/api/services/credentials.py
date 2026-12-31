@@ -9,6 +9,8 @@ from typing import Any
 from config_engine.crypto import CredentialCipher
 from config_engine.exceptions import CredentialDecryptionError
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.auth.roles import MEMBER
 from api.db.models import OrganizationModel, UserCredentialModel, UserModel
@@ -60,79 +62,63 @@ async def store_user_credential(
     secret: str,
     metadata: dict[str, Any] | None = None,
 ) -> UserCredentialData:
-    """Persist or update encrypted user credential in database and in-memory cache."""
+    """Seal and store a member's credential; an error of the database reaches the caller."""
     now = int(time.time())
     meta = metadata or {}
     encrypted = encrypt_secret(secret)
 
-    # In-memory sync for fast reads and non-db fallback
-    _in_memory_credentials[(org_id, user_id, provider)] = {
-        "user_id": user_id,
-        "org_id": org_id,
-        "provider": provider,
-        "encrypted_secret": encrypted,
-        "metadata_json": meta,
-        "created_at": now,
-        "updated_at": now,
-    }
-
     if db_mgr and db_mgr.session_factory:
-        try:
-            async with db_mgr.session(tenant_org_id=org_id) as session:
-                # Ensure parent organization exists
-                org = await session.get(OrganizationModel, org_id)
-                if not org:
-                    org = OrganizationModel(
-                        id=org_id,
-                        name=org_id.replace("_", " ").title(),
-                        slug=org_id.replace("_", "-").lower(),
-                    )
-                    session.add(org)
-                    await session.flush()
-
-                # Ensure parent user exists to satisfy foreign key constraint
-                user = await session.get(UserModel, user_id)
-                if not user:
-                    user_login = meta.get("login") or meta.get("username") or user_id
-                    user_email = meta.get("email") or f"{user_id}@{org_id}.internal"
-                    user = UserModel(
-                        id=user_id,
-                        org_id=org_id,
-                        email=user_email,
-                        name=user_login,
-                        role=MEMBER,
-                    )
-                    session.add(user)
-                    await session.flush()
-                    await ensure_membership(session, user_id, org_id, MEMBER)
-
-                stmt = select(UserCredentialModel).where(
-                    UserCredentialModel.user_id == user_id,
-                    UserCredentialModel.provider == provider,
+        async with db_mgr.session(tenant_org_id=org_id) as session:
+            # Ensure parent organization exists
+            org = await session.get(OrganizationModel, org_id)
+            if not org:
+                org = OrganizationModel(
+                    id=org_id,
+                    name=org_id.replace("_", " ").title(),
+                    slug=org_id.replace("_", "-").lower(),
                 )
-                res = await session.execute(stmt)
-                record = res.scalar_one_or_none()
-                if record:
-                    record.org_id = org_id
-                    record.encrypted_secret = encrypted
-                    record.metadata_json = meta
-                    record.updated_at = now
-                else:
-                    record = UserCredentialModel(
-                        id=f"ucred_{uuid.uuid4().hex[:12]}",
-                        user_id=user_id,
-                        org_id=org_id,
-                        provider=provider,
-                        encrypted_secret=encrypted,
-                        metadata_json=meta,
-                        created_at=now,
-                        updated_at=now,
-                    )
-                    session.add(record)
-        except Exception as err:
-            logger.warning(
-                "Database write failed for user_credential %s/%s: %s", user_id, provider, err
+                session.add(org)
+                await session.flush()
+
+            # Ensure parent user exists to satisfy foreign key constraint
+            user = await session.get(UserModel, user_id)
+            if not user:
+                user_login = meta.get("login") or meta.get("username") or user_id
+                user_email = meta.get("email") or f"{user_id}@{org_id}.internal"
+                user = UserModel(
+                    id=user_id,
+                    org_id=org_id,
+                    email=user_email,
+                    name=user_login,
+                    role=MEMBER,
+                )
+                session.add(user)
+                await session.flush()
+                await ensure_membership(session, user_id, org_id, MEMBER)
+
+            await _save(
+                session,
+                UserCredentialModel(
+                    id=f"ucred_{uuid.uuid4().hex[:12]}",
+                    user_id=user_id,
+                    org_id=org_id,
+                    provider=provider,
+                    encrypted_secret=encrypted,
+                    metadata_json=meta,
+                    created_at=now,
+                    updated_at=now,
+                ),
             )
+    else:
+        _in_memory_credentials[(org_id, user_id, provider)] = {
+            "user_id": user_id,
+            "org_id": org_id,
+            "provider": provider,
+            "encrypted_secret": encrypted,
+            "metadata_json": meta,
+            "created_at": now,
+            "updated_at": now,
+        }
 
     return UserCredentialData(
         user_id=user_id,
@@ -151,44 +137,94 @@ async def get_user_credential(
     provider: str,
     org_id: str = "default_org",
 ) -> UserCredentialData | None:
-    """Retrieve and decrypt user credential from DB or memory cache."""
+    """A member's stored credential; ``None`` when there is none or it cannot be opened."""
     if db_mgr and db_mgr.session_factory:
+        async with db_mgr.session(tenant_org_id=org_id) as session:
+            record = await _stored(session, org_id, user_id, provider)
+            if record is None:
+                return None
+            sealed: dict[str, Any] = {
+                "user_id": record.user_id,
+                "org_id": record.org_id,
+                "provider": record.provider,
+                "encrypted_secret": record.encrypted_secret,
+                "metadata_json": record.metadata_json or {},
+                "created_at": record.created_at,
+                "updated_at": record.updated_at,
+            }
+    elif (cached := _in_memory_credentials.get((org_id, user_id, provider))) is not None:
+        sealed = cached
+    else:
+        return None
+    try:
+        secret = decrypt_secret(sealed["encrypted_secret"])
+    except ValueError:
+        # Sealed with another master key: the person links the account again.
+        logger.warning("The %s credential of %s cannot be decrypted", provider, user_id)
+        return None
+    return UserCredentialData(
+        user_id=sealed["user_id"],
+        org_id=sealed["org_id"],
+        provider=sealed["provider"],
+        secret=secret,
+        metadata=sealed["metadata_json"],
+        created_at=sealed["created_at"],
+        updated_at=sealed["updated_at"],
+    )
+
+
+async def _save(session: AsyncSession, new: UserCredentialModel) -> None:
+    """Insert the credential, or replace the one there; two saves at once leave one of them."""
+    owner = new.org_id, new.user_id, new.provider
+    values = {
+        "encrypted_secret": new.encrypted_secret,
+        "metadata_json": new.metadata_json,
+        "updated_at": new.updated_at,
+    }
+    if (record := await _stored(session, *owner)) is None:
         try:
-            async with db_mgr.session(tenant_org_id=org_id) as session:
-                stmt = select(UserCredentialModel).where(
-                    UserCredentialModel.user_id == user_id,
-                    UserCredentialModel.provider == provider,
-                )
-                res = await session.execute(stmt)
-                record = res.scalar_one_or_none()
-                if record:
-                    decrypted = decrypt_secret(record.encrypted_secret)
-                    return UserCredentialData(
-                        user_id=record.user_id,
-                        org_id=record.org_id,
-                        provider=record.provider,
-                        secret=decrypted,
-                        metadata=record.metadata_json or {},
-                        created_at=record.created_at,
-                        updated_at=record.updated_at,
-                    )
-        except Exception as err:
-            logger.debug("Database read failed for user_credential: %s", err)
+            async with session.begin_nested():
+                session.add(new)
+            return
+        except IntegrityError:
+            if (record := await _stored(session, *owner)) is None:
+                raise
+    for name, value in values.items():
+        setattr(record, name, value)
 
-    cached = _in_memory_credentials.get((org_id, user_id, provider))
-    if cached:
-        decrypted = decrypt_secret(cached["encrypted_secret"])
-        return UserCredentialData(
-            user_id=cached["user_id"],
-            org_id=cached["org_id"],
-            provider=cached["provider"],
-            secret=decrypted,
-            metadata=cached["metadata_json"],
-            created_at=cached["created_at"],
-            updated_at=cached["updated_at"],
+
+async def _stored(
+    session: AsyncSession, org_id: str, user_id: str, provider: str
+) -> UserCredentialModel | None:
+    found = await session.execute(
+        select(UserCredentialModel).where(
+            UserCredentialModel.org_id == org_id,
+            UserCredentialModel.user_id == user_id,
+            UserCredentialModel.provider == provider,
         )
+    )
+    return found.scalar_one_or_none()
 
-    return None
+
+async def stored_credentials(
+    db_mgr: DatabaseSessionManager | None, user_id: str, org_id: str
+) -> list[tuple[str, str]]:
+    """(provider, sealed secret) of each credential of a member: sealed anew at each save, so
+    this tells whether any changed."""
+    if db_mgr and db_mgr.session_factory:
+        async with db_mgr.session(tenant_org_id=org_id) as session:
+            rows = await session.execute(
+                select(UserCredentialModel.provider, UserCredentialModel.encrypted_secret).where(
+                    UserCredentialModel.org_id == org_id,
+                    UserCredentialModel.user_id == user_id,
+                )
+            )
+            return sorted((provider, sealed) for provider, sealed in rows.all())
+    return sorted(
+        (provider, entry["encrypted_secret"])
+        for (org, user, provider), entry in _in_memory_credentials.items()
+        if (org, user) == (org_id, user_id)
+    )
 
 
 async def delete_user_credential(
@@ -197,24 +233,12 @@ async def delete_user_credential(
     provider: str,
     org_id: str = "default_org",
 ) -> bool:
-    """Remove user credential from DB and in-memory cache."""
-    removed = _in_memory_credentials.pop((org_id, user_id, provider), None) is not None
-
-    if db_mgr and db_mgr.session_factory:
-        try:
-            async with db_mgr.session(tenant_org_id=org_id) as session:
-                stmt = select(UserCredentialModel).where(
-                    UserCredentialModel.user_id == user_id,
-                    UserCredentialModel.provider == provider,
-                )
-                res = await session.execute(stmt)
-                record = res.scalar_one_or_none()
-                if record:
-                    await session.delete(record)
-                    removed = True
-        except Exception as err:
-            logger.warning(
-                "Database delete failed for user_credential %s/%s: %s", user_id, provider, err
-            )
-
-    return removed
+    """Remove a member's credential; an error of the database reaches the caller."""
+    if not (db_mgr and db_mgr.session_factory):
+        return _in_memory_credentials.pop((org_id, user_id, provider), None) is not None
+    async with db_mgr.session(tenant_org_id=org_id) as session:
+        record = await _stored(session, org_id, user_id, provider)
+        if record is None:
+            return False
+        await session.delete(record)
+    return True

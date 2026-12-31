@@ -14,7 +14,7 @@ from specifications.interfaces.sandbox import WorkspaceSpec
 @pytest.fixture(autouse=True)
 def _no_gate(monkeypatch: pytest.MonkeyPatch) -> None:
     """The sandbox's own run flags; the gate in front of it is ``test_docker_egress``'s."""
-    monkeypatch.setattr("sandbox_driver.docker_driver.plan_network", lambda client, spec: None)
+    monkeypatch.setattr("sandbox_driver.docker_driver.plan_network", lambda client, spec, *_a: None)
 
 
 def _driver() -> tuple[DockerSandboxDriver, MagicMock]:

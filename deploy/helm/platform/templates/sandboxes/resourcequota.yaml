@@ -10,5 +10,5 @@ spec:
   hard:
     pods: {{ .Values.sandbox.quota.pods | quote }}
     requests.storage: {{ .Values.sandbox.quota.requestsStorage | quote }}
-    persistentvolumeclaims: {{ .Values.sandbox.quota.pods | quote }}
+    persistentvolumeclaims: {{ .Values.sandbox.quota.volumes | default (mul 4 (int .Values.sandbox.quota.pods)) | quote }}
 {{- end }}

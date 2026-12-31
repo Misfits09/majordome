@@ -95,6 +95,8 @@ class CodexAdapter(CliAdapter):
             f"model = {json.dumps(launch.model)}",
             'model_provider = "openai"',
             f'cli_auth_credentials_store = "{store}"',
+            # The persona, in Codex's own home, is not a project document: it stays.
+            *(["project_doc_max_bytes = 0"] if launch.ignores_checkout_instructions else []),
             # Codex searches without asking, so the gate never sees it.
             *(['web_search = "disabled"'] if "WebSearch" in launch.disallowed_cli_tools else []),
             "",

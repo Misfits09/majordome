@@ -36,6 +36,7 @@ from llm_gateway.call_params import (
 )
 from llm_gateway.errors import (
     DataGovernanceError,
+    failure_reason,
     is_context_overflow,
     never_sent,
     retry_after_seconds,
@@ -54,7 +55,7 @@ from llm_gateway.reasoning import (
     replayed_text,
 )
 from llm_gateway.tokens import estimated_usage, file_text, request_tokens
-from llm_gateway.usage_totals import UsageTotals
+from llm_gateway.usage_totals import FailureReason, KeyOwner, UsageTotals
 from specifications.interfaces.llm import (
     CONTEXT_WINDOW_EXCEEDED,
     SILENT_TIMEOUT,
@@ -221,6 +222,10 @@ async def _read_guarded(stream: Any, hold: HoldGuard) -> AsyncIterator[Any]:
             except StopAsyncIteration:
                 return
         yield chunk
+
+
+# How a stream that never finished ends, for the failure counters.
+_CUT_SHORT: dict[str, FailureReason] = {SILENT_TIMEOUT: "timeout", "incomplete": "incomplete"}
 
 
 class LiteLLMGateway(LLMGatewayProtocol):
@@ -744,6 +749,7 @@ class LiteLLMGateway(LLMGatewayProtocol):
             litellm.exceptions.AuthenticationError,
             litellm.exceptions.NotFoundError,
         ) as auth_err:
+            self._count_failure(request, failure_reason(auth_err))
             for error_chunk in self._provider_error_chunks(
                 model, auth_err, _shown_error(auth_err, request)
             ):
@@ -868,6 +874,7 @@ class LiteLLMGateway(LLMGatewayProtocol):
                     yield chunk
         except Exception as err:
             failed = True
+            self._count_failure(request, failure_reason(err))
             # A failure is a failure, never model output: consumers raise on `error`. A request
             # too large for the window is named, so the caller can compact and retry.
             reason = CONTEXT_WINDOW_EXCEEDED if is_context_overflow(err) else "error"
@@ -879,6 +886,8 @@ class LiteLLMGateway(LLMGatewayProtocol):
                 retry_after=retry_after_seconds(err),
             )
         finally:
+            if finish_reason in _CUT_SHORT:
+                self._count_failure(request, _CUT_SHORT[finish_reason])
             # A call cut short was sent, and the provider bills it: estimated when it did not say.
             book = None
             if not failed or produced or usage or interrupted:
@@ -890,6 +899,10 @@ class LiteLLMGateway(LLMGatewayProtocol):
             _end_model_call_span(span, usage, finish_reason, billed, failed, key_source)
         if failure is not None:
             yield failure
+
+    def _count_failure(self, request: ModelRequest, reason: FailureReason) -> None:
+        key: KeyOwner = "platform" if request.credentials is None else "own"
+        self.usage_totals.add_failure(request.model, reason, key)
 
     async def _book_call(
         self, record: Callable[[], Awaitable[float]] | None, reservation: Reservation | None
@@ -972,6 +985,9 @@ class LiteLLMGateway(LLMGatewayProtocol):
                 output_tokens=0,
             )
             return [[float(x) for x in item["embedding"]] for item in response.data]
+        except Exception as err:
+            self._count_failure(request, failure_reason(err))
+            raise
         finally:
             if reservation is not None:
                 await self._settle(reservation, billed)

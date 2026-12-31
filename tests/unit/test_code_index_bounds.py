@@ -25,6 +25,8 @@ from api.services.code_index import (
 )
 from sandbox_driver.fake_driver import FakeSandboxDriver
 
+from tests.support.sandbox import running
+
 VECTOR_DIM = 1536
 
 
@@ -83,7 +85,11 @@ def test_float32_ranking_preserves_the_best_match() -> None:
 @pytest.mark.asyncio
 async def test_build_honours_the_byte_budget(monkeypatch: pytest.MonkeyPatch) -> None:
     """A build stops once its byte budget is reached."""
-    driver = FakeSandboxDriver(seed_files={f"src/f{number}.py": "y" * 500 for number in range(40)})
+    driver = running(
+        FakeSandboxDriver(seed_files={f"src/f{number}.py": "y" * 500 for number in range(40)}),
+        "session_chunks",
+        "session_build",
+    )
 
     async def fake_embedding(text: str, model: str = "") -> list[float]:
         return _vector(seed=0.5)
@@ -100,7 +106,11 @@ async def test_build_honours_the_byte_budget(monkeypatch: pytest.MonkeyPatch) ->
 @pytest.mark.asyncio
 async def test_build_honours_the_chunk_budget(monkeypatch: pytest.MonkeyPatch) -> None:
     """The chunk budget still caps the number of indexed chunks."""
-    driver = FakeSandboxDriver(seed_files={f"src/f{number}.py": "y" * 100 for number in range(20)})
+    driver = running(
+        FakeSandboxDriver(seed_files={f"src/f{number}.py": "y" * 100 for number in range(20)}),
+        "session_chunks",
+        "session_build",
+    )
 
     async def fake_embedding(text: str, model: str = "") -> list[float]:
         return _vector(seed=0.25)

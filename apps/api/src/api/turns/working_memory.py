@@ -8,6 +8,7 @@ from agent_core.checklist import checklist_note
 from agent_core.context_parts import working_memory_parts
 from agent_core.turn_context import CHECKLIST, PLAN, PROGRESS
 
+from api.services.mission_records import review_base_of
 from specifications.interfaces.sandbox import SandboxStatus
 from specifications.interfaces.session import SessionRecord
 
@@ -18,10 +19,21 @@ _KEPT = (
     ("plan_md", PLAN, ".majordome/PLAN.md"),
     ("progress_md", PROGRESS, ".majordome/PROGRESS.md"),
 )
+# On a review's session: the copy is of files the reviewer wrote (``agent_core.plan_files``).
+PLANS_CHECKED_KEY = "plans_checked"
 NOT_RESTORED = (
     "This copy could not be written back to the workspace: write the file again before you "
     "rely on it or change it."
 )
+
+
+def drop_unchecked_plans(record: SessionRecord) -> None:
+    """Forget the plan a review kept up to 0.20.0: it may be a file of the pull request."""
+    known = record.metadata
+    if review_base_of(known) is None or known.get(PLANS_CHECKED_KEY):
+        return
+    kept = {key for key, _, _ in _KEPT}
+    record.metadata = {key: value for key, value in known.items() if key not in kept}
 
 
 async def sandbox_running(driver: Any, session_id: str) -> bool:

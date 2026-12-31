@@ -5,15 +5,29 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Image tag to push
+        description: Image tag to push (not `latest` and not a version number)
         required: false
         default: dev
 
 permissions:
   contents: read
-  packages: write
 
 jobs:
+  # A release's tags are its own: refuse them before anything is built.
+  tag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      tag: ${{ steps.check.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: check
+        env:
+          TAG: ${{ inputs.tag || 'dev' }}
+        run: |
+          tag=$(scripts/ci/check_dev_tag.sh "$TAG")
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
   # The version the settings console shows for this build, such as dev-21102026-1036 for 21
   # October 2026 at 10:36 UTC; one value shared by every architecture of the image.
   version:
@@ -26,40 +40,69 @@ jobs:
         run: echo "version=dev-$(date -u +%d%m%Y-%H%M)" >> "$GITHUB_OUTPUT"
 
   backend:
-    needs: version
+    needs: [tag, version]
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
     uses: ./.github/workflows/image.yml
     with:
       image: majordome-backend
       file: deploy/docker/Dockerfile.backend
-      tags: ${{ inputs.tag || 'dev' }}
+      tags: ${{ needs.tag.outputs.tag }}
       build-args: MAJORDOME_VERSION=${{ needs.version.outputs.version }}
 
   frontend:
+    needs: tag
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
     uses: ./.github/workflows/image.yml
     with:
       image: majordome-frontend
       file: deploy/docker/Dockerfile.frontend
-      tags: ${{ inputs.tag || 'dev' }}
+      tags: ${{ needs.tag.outputs.tag }}
 
   mcp-runner:
+    needs: tag
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
     uses: ./.github/workflows/image.yml
     with:
       image: majordome-mcp-runner
       file: deploy/docker/Dockerfile.mcp-runner
-      tags: ${{ inputs.tag || 'dev' }}
+      tags: ${{ needs.tag.outputs.tag }}
 
   # The agent workspace image every session starts from (git, GnuPG for commit signing, tools).
   sandbox:
+    needs: tag
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
     uses: ./.github/workflows/image.yml
     with:
       image: majordome-sandbox
       file: deploy/docker/Dockerfile.sandbox
-      tags: ${{ inputs.tag || 'dev' }}
+      tags: ${{ needs.tag.outputs.tag }}
 
   # The pinned Claude Code and Codex CLIs and their supervisor, mounted into harness sandboxes.
   harness-tools:
+    needs: tag
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
     uses: ./.github/workflows/image.yml
     with:
       image: majordome-harness-tools
       file: deploy/docker/Dockerfile.harness-tools
-      tags: ${{ inputs.tag || 'dev' }}
+      tags: ${{ needs.tag.outputs.tag }}

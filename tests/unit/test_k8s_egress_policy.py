@@ -14,13 +14,28 @@ import pytest
 import yaml
 from kubernetes_asyncio.client.exceptions import ApiException
 from sandbox_driver import egress
-from sandbox_driver.egress import EGRESS_LABEL, build_egress_policy, resolve_destinations
+from sandbox_driver.egress import (
+    EGRESS_LABEL,
+    EGRESS_RESTRICTED,
+    build_egress_policy,
+    resolve_destinations,
+)
+from sandbox_driver.exceptions import SandboxError
 from sandbox_driver.k8s_driver import NETWORK_ANNOTATION, K8sSandboxDriver
 from sandbox_driver.network_rules import ALLOWED_INTERNAL_ENV, blocked_ranges
+from sandbox_driver.sandbox_use import SandboxUse
 
 from specifications.interfaces.sandbox import ResourceLimits, WorkspaceSpec
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+@pytest.fixture
+def nothing_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every sandbox answers that nothing runs in it."""
+    monkeypatch.setattr(
+        "sandbox_driver.replacement.sandbox_use", AsyncMock(return_value=SandboxUse())
+    )
 
 
 def _spec(allowlist: list[str] | None = None) -> WorkspaceSpec:
@@ -325,6 +340,7 @@ async def test_only_the_operator_opens_an_internal_range(
     assert cidrs == ([] if org_blocks else ["10.50.1.0/24"])
 
 
+@pytest.mark.usefixtures("nothing_runs")
 @pytest.mark.asyncio
 async def test_a_running_pod_started_under_another_policy_is_replaced() -> None:
     spec = _spec(["93.184.215.0/24", "93.184.216.0/24"])
@@ -479,6 +495,7 @@ async def test_listed_hosts_are_pinned_under_names_the_api_server_accepts(
     ]
 
 
+@pytest.mark.usefixtures("nothing_runs")
 @pytest.mark.asyncio
 async def test_a_running_pod_made_to_another_specification_is_replaced() -> None:
     spec = _spec()
@@ -504,3 +521,82 @@ async def test_a_running_pod_made_to_another_specification_is_replaced() -> None
     core_v1.read_namespaced_pod.side_effect = [pod, fresh]
     await driver.start_sandbox(spec.session_id)
     core_v1.delete_namespaced_pod.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_a_pod_in_use_takes_new_rules_at_once_and_is_replaced_when_it_is_free(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    use = AsyncMock(return_value=SandboxUse(processes=True))
+    monkeypatch.setattr("sandbox_driver.replacement.sandbox_use", use)
+    spec = _spec()
+    driver, core_v1, networking = _driver(spec)
+    steps: list[str] = []
+    networking.create_namespaced_network_policy.side_effect = lambda **_: steps.append("policy")
+    core_v1.patch_namespaced_pod = AsyncMock(side_effect=lambda **_: steps.append("label"))
+    networking.delete_namespaced_network_policy.side_effect = lambda **_: steps.append("deleted")
+    pod = MagicMock()
+    pod.status.phase, pod.status.reason = "Running", None
+    pod.metadata.deletion_timestamp = None
+    pod.spec.node_name = "node-1"
+    core_v1.read_namespaced_pod.side_effect = [ApiException(status=404), pod]
+    await driver.start_sandbox(spec.session_id)
+    pod.metadata.annotations = core_v1.create_namespaced_pod.call_args.kwargs[
+        "body"
+    ].metadata.annotations
+    core_v1.read_namespaced_pod.side_effect = None
+    core_v1.read_namespaced_pod.return_value = pod
+    steps.clear()
+
+    # Stricter rules and another image: closed first, then taken out of the open policy.
+    wanted = replace(spec, egress_allowlist=["93.184.216.0/24"], container_image="other:2")
+    await driver.ensure_workspace(wanted)
+    await driver.start_sandbox(spec.session_id)
+    assert steps == ["policy", "label"]
+    marks = core_v1.patch_namespaced_pod.call_args.kwargs["body"]["metadata"]
+    assert marks["labels"] == {EGRESS_LABEL: EGRESS_RESTRICTED}
+    core_v1.delete_namespaced_pod.assert_not_awaited()
+    assert driver.pending_changes(spec.session_id) == {"specification"}
+    pod.metadata.annotations = {**pod.metadata.annotations, **marks["annotations"]}
+
+    await driver.start_sandbox(spec.session_id)
+    notice = driver.take_restart_notice(spec.session_id)
+    assert notice and "/workspace kept" in notice
+    assert driver.take_restart_notice(spec.session_id) is None, "said once"
+
+    await driver.ensure_workspace(replace(wanted, harness_tools="tools:1"))
+    with pytest.raises(SandboxError, match="stop what runs there"):
+        await driver.start_sandbox(spec.session_id)
+    core_v1.delete_namespaced_pod.assert_not_awaited()
+
+    # Open again while in use: labelled open before its own policy goes.
+    steps.clear()
+    await driver.ensure_workspace(replace(spec, container_image="other:2"))
+    await driver.start_sandbox(spec.session_id)
+    assert steps == ["label", "deleted"]
+    core_v1.delete_namespaced_pod.assert_not_awaited()
+
+    use.return_value = SandboxUse()
+    await driver.start_sandbox(spec.session_id)
+    core_v1.delete_namespaced_pod.assert_awaited_once()
+    core_v1.delete_namespaced_persistent_volume_claim.assert_not_awaited()
+    assert driver.pending_changes(spec.session_id) == frozenset()
+
+
+@pytest.mark.asyncio
+async def test_rules_that_cannot_be_applied_in_a_pod_in_use_are_an_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The agent does not go on in a sandbox more open than its organization allows."""
+    monkeypatch.setattr(
+        "sandbox_driver.replacement.sandbox_use", AsyncMock(return_value=SandboxUse(commands=True))
+    )
+    spec = _spec(["93.184.216.0/24"])
+    driver, core_v1, _ = _driver(spec)
+    pod = MagicMock()
+    pod.status.phase, pod.status.reason = "Running", None
+    pod.metadata.deletion_timestamp, pod.metadata.annotations = None, {}
+    core_v1.read_namespaced_pod.side_effect = [pod]
+    core_v1.patch_namespaced_pod = AsyncMock(side_effect=ApiException(status=403))
+    with pytest.raises(SandboxError, match="network rules"):
+        await driver.start_sandbox(spec.session_id)

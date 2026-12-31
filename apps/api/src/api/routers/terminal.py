@@ -24,7 +24,7 @@ import logging
 import os
 import time
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 
 import anyio
 from fastapi import APIRouter, HTTPException, Query, WebSocket
@@ -42,6 +42,7 @@ from api.db.session import current_tenant_org_id
 from api.services.audit import AuditService
 from api.services.git_gateway_config import ensure_gateway_config
 from api.services.git_gateway_env import github_api_url_of
+from api.services.session_env import restore_session_env
 from api.services.settings import effective_settings
 from api.services.terminal_shells import (
     Output,
@@ -51,7 +52,8 @@ from api.services.terminal_shells import (
     reconnect_seconds,
 )
 from api.sockets.live_access import current_access, until_withdrawn
-from specifications.interfaces.sandbox import PtyChannel, SandboxStatus
+from specifications.interfaces.sandbox import PtyChannel, SandboxDriverProtocol, SandboxStatus
+from specifications.interfaces.session import SessionRecord
 
 logger = logging.getLogger(__name__)
 
@@ -65,11 +67,13 @@ SERVICE_RESTART = 1012
 STOPPING = "API stopping"
 # A failed send is followed by the notice of the disconnect, which says who ended it.
 DISCONNECT_NOTICE_SECONDS = 5
+HOLD_SECONDS = 300
+HOLD_HEARTBEAT_SECONDS = 60
 shells = TerminalShells()
 
 
 def _idle_limit_seconds() -> float:
-    return float(os.getenv("MAJORDOME_TERMINAL_IDLE_SECONDS", DEFAULT_IDLE_SECONDS))
+    return float(os.getenv("MAJORDOME_TERMINAL_IDLE_SECONDS") or DEFAULT_IDLE_SECONDS)
 
 
 async def _refuse(websocket: WebSocket, code: str, detail: str) -> None:
@@ -79,8 +83,10 @@ async def _refuse(websocket: WebSocket, code: str, detail: str) -> None:
     await websocket.close(code=1008)
 
 
-async def _authorise(websocket: WebSocket, session_id: str, token: str) -> RequestContext | None:
-    """The caller when they may write to this session; otherwise the socket is closed."""
+async def _authorise(
+    websocket: WebSocket, session_id: str, token: str
+) -> tuple[RequestContext, SessionRecord] | None:
+    """The caller, when they may write to this session, and it; otherwise the socket is closed."""
     app_state = websocket.app.state
     await attach_api_token_identity(websocket, getattr(app_state, "db_manager", None), token)
     caller = resolve_identity(websocket) or resolve_token_identity(token)
@@ -96,25 +102,31 @@ async def _authorise(websocket: WebSocket, session_id: str, token: str) -> Reque
     current_tenant_org_id.set(caller.org_id)
 
     try:
-        await _require_shell_access(websocket, caller, token, session_id)
+        record = await _require_shell_access(websocket, caller, token, session_id)
     except HTTPException as err:
         missing = err.status_code == 404
         reason = "Session not found" if missing else "Forbidden: terminal needs write access"
         await websocket.close(code=1008, reason=reason)
         return None
-    return caller
+    return caller, record
 
 
 async def _require_shell_access(
     websocket: WebSocket, caller: RequestContext, token: str, session_id: str
-) -> None:
+) -> SessionRecord:
     """Writing to a sandbox is a write to the session: owners, collaborators and admins."""
     roles, record = await current_access(websocket, caller, token, session_id)
     _check_session_access(record, caller.user_id, roles, require_write=True)
+    return record
 
 
 async def _open_shell(
-    websocket: WebSocket, caller: RequestContext, key: TerminalKey, cols: int, rows: int
+    websocket: WebSocket,
+    caller: RequestContext,
+    record: SessionRecord,
+    key: TerminalKey,
+    cols: int,
+    rows: int,
 ) -> Shell | None:
     """The caller's shell (the one they left, or a new one), or tell the client why not."""
     app_state = websocket.app.state
@@ -137,6 +149,7 @@ async def _open_shell(
     if not await shells.make_room(key.session_id, MAX_TERMINALS_PER_SESSION):
         await _refuse(websocket, "too_many", "This session already has the maximum open terminals.")
         return None
+    await restore_session_env(driver, db_mgr, record)
     # The shell's git reads the gateway file; one left by a turn hours ago holds a spent capability.
     await ensure_gateway_config(
         driver,
@@ -257,6 +270,25 @@ class _TerminalBridge:
                 return
 
 
+@contextlib.asynccontextmanager
+async def _kept_awake(driver: SandboxDriverProtocol, key: TerminalKey) -> AsyncIterator[None]:
+    """Hold the sandbox while the terminal is open: the idle limit closes one nobody uses. The
+    last hold is left to run out, so that a page that comes back finds its shell."""
+
+    async def heartbeat() -> None:
+        while True:
+            driver.hold_awake(key.session_id, HOLD_SECONDS, reason=f"terminal:{key.terminal_id}")
+            await asyncio.sleep(HOLD_HEARTBEAT_SECONDS)
+
+    task = asyncio.create_task(heartbeat())
+    try:
+        yield
+    finally:
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+
+
 async def _audit_terminal(
     audit: AuditService, caller: RequestContext, session_id: str, summary: str
 ) -> None:
@@ -279,13 +311,17 @@ async def session_terminal(
     rows: int = Query(default=24, ge=2, le=200),
     terminal_id: str = Query(default="", max_length=64, pattern="^[A-Za-z0-9_-]*$"),
 ) -> None:
-    caller = await _authorise(websocket, session_id, token)
-    if caller is None:
+    admitted = await _authorise(websocket, session_id, token)
+    if admitted is None:
         return
+    caller, record = admitted
     key = TerminalKey(session_id, caller.org_id, caller.user_id, terminal_id or uuid.uuid4().hex)
-    shell = await _open_shell(websocket, caller, key, cols, rows)
+    shell = await _open_shell(websocket, caller, record, key, cols, rows)
     if shell is None:
         return
+
+    async def still_allowed() -> None:
+        await _require_shell_access(websocket, caller, token, session_id)
 
     replay, output = shell.attach()
     audit = AuditService(getattr(websocket.app.state, "db_manager", None))
@@ -300,9 +336,10 @@ async def session_terminal(
             websocket,
             shell,
             output,
-            lambda: _require_shell_access(websocket, caller, token, session_id),
+            still_allowed,
         )
-        reason = await bridge.run()
+        async with _kept_awake(websocket.app.state.sandbox_driver, key):
+            reason = await bridge.run()
     finally:
         # The person did not close the terminal when the connection failed, even before it was
         # accepted: they may come back, if the client named its terminal.

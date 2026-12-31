@@ -64,6 +64,9 @@ class SessionEnvMixin:
             raise ValueError(f"Unknown session environment layer: {layer}")
         self._layer_store().setdefault(session_id, {})[layer] = dict(env)
 
+    def has_session_env(self, session_id: str) -> bool:
+        return session_id in self._layer_store()
+
     def set_session_env(self, session_id: str, env: dict[str, str]) -> None:
         """Replace the environment applied to every command of ``session_id``."""
         self._env_store()[session_id] = dict(env)

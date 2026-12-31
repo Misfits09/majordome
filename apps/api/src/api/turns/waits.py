@@ -30,6 +30,7 @@ from api.services.ci_state import CiVerdict, forge_verdict, github_verdict
 from api.services.git_credentials import GitCredentialBundle, resolve_session_git_credentials
 from api.services.github_read_access import github_read_access
 from api.services.github_watches import GithubWatchStore, is_other_commit, pushed_head
+from api.services.metrics import session_locks_of
 from api.services.queued_messages import turn_running
 from api.services.settings import effective_settings
 from api.services.subagent_runs import get_subagent_run_store
@@ -698,7 +699,7 @@ def _adopted(app: FastAPI, record: SessionRecord, requester: str | None) -> _Ado
             git_engine=getattr(state, "git_engine", None),
             db_mgr=getattr(state, "db_manager", None),
             author_user_id=requester,
-            session_locks=getattr(state, "session_write_locks", None),
+            session_locks=session_locks_of(state),
         ),
     )
 

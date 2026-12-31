@@ -162,6 +162,10 @@ class SandboxDriverProtocol(ABC):
     and K8sSandboxDriver (production).
     """
 
+    # Whether an egress allowlist may hold ``*.suffix`` patterns: a driver that enforces
+    # addresses only cannot apply one, and the entry is then refused when it is saved.
+    supports_host_patterns: bool = True
+
     @abstractmethod
     async def ensure_workspace(self, spec: WorkspaceSpec) -> None:
         """
@@ -183,11 +187,19 @@ class SandboxDriverProtocol(ABC):
         again (background processes and ``/tmp`` are gone), or ``None``."""
         return None
 
+    def pending_changes(self, session_id: str) -> frozenset[str]:
+        """What the running sandbox lacks of its specification, because the replacement waits for
+        what runs in it: ``network`` (the new rules are not all in force; stricter ones closed it)
+        and ``specification`` (image, limits, user). Empty when it is as specified."""
+        return frozenset()
+
     @abstractmethod
     async def start_sandbox(self, session_id: str) -> None:
         """
         Spins up the ephemeral container or pod mounting the existing workspace storage.
-        Transitions state from HIBERNATED to RUNNING.
+        Transitions state from HIBERNATED to RUNNING. A running sandbox made otherwise than its
+        workspace's specification is replaced, unless something runs in it
+        (``pending_changes``): then it is kept, and a later call replaces it.
         """
         pass
 
@@ -296,6 +308,11 @@ class SandboxDriverProtocol(ABC):
         Used for short-lived credentials; the default is a no-op for drivers that cannot
         honour it.
         """
+
+    def has_session_env(self, session_id: str) -> bool:
+        """Whether this process was given the session's variables (``set_session_env_layer``)
+        since it started."""
+        return False
 
     def set_session_env_layer(  # noqa: B027
         self, session_id: str, layer: str, env: dict[str, str]

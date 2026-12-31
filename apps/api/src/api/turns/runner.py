@@ -17,7 +17,9 @@ from dataclasses import replace
 from typing import Any, cast
 
 from agent_core.permissions import SLACK_READ_TOOLSET
+from agent_core.plan_files import PLAN_FILE, PROGRESS_FILE, read_plan_file
 from agent_core.turn_context import PLAN, PROGRESS
+from agent_core.turn_requests import MAX_WORKING_MEMORY_CHARS
 from agent_core.turn_stop import TurnStop, TurnStoppedError
 
 from api.auth.origin import public_base_url
@@ -55,7 +57,7 @@ from api.services.live.tools import is_live_run, link_of_turn, with_caller_tools
 from api.services.mcp_turn import _mcp_tools_for_turn, credentials_of_run
 from api.services.memberships import require_access
 from api.services.memory import others_answered, others_take_part
-from api.services.mission_records import forge_writes_of
+from api.services.mission_records import forge_writes_of, review_base_of
 from api.services.queued_messages import QueuedMessageStore, turn_running
 from api.services.redaction import RedactionPolicy, Redactor
 from api.services.sandbox_catalogue import SandboxCatalogue
@@ -124,7 +126,12 @@ from api.turns.prompt import build_system_prompt
 from api.turns.provisioning import _expand_slash_command
 from api.turns.running import _active_running_turns
 from api.turns.shared import _turn_service, platform_default_model
-from api.turns.working_memory import restore_working_memory, sandbox_running
+from api.turns.working_memory import (
+    PLANS_CHECKED_KEY,
+    drop_unchecked_plans,
+    restore_working_memory,
+    sandbox_running,
+)
 from specifications.interfaces.agent import (
     DEFAULT_MAX_TURNS,
     AgentBinding,
@@ -173,18 +180,6 @@ def _with_slack_access(
     elif isinstance(session.metadata, dict) and session.metadata.get(MISSION_RUN_KEY):
         toolsets = toolsets - {SLACK_READ_TOOLSET}
     return replace(binding, policy=replace(binding.policy, slack=access), enabled_toolsets=toolsets)
-
-
-async def _first_file(driver: Any, session_id: str, paths: list[str]) -> str | None:
-    """The first of ``paths`` that has some text, bounded; None when none has."""
-    for path in paths:
-        try:
-            text = await driver.read_file(session_id, path)
-        except Exception:
-            continue  # not there
-        if isinstance(text, str) and text.strip():
-            return text[:50000]
-    return None
 
 
 class TurnRunner:
@@ -450,19 +445,11 @@ class TurnRunner:
         if not await sandbox_running(driver, session_id):
             return
         active_repo = active_repository_of(ctx.session)
-        repo_slug = active_repo.rstrip("/").split("/")[-1] if active_repo else ""
-        plan_paths = (
-            [f"{repo_slug}/.majordome/PLAN.md", ".majordome/PLAN.md"]
-            if repo_slug
-            else [".majordome/PLAN.md"]
-        )
-        prog_paths = (
-            [f"{repo_slug}/.majordome/PROGRESS.md", ".majordome/PROGRESS.md"]
-            if repo_slug
-            else [".majordome/PROGRESS.md"]
-        )
-        found_plan = await _first_file(driver, session_id, plan_paths)
-        found_prog = await _first_file(driver, session_id, prog_paths)
+        base = ctx.binding.policy.review_base
+        plan = await read_plan_file(driver, session_id, PLAN_FILE, active_repo, base)
+        progress = await read_plan_file(driver, session_id, PROGRESS_FILE, active_repo, base)
+        found_plan = plan[:MAX_WORKING_MEMORY_CHARS] or None
+        found_prog = progress[:MAX_WORKING_MEMORY_CHARS] or None
 
         # Written by the model, or by a command that may have pasted a secret into them.
         if ctx.redactor:
@@ -481,6 +468,8 @@ class TurnRunner:
                 rec.metadata["progress_md"] = found_prog
             elif PROGRESS not in self.state.unrestored:
                 rec.metadata.pop("progress_md", None)
+            if base is not None:
+                rec.metadata[PLANS_CHECKED_KEY] = True
 
         if isinstance(ctx.session.metadata, dict):
             update_metadata(ctx.session)
@@ -497,9 +486,13 @@ class TurnRunner:
         # Before the turn's trace: whatever resumes the turn, or shows what it asks (Slack, a chat
         # platform), on any replica, reads here whose request it is and under which limits.
         limits = TurnLimits(req.author_user_id, req.overlay)
-        await req.store.mutate_session(
-            session.session_id, session.tenant_org_id, lambda r: remember_limits(r, limits)
-        )
+
+        def begin(record: SessionRecord) -> None:
+            remember_limits(record, limits)
+            drop_unchecked_plans(record)
+
+        drop_unchecked_plans(session)
+        await req.store.mutate_session(session.session_id, session.tenant_org_id, begin)
         await self._record_user_message(session)
         trace = await self._open_trace(session)
         await require_access(
@@ -629,6 +622,11 @@ class TurnRunner:
         message = ChatMessage(
             role="user", content=req.prompt, author_user_id=author, message_id=message_id
         )
+        if req.attachment_service is not None and req.attachment_ids:
+            # Not left to the sandbox's start: a page loaded meanwhile reads the message here.
+            message.files = await req.attachment_service.message_files(
+                req.session_id, session.tenant_org_id, req.attachment_ids
+            )
         saved = await req.store.mutate_session(
             session.session_id,
             session.tenant_org_id,
@@ -685,7 +683,11 @@ class TurnRunner:
             binding = _raw(binding)
         binding = await self._with_sandbox_type(binding, session, metadata, redactor)
         binding = _with_slack_access(binding, session, req.author_user_id)
-        policy = replace(binding.policy, asks_people=not is_live_run(session))
+        policy = replace(
+            binding.policy,
+            asks_people=not is_live_run(session),
+            review_base=review_base_of(session.metadata),
+        )
         binding = replace(binding, policy=policy)
         model = binding.model or platform_default_model(req.orchestrator)
         router = binding.model_router

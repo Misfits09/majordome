@@ -809,6 +809,9 @@ class _SubagentExecution:
         mode = self._config.isolation
         driver = self._runner.registry._driver
         self._repository = parent.active_repository or ""
+        if driver is not None and self._repository and (mode != "none" or self._is_writer):
+            # The tree is read and made in the parent's sandbox, which no tool may have woken yet.
+            await self._runner.registry._ensure_sandbox(self._session_id)
         if mode == "none" or driver is None:
             if self._is_writer and driver is not None and self._repository:
                 self._dirty_before = set(

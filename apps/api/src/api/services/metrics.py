@@ -38,6 +38,7 @@ from sandbox_driver.blocking import blocking_calls_in_flight
 from sqlalchemy import text
 
 from api.services.shutdown import begin_shutdown
+from api.turns.outcome import Outcome
 
 logger = logging.getLogger(__name__)
 
@@ -50,6 +51,10 @@ TURN_KINDS: tuple[str, ...] = ("conversational", "sandbox")
 # Latency buckets in seconds. The TTFT targets are <2 s conversational / <6 s
 # sandbox p95, so the boundaries straddle both thresholds.
 _TURN_BUCKETS = (0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 3.0, 5.0, 6.0, 10.0, 30.0, 60.0)
+
+# A turn may run for hours: the last bound is the longest duration a quantile can report.
+_DURATION_BUCKETS = (*_TURN_BUCKETS, 120.0, 300.0, 600.0, 1200.0, 1800.0, 3600.0, 7200.0, 14400.0,
+                     28800.0)  # fmt: skip
 
 # A pathological caller could otherwise mint an unbounded number of label
 # combinations (one per tool name / model id). Each family keeps at most this many
@@ -331,13 +336,13 @@ METRICS = MetricsRegistry()
 
 TURNS_TOTAL = METRICS.counter(
     "majordome_turns_total",
-    "Completed agent turns, split by conversational vs sandbox execution.",
-    ("kind",),
+    "Ended agent turns, by conversational vs sandbox execution and by how they ended.",
+    ("kind", "outcome"),
 )
 TURN_DURATION = METRICS.histogram(
     "majordome_turn_duration_seconds",
     "End-to-end turn duration in seconds, split by turn kind.",
-    _TURN_BUCKETS,
+    _DURATION_BUCKETS,
     ("kind",),
 )
 TTFT = METRICS.histogram(
@@ -375,6 +380,16 @@ AUTH_FAILURES = METRICS.counter(
     "Requests rejected for missing or invalid credentials, labelled by reason.",
     ("reason",),
 )
+HTTP_REQUESTS = METRICS.counter(
+    "majordome_http_requests_total",
+    "HTTP requests answered, by class of status code; probes and scrapes are not counted.",
+    ("code",),
+)
+SANDBOX_FAILURES = METRICS.counter(
+    "majordome_sandbox_failures_total",
+    "Sandboxes that could not be prepared or started, by kind of error.",
+    ("operation", "error"),
+)
 PROMPT_CACHE_HIT_RATIO = METRICS.gauge(
     "majordome_prompt_cache_hit_ratio",
     "Cached prompt tokens divided by total prompt tokens from the usage ledger.",
@@ -403,10 +418,13 @@ SESSION_LOCKS = METRICS.gauge(
 # Pre-create the closed-set series so the documented metrics are visible before the
 # first turn (Prometheus treats an absent family as "no data", not zero).
 for _kind in TURN_KINDS:
-    TURNS_TOTAL.inc({"kind": _kind}, 0.0)
+    for _outcome in Outcome:
+        TURNS_TOTAL.inc({"kind": _kind, "outcome": _outcome.value}, 0.0)
     TURN_DURATION.ensure({"kind": _kind})
     TTFT.ensure({"kind": _kind})
 QUOTA_REJECTIONS.set({"scope": "slack"}, 0.0)
+for _code in ("2xx", "3xx", "4xx", "5xx"):
+    HTTP_REQUESTS.inc({"code": _code}, 0.0)
 for _reason in ("missing_credentials", "invalid_credentials"):
     AUTH_FAILURES.inc({"reason": _reason}, 0.0)
 WEB_SOCKET_CONNECTIONS.set(None, 0.0)
@@ -418,9 +436,11 @@ PROMPT_CACHE_HIT_RATIO.set(None, 0.0)
 # ---------------------------------------------------------------------------
 
 
-def record_turn(kind: str, duration_seconds: float, ttft_seconds: float | None = None) -> None:
-    """Record a completed turn's duration and (when known) its time-to-first-token."""
-    TURNS_TOTAL.inc({"kind": kind})
+def record_turn(
+    kind: str, outcome: Outcome, duration_seconds: float, ttft_seconds: float | None = None
+) -> None:
+    """Record how a turn ended, its duration and (when known) its time-to-first-token."""
+    TURNS_TOTAL.inc({"kind": kind, "outcome": outcome.value})
     TURN_DURATION.observe({"kind": kind}, duration_seconds)
     if ttft_seconds is not None:
         TTFT.observe({"kind": kind}, ttft_seconds)
@@ -431,6 +451,14 @@ def record_tool_call(tool: str, duration_seconds: float | None = None) -> None:
     TOOL_CALLS.inc({"tool": tool})
     if duration_seconds is not None:
         TOOL_DURATION.observe({"tool": tool}, duration_seconds)
+
+
+def record_http_answer(status_code: int) -> None:
+    HTTP_REQUESTS.inc({"code": f"{status_code // 100}xx"})
+
+
+def record_sandbox_failure(operation: str, error: Exception) -> None:
+    SANDBOX_FAILURES.inc({"operation": operation, "error": type(error).__name__})
 
 
 def record_auth_failure(reason: str) -> None:
@@ -525,6 +553,20 @@ def _render_quota(app_state: object | None) -> list[str]:
     ]
 
 
+def _render_model_failures(app_state: object | None) -> list[str]:
+    totals = getattr(getattr(app_state, "llm_gateway", None), "usage_totals", None)
+    failures = totals.failures if isinstance(totals, UsageTotals) else {}
+    return [
+        "# HELP majordome_model_failures_total Model calls that failed, by reason and whose key.",
+        "# TYPE majordome_model_failures_total counter",
+        *(
+            f'majordome_model_failures_total{{model="{_escape_label(model)}",reason="{reason}",'
+            f'key="{key}"}} {count}'
+            for (model, reason, key), count in sorted(failures.items())
+        ),
+    ]
+
+
 def _render_model_usage(app_state: object | None) -> list[str]:
     totals = getattr(getattr(app_state, "llm_gateway", None), "usage_totals", None)
     if not isinstance(totals, UsageTotals) or not totals.models:
@@ -560,8 +602,8 @@ def _render_concurrency(app_state: object | None) -> list[str]:
     TURN_QUEUE_DEPTH.set(None, float(getattr(gate, "queued", 0)) if gate is not None else 0.0)
     TURN_CONCURRENCY_LIMIT.set(None, float(getattr(gate, "limit", 0)) if gate is not None else 0.0)
     DOCKER_CALLS_IN_FLIGHT.set(None, float(blocking_calls_in_flight()))
-    locks = getattr(app_state, "session_write_locks", None)
-    SESSION_LOCKS.set(None, float(getattr(locks, "size", 0)) if locks is not None else 0.0)
+    locks = session_locks_of(app_state)
+    SESSION_LOCKS.set(None, float(locks.size) if locks is not None else 0.0)
     return []
 
 
@@ -572,6 +614,7 @@ def render_prometheus(app_state: object | None = None) -> str:
     extra: list[str] = []
     extra.extend(_render_quota(app_state))
     extra.extend(_render_model_usage(app_state))
+    extra.extend(_render_model_failures(app_state))
     _render_concurrency(app_state)
     extra.extend(_render_code_index(app_state))
 
@@ -619,7 +662,8 @@ async def _ping_database(db_manager: object) -> tuple[bool, str]:
     try:
         async with asyncio.timeout(db_ping_timeout_seconds()):
             async with session_cm() as session:
-                await session.execute(text("SELECT 1"))
+                # A table, not `SELECT 1`: a restored database may lack the API's rights.
+                await session.execute(text("SELECT 1 FROM organizations LIMIT 1"))
         return True, "connected"
     except Exception as err:
         logger.warning("Readiness database ping failed: %s", err)
@@ -850,6 +894,13 @@ class SessionWriteLocks:
             yield True
         finally:
             lock.release()
+
+
+def session_locks_of(state: object) -> SessionWriteLocks | None:
+    """The application's session locks (``app.state``), typed: a method they lack is an error of
+    ``mypy``, not of the request that needed it."""
+    locks: SessionWriteLocks | None = getattr(state, "session_write_locks", None)
+    return locks
 
 
 async def _acquired_soon(lock: asyncio.Lock) -> bool:

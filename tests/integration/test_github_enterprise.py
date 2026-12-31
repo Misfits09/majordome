@@ -4,14 +4,19 @@ sent to github.com."""
 
 from __future__ import annotations
 
+import csv
+import io
 from collections.abc import Iterator
 from typing import Any
+from unittest.mock import AsyncMock
 from urllib.parse import urlparse
 
 import httpx
 import pytest
 from agent_core.tools.repository import InvalidRepositoryError, parse_repository
 from api.main import app
+from api.routers import session_git
+from api.services.session_git import PullView
 from api.services.session_support import ACTIVE_REPOSITORY_KEY
 from fastapi.testclient import TestClient
 
@@ -133,6 +138,15 @@ def test_every_github_address_is_the_companys(
     assert push.status_code == 200, push.text
     assert pushed and pushed[0] == "ghp_invented_company_token"
     assert opened.status_code == 200 and f"{GHE}/acme/app/pull/" in opened.text, opened.text
+
+    # Counted from here too, and seen merged by whoever looks, without a webhook.
+    address, counted = f"https://{GHE}/acme/app/pull/5", "/v1/admin/results/pull-requests.csv"
+    assert address in client.get(counted, headers=HEADERS).text
+    merged = PullView(5, address, "Work", "merged", False, "abc12345", (), ())
+    monkeypatch.setattr(session_git, "_pull_request", AsyncMock(return_value=merged))
+    client.get(f"/v1/sessions/{session_id}/git", headers=HEADERS)
+    lines = csv.DictReader(io.StringIO(client.get(counted, headers=HEADERS).text))
+    assert [line["state"] for line in lines if line["url"] == address] == ["merged"]
     client.delete(f"/v1/sessions/{session_id}", headers=HEADERS)
     # A turn another test left in the database may ask its model something meanwhile.
     hosts = {urlparse(f"https://{address}").hostname or "" for address in asked}

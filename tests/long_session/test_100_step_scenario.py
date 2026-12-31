@@ -10,6 +10,7 @@ from api.turns.followup import SUGGESTION_SYSTEM_PROMPT
 from sandbox_driver.fake_driver import FakeSandboxDriver
 
 from specifications.interfaces.llm import ChatMessage
+from tests.support.sandbox import running
 from tests.turn_harness import run_turn
 
 
@@ -30,6 +31,7 @@ async def test_100_step_multi_service_refactor_scenario() -> None:
     driver = FakeSandboxDriver()
     org = "org_100_step"
     session_id = f"session_{org}"
+    running(driver, session_id)
 
     # Setup multi-repo workspace structure
     await driver.write_file(

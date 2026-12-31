@@ -79,6 +79,7 @@
               "administer/custom-sandboxes",
               "administer/external-harnesses",
               "administer/sso",
+              "administer/groups-and-scim",
               "administer/github",
               "administer/forges",
               "administer/slack",

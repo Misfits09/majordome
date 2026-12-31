@@ -6,11 +6,11 @@ import { removeOwnMissions } from "./support/missions";
 test.afterEach(removeOwnMissions);
 
 /** A list that cannot be read says so and can be read again; it never passes for an empty one. */
-const LISTS: { name: string; page: string; api: string; empty: string; failure?: string; healed?: unknown; what?: string; region?: string }[] = [
+const LISTS: { name: string; page: string; api: string; empty: string; failure?: string; healed?: unknown; what?: string; region?: string; panel?: string }[] = [
   { name: "missions", page: "/missions", api: "/v1/missions", empty: "No mission yet" },
   { name: "session templates", page: "/missions", api: "/v1/templates", empty: "No template yet" },
   { name: "provider keys", page: "/settings/user/keys", api: "/v1/user/credentials", empty: "No keys stored." },
-  { name: "spend limits", page: "/settings/org/spend", api: "/v1/admin/spend-limits", empty: "No limits: spend is not capped." },
+  { name: "spend limits", page: "/settings/org/spend", api: "/v1/admin/spend-limits", empty: "No limits: spend is not capped.", panel: "spend-limits-panel" },
   { name: "usage", page: "/settings/org/spend", api: "/v1/settings/org/usage", empty: "Nothing spent yet this month." },
   { name: "sources", page: "/settings/sources", api: "/v1/external-sources", empty: "No repository connected" },
   { name: "proposals", page: "/settings/proposals", api: "/v1/proposals", empty: "No proposals" },
@@ -44,8 +44,13 @@ test.describe("A list that cannot be read", () => {
     test(`${list.name}: the failure is said and Retry reads again`, async ({ page }) => {
       const api = await failing(page, list.api, list.healed);
       await page.goto(list.page);
-      // Other cards of the page may have their own list, or their own trouble reading it.
-      const card = list.region ? page.getByRole("region", { name: list.region }) : page.locator("body");
+      // Other cards of the page may have their own list, or their own trouble reading it: one per
+      // team, for the teams other specs made.
+      const card = list.panel
+        ? page.getByTestId(list.panel)
+        : list.region
+          ? page.getByRole("region", { name: list.region })
+          : page.locator("body");
       const failure = list.failure
         ? page.locator(`[data-testid$="${list.failure}"]`)
         : card.getByTestId("load-error").filter({ hasText: list.what ?? "" });

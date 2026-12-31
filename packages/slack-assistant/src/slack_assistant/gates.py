@@ -132,7 +132,7 @@ class SlackGatesMixin(SlackAssistantState):
             return False
         return self._awaiting_requesters(session_id) == {user}
 
-    async def _may_answer(self, gate_id: str, session_id: str, clicker: str) -> bool:
+    async def _may_answer(self, gate_id: str, session_id: str, clicker: str, team_id: str) -> bool:
         """Only the person who started the turn may answer its questions and approvals.
 
         In a shared channel anyone can click a button, so the click is checked against the
@@ -143,6 +143,9 @@ class SlackGatesMixin(SlackAssistantState):
         owner = self._gate_owners.get(gate_id)
         if owner is not None:
             return owner[0] == session_id and owner[1] == clicker
+        directly = await self._may_answer_directly(gate_id, session_id, clicker, team_id)
+        if directly is not None:
+            return directly
         return await self._is_theirs(session_id, clicker)
 
     async def _bind_click_tenant(self, body: dict[str, Any]) -> None:
@@ -158,13 +161,15 @@ class SlackGatesMixin(SlackAssistantState):
         await self._bind_click_tenant(body)
         session_id, action_id, _, clicker = self._gate_context(body)
         if not (
-            session_id and action_id and await self._may_answer(action_id, session_id, clicker)
+            session_id
+            and action_id
+            and await self._may_answer(action_id, session_id, clicker, team_of(body))
         ):
             await _tell(respond, "Only the person who asked can answer this approval.")
             return
         try:
             if self._answer_approval_fn is not None:
-                team = _team_of(body) or self.team_id or ""
+                team = team_of(body) or self.team_id or ""
                 org_id = await self._workspace_org(team)
                 member = await self._linked_member(
                     clicker, org_id, await self._load_org_policy(org_id)
@@ -220,7 +225,9 @@ class SlackGatesMixin(SlackAssistantState):
         if not picked:
             await _tell(respond, "Pick at least one option, or answer with *Other…*.")
             return
-        if not (session_id and await self._may_answer(question_id, session_id, clicker)):
+        if not (
+            session_id and await self._may_answer(question_id, session_id, clicker, team_of(body))
+        ):
             await _tell(respond, "Only the person who asked can answer this question.")
             return
         options = await self._option_texts(session_id, question_id, picked)
@@ -275,6 +282,9 @@ class SlackGatesMixin(SlackAssistantState):
         body: dict[str, Any],
     ) -> bool:
         """Give the running turn its answer; False when no turn waits on the question."""
+        directly = await self._answer_directly(session_id, question_id, options, custom_text, body)
+        if directly is not None:
+            return directly
         try:
             await self.orchestrator.submit_question_answer(
                 session_id=session_id,
@@ -298,7 +308,7 @@ class SlackGatesMixin(SlackAssistantState):
                 )
             )
         if self._clear_stored_question_fn is not None:
-            org_id = await self._workspace_org(_team_of(body) or self.team_id or "")
+            org_id = await self._workspace_org(team_of(body) or self.team_id or "")
             await self._clear_stored_question_fn(session_id, org_id or "default_org")
         return True
 
@@ -321,7 +331,7 @@ class SlackGatesMixin(SlackAssistantState):
                 "channel_id": str((body.get("channel") or {}).get("id", "")),
                 "thread_ts": thread_ts,
                 "message_ts": str(message.get("ts") or ""),
-                "team_id": _team_of(body),
+                "team_id": team_of(body),
             }
         )
         try:
@@ -346,13 +356,22 @@ class SlackGatesMixin(SlackAssistantState):
         clicker = str((body.get("user") or {}).get("id", ""))
         session_id, question_id = str(meta.get("session_id", "")), str(meta.get("question_id", ""))
         self._bind_tenant(await self._workspace_org(str(meta.get("team_id") or self.team_id or "")))
-        if not (answer and session_id and await self._may_answer(question_id, session_id, clicker)):
+        team_id = str(meta.get("team_id") or "")
+        if not (
+            answer
+            and session_id
+            and await self._may_answer(question_id, session_id, clicker, team_id)
+        ):
             return
         channel, message_ts = str(meta.get("channel_id", "")), str(meta.get("message_ts", ""))
         thread_ts = str(meta.get("thread_ts") or message_ts)
         try:
             if not await self._answer_question(
-                session_id, question_id, [], answer, {"team": {"id": meta.get("team_id")}}
+                session_id,
+                question_id,
+                [],
+                answer,
+                {"team": {"id": team_id}, "user": {"id": clicker}},
             ) and not await self._continue_after_restart(
                 session_id,
                 question_id,
@@ -361,7 +380,7 @@ class SlackGatesMixin(SlackAssistantState):
                 channel_id=channel,
                 thread_ts=thread_ts,
                 user_id=clicker,
-                team_id=str(meta.get("team_id") or ""),
+                team_id=team_id,
                 say=self._thread_say(channel),
             ):
                 return
@@ -612,7 +631,7 @@ def _checked_options(body: dict[str, Any]) -> list[tuple[str, str]]:
     ]
 
 
-def _team_of(body: dict[str, Any]) -> str:
+def team_of(body: dict[str, Any]) -> str:
     return str(
         (body.get("team") or {}).get("id")
         or (body.get("user") or {}).get("team_id")

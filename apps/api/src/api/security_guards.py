@@ -41,6 +41,14 @@ def production_config_problems() -> list[str]:
             "default or published key"
         )
 
+    # TEST_DATABASE_URL is what start-up falls back to (api.bootstrap.core).
+    has_database = os.getenv("DATABASE_URL") or os.getenv("TEST_DATABASE_URL")
+    if not has_database and not _flag("MAJORDOME_ALLOW_IN_MEMORY_STORE"):
+        problems.append(
+            "DATABASE_URL must be set: without it every session, setting and credential is "
+            "lost at the next restart (MAJORDOME_ALLOW_IN_MEMORY_STORE=true accepts that)"
+        )
+
     for flag in ("DEV_AUTH_BYPASS", "MAJORDOME_DEV_LOGIN", "ALLOW_DEV_LOGIN"):
         if _flag(flag):
             problems.append(f"{flag} must not be enabled in production")

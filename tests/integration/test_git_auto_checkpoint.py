@@ -13,6 +13,7 @@ from agent_core.tools.registry import ToolRegistry
 from sandbox_driver.fake_driver import FakeSandboxDriver
 
 from tests.support.local_git_driver import LocalGitDriver
+from tests.support.sandbox import running
 
 
 def test_classify_risky_git_operation() -> None:
@@ -39,8 +40,8 @@ def test_classify_risky_git_operation() -> None:
 
 @pytest.mark.asyncio
 async def test_auto_checkpoint_created_before_rebase() -> None:
-    driver = FakeSandboxDriver()
     session_id = "s_auto_cp"
+    driver = running(FakeSandboxDriver(), session_id)
     registry = ToolRegistry(driver=driver, session_id=session_id)
 
     # Execute a risky rebase command via bash_exec

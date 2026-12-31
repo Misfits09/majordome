@@ -2,6 +2,7 @@
 
 import asyncio
 import hashlib
+import json
 import logging
 import os
 import shlex
@@ -12,6 +13,7 @@ from typing import Any
 
 import httpx
 from git_engine.engine import GitEngine, pick_installation
+from sqlalchemy.exc import SQLAlchemyError
 
 from api.db.session import DatabaseSessionManager
 from api.services.credentials import (
@@ -20,6 +22,7 @@ from api.services.credentials import (
     encrypt_secret,
     get_user_credential,
     store_user_credential,
+    stored_credentials,
 )
 from api.services.git_gateway_config import INCLUDE_SETUP, write_gateway_config
 from api.services.git_signing import MemberSigning
@@ -193,14 +196,19 @@ async def refresh_github_user_token(
             if key not in ("expires_at", "refresh_token_enc")
         }
         renewed_meta.update(expiring_token_metadata(payload))
-        return await store_user_credential(
-            db_mgr,
-            credential.user_id,
-            credential.org_id,
-            "github",
-            new_token,
-            renewed_meta,
-        )
+        try:
+            return await store_user_credential(
+                db_mgr,
+                credential.user_id,
+                credential.org_id,
+                "github",
+                new_token,
+                renewed_meta,
+            )
+        except SQLAlchemyError as err:
+            # GitHub has already retired the old token: this one still serves what is running.
+            logger.error("The renewed token of %s was not saved: %s", credential.user_id, err)
+            return replace(credential, secret=new_token, metadata=renewed_meta)
 
 
 async def linked_github_token(
@@ -373,6 +381,22 @@ async def _token_reads_repo(token: str, repo: str, api_url: str) -> bool:
     except httpx.HTTPError:
         return True  # unknown is not a reason to drop the App token
     return response.status_code != 404
+
+
+async def credentials_version(
+    db_mgr: DatabaseSessionManager | None, user_id: str, org_id: str
+) -> str:
+    """Changes with anything ``resolve_session_git_credentials`` answers from that is stored
+    here: the member's linked accounts, the organization's git settings, its App installations."""
+    sources = [
+        await stored_credentials(db_mgr, user_id, org_id),
+        await effective_settings(db_mgr, org_id, "github"),
+        sorted(
+            (i.installation_id, i.account_login)
+            for i in await installations_for_org(db_mgr, org_id)
+        ),
+    ]
+    return hashlib.sha256(json.dumps(sources, default=str, sort_keys=True).encode()).hexdigest()
 
 
 async def resolve_session_git_credentials(

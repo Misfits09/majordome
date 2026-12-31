@@ -419,8 +419,13 @@ class GoalStoreProtocol(ABC):
         pass
 
     @abstractmethod
-    async def update_goal(self, goal: SessionGoal) -> None:
-        """Update an existing session goal."""
+    async def mutate_goal(
+        self, session_id: str, tenant_org_id: str, mutate: Callable[[SessionGoal], None]
+    ) -> SessionGoal | None:
+        """Read, change and save the session's goal, atomically; the saved goal, if there is one.
+
+        ``mutate`` sees the goal as it is stored now, so it decides on the status someone may
+        have just changed. It must be synchronous and quick."""
         pass
 
     @abstractmethod
@@ -431,7 +436,7 @@ class GoalStoreProtocol(ABC):
         tokens: int,
         cost_usd: float,
     ) -> tuple[SessionGoal | None, bool, str | None]:
-        """Record token and cost consumption; returns (goal, budget_exceeded, warning_reason)."""
+        """Add to what an active goal used; returns (goal, budget_exceeded, warning_reason)."""
         pass
 
 

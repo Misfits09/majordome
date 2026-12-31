@@ -156,10 +156,10 @@ def test_results_arriving_together_end_the_ci_wait_with_one_turn_on_postgresql(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     repo = f"acme/waits-{uuid.uuid4().hex[:6]}"
-    spawned: list[str] = []
+    spawned: list[tuple[str, str]] = []
 
     def spawn(**request: Any) -> object:
-        spawned.append(request["prompt"])
+        spawned.append((request["session_id"], request["prompt"]))
         return object()
 
     async def read_ci(*_args: Any) -> CiVerdict:
@@ -217,7 +217,9 @@ def test_results_arriving_together_end_the_ci_wait_with_one_turn_on_postgresql(
             await asyncio.gather(*(deliver_repo_event(app, "test_org", failed) for _ in range(3)))
             current_tenant_org_id.set("test_org")
             active = await waits.list_active_waits(session_id, "test_org")
-            return spawned, head, ",".join(w.status for w in active)
+            # Starting the app also resumes turns other tests left unfinished.
+            ours = [prompt for owner, prompt in spawned if owner == session_id]
+            return ours, head, ",".join(w.status for w in active)
 
         turns, head, active = client.portal.call(scenario)
         client.delete(f"/v1/sessions/{session_id}", headers=HEADERS)

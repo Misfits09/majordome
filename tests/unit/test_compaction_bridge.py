@@ -154,3 +154,29 @@ async def test_what_does_not_fit_after_a_compaction_is_cut_not_compacted_again()
         assert large.startswith("START") and large.endswith("END") and "cut here" in large
         messages = [*result, *_step(f"s{step}", "word " * 20_000)]
     assert asked == 0
+
+
+async def test_a_conversation_too_full_for_its_own_summary_is_lightened_before_it_is_asked() -> (
+    None
+):
+    window, sent = 100_000, 0
+
+    async def summarize(request: list[ChatMessage]) -> str:
+        nonlocal sent
+        sent = request_tokens("m", request)
+        return SUMMARY
+
+    async def compacted(logs: int) -> int:
+        """The size of the summary's request, for this many words of old command output."""
+        said = [ChatMessage(role="assistant", content="word " * 14_300) for _ in range(6)]
+        old = [m for n in range(4) for m in _step(n, "word " * (logs // 4))]
+        messages = [_said("Read them all"), *old, *said, *_step("a"), *_step("b"), *_step("c")]
+        assert request_tokens("m", messages) > window * 0.85
+        result = await ContextManager().enforce_hygiene_async(
+            "m", messages, summarize, overrides=[("*", window)]
+        )
+        assert result.compacted
+        return sent - request_tokens("m", messages)
+
+    assert await compacted(2_000) >= 0, "below 90%: as it stands, read from the provider's cache"
+    assert await compacted(20_000) < -15_000, "above it the summary's own request would not fit"

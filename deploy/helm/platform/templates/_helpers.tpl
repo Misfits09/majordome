@@ -67,6 +67,19 @@ Service Account Name
 {{- end }}
 
 {{/*
+Non-empty when the identity providers of auth are offered: auth.enabled, or, when it says nothing,
+a provider that is named.
+*/}}
+{{- define "majordome.authEnabled" -}}
+{{- $auth := .Values.auth | default dict -}}
+{{- $enabled := toString (get $auth "enabled") -}}
+{{- if eq $enabled "true" -}}true
+{{- else if ne $enabled "false" -}}
+{{- if or ($auth.oidc).issuer ($auth.google).clientId ($auth.github).clientId -}}true{{- end -}}
+{{- end -}}
+{{- end }}
+
+{{/*
 DATABASE_URL / ADMIN_DATABASE_URL from the operator-managed secret (empty when the chart creates it).
 */}}
 {{- define "majordome.databaseEnv" -}}
@@ -81,6 +94,13 @@ DATABASE_URL / ADMIN_DATABASE_URL from the operator-managed secret (empty when t
     secretKeyRef:
       name: {{ .Values.backend.database.existingSecret }}
       key: {{ .Values.backend.database.existingSecretAdminKey | default .Values.backend.database.existingSecretKey | default "DATABASE_URL" }}
+{{- end }}
+{{- if and (include "majordome.ownsDatabaseUrls" .) .Values.postgresql.existingSecret }}
+- name: PGPASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ .Values.postgresql.existingSecret }}
+      key: {{ .Values.postgresql.existingSecretPasswordKey | default "POSTGRES_PASSWORD" }}
 {{- end }}
 {{- end }}
 

@@ -35,6 +35,7 @@ from api.services.metrics import (
     websocket_connection_closed,
     websocket_connection_opened,
 )
+from api.services.open_pages import keep_page_open
 from api.services.pending_gates import (
     PendingGates,
     gates_of,
@@ -186,6 +187,7 @@ class SessionSocket:
                 asyncio.create_task(self._stream_events(queue, floor_seq)),
                 asyncio.create_task(self._close_when_withdrawn()),
                 asyncio.create_task(self._leave_when_draining()),
+                asyncio.create_task(keep_page_open(self._db, self._caller)),
             ]
             await self._receive_frames()
         except WebSocketDisconnect:

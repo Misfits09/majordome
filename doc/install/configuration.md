@@ -9,7 +9,11 @@ This document provides a comprehensive catalog of all environment variables, pol
 
 ## 1. Environment Variables Catalog
 
-All environment variables can be provided via shell environment, `.env` file, Docker Compose `environment` blocks, or Kubernetes `ConfigMap` / `Secret` manifests.
+How a variable reaches the API:
+
+* **Docker Compose:** write it in the `.env` file beside `docker-compose.yml`, then run `docker compose up -d`. The API receives every line of that file, except what the Compose file computes itself (database addresses, `ENVIRONMENT`, `NEXTAUTH_URL`, `DEFAULT_SANDBOX_DRIVER`, developer sign-in on a server, the runner's and the clone gateway's addresses). A variable exported in your shell counts only when the Compose file lists it. Up to 0.20, `.env` was limited to that list too.
+* **Helm:** see [Helm chart](/operate/helm-chart).
+* **From source:** the shell, or `.env` at the root of the repository.
 
 ### Core Control Plane & LLM Routing
 
@@ -68,12 +72,16 @@ All environment variables can be provided via shell environment, `.env` file, Do
 | `ENCRYPTION_PREVIOUS_KEYS` | string | `None` | Retired master keys, comma separated: read only, so what they sealed still opens. See [Rotating the master key](/administer/security#a-rotating-the-master-key). |
 | `CREDENTIALS_ENCRYPTION_KEY` | secret | `None` | No longer seals anything. Set it only if you had set it up to 0.18: members' tokens sealed with it are read, and sealed again with the master key when the API starts. Remove it afterwards. If you had set it without `ENCRYPTION_MASTER_KEY`, set that one too (the same value will do). |
 | `MAJORDOME_RESEAL_AT_START` | boolean | `true` | When the API starts, seal again with `ENCRYPTION_MASTER_KEY` what releases up to 0.18 sealed with another key. `false` leaves those values as they are (still readable), so that you can go back to 0.18. |
-| `DATABASE_URL` | string | *(Required)* | Async PostgreSQL connection string for application runtime (e.g. `postgresql+asyncpg://majordome_app:pass@host:5432/majordome`). Enforces Row-Level Security. |
+| `DATABASE_URL` | string | *(Required)* | Async PostgreSQL connection string for application runtime (e.g. `postgresql+asyncpg://majordome_app:pass@host:5432/majordome`). Enforces Row-Level Security. In production the API (and the migration step) does not start without it. |
+| `MAJORDOME_RUN_AS_ROOT` | boolean | `false` | The API image, started as root (Compose, `docker run`), takes over the uploaded files and continues as user 10001. `true` keeps it root. Helm sets the user itself (`backend.podSecurityContext`). |
+| `MAJORDOME_ALLOW_IN_MEMORY_STORE` | boolean | `false` | `true` lets production start without a database: every session, setting and credential then lives in the process and is lost at its next restart. |
 | `ADMIN_DATABASE_URL` | string | `None` | Schema-owner PostgreSQL connection string used by Alembic migrations (DDL, RLS policies) and by the cross-tenant maintenance loops (interrupted-turn recovery, retention, MCP refresh) that row-level security would otherwise hide. It must be the role that owns the tables; it needs neither superuser nor `BYPASSRLS` (see [Production hardening](/operate/hardening)). |
 | `MAJORDOME_ALLOW_LIMITED_MAINTENANCE` | boolean | `false` | In production the API does not start when the maintenance connection cannot see every organization's rows. `true` starts it anyway: scheduled missions, turn recovery, retention and Slack bots then do nothing. |
 | `MAJORDOME_EVENT_BUS` | enum | `memory` | `memory` keeps events in-process (one replica). `postgres` shares events, per-session sequence numbers and approval/answer/cancel decisions between replicas over PostgreSQL `LISTEN`/`NOTIFY`, so a WebSocket on one replica follows a turn running on another: a conversation opened on any replica while a turn runs on another shows its steps, its thought in progress and its text so far at once, and the sidebar's status socket follows every replica's sessions. The Helm chart selects it automatically when more than one replica can run. |
 | `MAJORDOME_CLUSTER_COORDINATION` | enum | `on` | With PostgreSQL, processes coordinate through the database: one turn at a time per session (advisory locks, all on one connection per process), a lease per running turn, and one leader for the singleton jobs. So a rolling update, or a second replica, never runs a turn twice. Turns cut off by a crash are recovered once their lease expires (45 seconds). `off` restores the single-process behaviour (every running turn is taken for dead at start-up), for a database behind a transaction-mode pooler; only with exactly one process, never with `MAJORDOME_EVENT_BUS=postgres`, which keeps it on. |
 | `MAJORDOME_RUN_MIGRATIONS` | bool | `true` | The container entrypoint applies Alembic migrations before starting. The Helm chart sets `false` and migrates in an init container instead. |
+| `MAJORDOME_MIGRATION_LOCK_TIMEOUT_SECONDS` | float | `5` | How long a migration waits for a table that is in use before it lets the application go on and tries again, up to 30 times. `0`: waits as long as it takes, and every query on that table waits behind it. |
+| `MIGRATION_MAX_RETRIES` | int | `30` | How often the container tries the migrations again while the database does not answer. A schema this release cannot use is refused at once. |
 | `MAJORDOME_AUTO_CREATE_SCHEMA` | bool | `false` | Development/test only: create tables with `create_all` at startup instead of requiring Alembic. Ignored when `ENVIRONMENT=production`. |
 | `MAJORDOME_VERSION` | string | `dev` | The version the settings console shows. Release images set it to the release number (`0.5.0`) and dev images to `dev-DDMMYYYY-HHMM` (UTC); leave it unset for a build from source, which reports `dev`. |
 
@@ -89,6 +97,20 @@ Read by `docker-compose.yml` (the trial) and `docker-compose.prod.yml` (a server
 | `MAJORDOME_SITE_ADDRESS` | string | the domain | `:80` serves plain HTTP, for use behind your own TLS proxy. |
 | `HTTP_PORT`, `HTTPS_PORT` | int | `80`, `443` | Host ports of the gateway on a server. |
 | `MAJORDOME_VERSION` | string | the file's release | Which release of the images to run. |
+| `MAJORDOME_STOP_GRACE_PERIOD` | duration | `60s` | How long Docker waits for the API to stop before it ends it. Keep it above `MAJORDOME_DRAIN_WAIT_SECONDS`. |
+| `MAJORDOME_BACKEND_MEMORY_LIMIT`, `MCP_RUNNER_MEMORY_LIMIT` | size | `4g`, `2g` | Most memory the API and the MCP runner may take. `0`: no limit, as before 0.21. |
+| `MAJORDOME_LOG_MAX_SIZE` | size | `20m` | Size at which a container starts a new log file; the last five are kept. A very large one, such as `1000g`, keeps everything, as before 0.21. The install command leaves the logs of a machine whose Docker uses another log driver (`journald`, `fluentd`, `awslogs`…) to that driver. |
+| `MAJORDOME_ENV_FILE` | path | `.env` | Only with `docker compose --env-file <path>`: the same path, written in that file, so that the API receives its settings too. |
+
+### Web application
+
+Read by the `frontend` container, not by the API. There is no switch that turns the sign-in page off: the API refuses every call without a session.
+
+| Environment Variable | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `BACKEND_URL` | url | `http://127.0.0.1:8000` | Where the web server passes `/v1`, `/api` and `/health`. The Compose files and the chart set it. |
+| `BACKEND_INTERNAL_URL` | url | *(empty)* | Used instead of `BACKEND_URL` when set. |
+| `NEXT_PUBLIC_WS_URL` | url | *(the page's own address)* | Where the browser opens live connections, when that is not the address of the page. Read when the image is **built**: it only counts in an image you build with it. |
 
 ### Authentication & Single Sign-On (OIDC / OAuth)
 
@@ -102,6 +124,7 @@ Read by `docker-compose.yml` (the trial) and `docker-compose.prod.yml` (a server
 | `OIDC_ISSUER` | string | `None` | The provider's issuer URL. Enterprise login and bearer-token validation find every endpoint and the signing keys through `<issuer>/.well-known/openid-configuration` (Okta, Azure AD / Entra, Google, Keycloak, Authentik, ...), and tokens must carry this `iss`. |
 | `OIDC_SCOPES` | string | `openid email profile` | Scopes requested at login. |
 | `OIDC_DISCOVERY_URL` | string | `<issuer>/.well-known/openid-configuration` | Override when the provider publishes its discovery document elsewhere. The document must still name `OIDC_ISSUER` as its issuer. |
+| `OIDC_GROUPS_CLAIM` | string | `groups` | The ID token claim that lists a person's groups, which may give a role or a team (Helm: `auth.oidc.groupsClaim`). See [Groups](/administer/groups-and-scim). |
 | `OIDC_ASSUME_EMAIL_VERIFIED` | bool | `false` | For a provider that never sends `email_verified`, such as Microsoft Entra ID: takes its addresses as verified. Otherwise such a sign-in is refused. Only when people cannot choose their address at the provider. Helm: `auth.oidc.assumeEmailVerified`. |
 | `OIDC_JWKS_URL` | string | discovered | JWKS endpoint for bearer-token validation. Only needed for providers without OIDC discovery; otherwise the `jwks_uri` from discovery is used. |
 | `OIDC_CLIENT_ID` | string | `None` | OAuth client ID for enterprise OpenID Connect. |
@@ -142,13 +165,13 @@ Read by `docker-compose.yml` (the trial) and `docker-compose.prod.yml` (a server
 | `K8S_DEFAULT_IMAGE` | string | `python:3.12-slim` | Default container image used for agent sandbox pods. |
 | `K8S_STORAGE_CLASS` | string | Auto-detected | Explicit StorageClass name for PVC dynamic provisioning (e.g. `gp3`, `managed-csi`, `pd-balanced`, `local-path`). |
 | `K8S_CLOUD_PROVIDER` | string | `None` | Cloud provider hint (`aws`, `azure`, `gcp`). Automatically configures default cloud storage class if `K8S_STORAGE_CLASS` is omitted. |
-| `SANDBOX_INACTIVITY_PAUSE_SECONDS` | int | `300` (5 min) | Time of inactivity before a sandbox pod is hibernated (scale-to-zero) to free CPU and RAM while preserving the bound PVC. |
+| `SANDBOX_INACTIVITY_PAUSE_SECONDS` | int | `1800` (30 min) | Set by `sandbox.inactivity.pauseSeconds` in the chart. Time of inactivity before a sandbox pod is hibernated (scale-to-zero) to free CPU and RAM while preserving the bound PVC. |
 | `SANDBOX_INACTIVITY_CLEANUP_SECONDS` | int | `0` (off) | Idle time after which the Pod and PVC of a hibernated sandbox whose session no longer exists are removed. Workspaces of live sessions are never purged. |
 | `K8S_FS_GROUP_CHANGE_POLICY` | string | `OnRootMismatch` | When Kubernetes gives the sandbox group its rights on a workspace volume (Helm `sandbox.fsGroupChangePolicy`). `OnRootMismatch`: once, on a new volume, so files keep the modes the agent gave them and large workspaces start faster. `Always`: at each new pod, as versions before did; use it when workspaces written by a root image must open under a non-root one. |
 | `K8S_SANDBOX_RUNTIME_CLASS` | string | `None` | RuntimeClass for sandbox pods (e.g. `gvisor`, `kata-qemu`). |
 | `K8S_SANDBOX_PROFILES` | JSON | *(empty)* | Placement profiles organization administrators may choose per sandbox type: an object of name → `{description, nodeSelector, tolerations, runtimeClassName, priorityClassName, labels, annotations, storageClassName, resources: {requests, limits}}` (Helm `sandbox.profiles`). An invalid definition is logged and offers no profile. |
-| `K8S_WARMED_POOL_SIZE` | int | `0` | Number of pre-warmed idle Pods to maintain in the sandbox namespace for instant turn startup. |
-| `K8S_WARMED_IMAGE` | string | Same as default | Container image used for pre-warmed pool pods. |
+| `K8S_WARMED_POOL_SIZE` | int | `0` | Idle Pods kept running in the sandbox namespace so that their nodes already hold the sandbox image. A session does not take one over: it still creates its own Pod, preferably on such a node, and saves the image download. |
+| `K8S_WARMED_IMAGE` | string | Same as default | Image those Pods run, so the one their nodes keep. |
 | `K8S_IMAGE_PULL_SECRETS` | string | `None` | Comma-delimited list of Kubernetes Secret names for pulling sandbox images from private container registries. |
 | `MAJORDOME_PLATFORM_NAMESPACE` | string | `None` | Namespace of the API pods. With the two below, every restricted sandbox's NetworkPolicy allows the API's git gateway (and nothing else of the platform). Set by the Helm chart. |
 | `MAJORDOME_PLATFORM_POD_LABELS` | string | `None` | `key=value,key=value` labels selecting the API pods. |
@@ -159,10 +182,12 @@ Read by `docker-compose.yml` (the trial) and `docker-compose.prod.yml` (a server
 
 | Environment Variable | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `SANDBOX_INACTIVITY_PAUSE_SECONDS` | int | `300` | Inactivity duration before stopping the Docker container while preserving its named volume. |
+| `SANDBOX_INACTIVITY_PAUSE_SECONDS` | int | `1800` | Inactivity duration before stopping the Docker container while preserving its named volume. |
 | `SANDBOX_INACTIVITY_CLEANUP_SECONDS` | int | `0` (off) | Idle time after which the container and volume of a session that no longer exists are pruned. |
 | `DOCKER_SNAPSHOT_VOLUME` | string | `majordome_workspace_snapshots` | Docker volume where workspace snapshots are kept as archives. Back it up with your other volumes. |
 | `DOCKER_SNAPSHOT_HELPER_IMAGE` | string | `alpine:3.20` | Small image (with `sh`, `tar` and `flock`) that writes and reads the snapshot archives and copies a workspace for a fork or a subagent; mirror it for air-gapped installs. |
+| `SANDBOX_DOCKER_DISK_LIMIT` | string | `50Gi` | Docker only. What one sandbox may take of the host's disk, its workspace included. Docker does not limit it by itself, so the platform measures it about once a minute (less often when measuring takes long) and stops a sandbox that is over: its workspace is kept, whatever its size, and the agent is told. `0` sets no limit. |
+| `MAJORDOME_INSTALLATION_ID` | string | *(from the database)* | Docker only. The name this installation gives its sandboxes, workspaces and egress proxies, so that several installations can share a Docker host: each pauses and cleans up its own only. By default it is derived from the identity of the PostgreSQL database. Set it when the server hides that identity, or to keep the name through a move to another database server. On Kubernetes, give each installation its own sandbox namespace. |
 | `SANDBOX_KEEP_TERMINAL_PROCESSES` | bool | `false` | By default, closing a terminal or a harness connection ends the processes that run in it (both drivers); what was detached from it (`setsid`, `tmux`, a server a coding CLI left behind) stays. `true` leaves them running until the sandbox stops. |
 | `SANDBOX_FILE_TOOLS_AS_ROOT` | bool | `false` | The file tools and the Files panel read and write as the sandbox's own user, so they can do what the agent's shell can and no more. `true` makes the Docker driver run them as root. |
 
@@ -179,6 +204,7 @@ Command (stdio) MCP servers run in their own pod or container, the `mcp-runner` 
 | `MCP_RUNNERS` | JSON | *(empty)* | API: the runners of further organizations, `{"<org id>": {"url": "...", "token": "..."}}`, each with its own token. |
 | `MCP_RUNNER_CACHE_DIR` | path | `/cache` | Runner: each organization's package caches (npm, uv), installed server programs and lasting server data. Mount a volume here. |
 | `MCP_RUNNER_WORK_DIR` | path | `/tmp/mcp-work` | Runner: per-organization scratch directories. |
+| `MCP_RUNNER_LISTEN_PORT` | int | `8100` | Runner: the port it listens on, for a runner started by hand. The images and the chart expect the default. |
 | `MCP_RUNNER_MAX_PROCESSES` | int | `32` | Runner: servers running at once. |
 | `MCP_RUNNER_MAX_PROCESSES_PER_ORG` | int | `8` | Runner: servers one organization may run at once. |
 | `MCP_RUNNER_MAX_LIFETIME_SECONDS` | int | `1800` | Runner: a server is stopped after this long. |
@@ -217,9 +243,9 @@ Command (stdio) MCP servers run in their own pod or container, the `mcp-runner` 
 | `GITHUB_APP_ID` | string | `None` | GitHub App ID used for authenticating API calls and generating installation tokens. |
 | `GITHUB_APP_ALLOW_UNVERIFIED_INSTALLATION_MAPPING` | bool | `false` | By default an administrator maps an App installation only if their own GitHub account (the authorization given during the installation, else their linked account) has access to it. `true` maps any installation GitHub knows: only for a deployment with a single organization. |
 | `GITHUB_APP_SLUG` | string | `None` | The App's URL slug; enables the "Install on a GitHub account" link in Settings > Organization > Git & GitHub. |
-| `MAJORDOME_DEFAULT_SANDBOX_IMAGE` | string | `ghcr.io/misfits09/majordome-sandbox:0.20.0` | Default image for new sandboxes (`sandboxes.default_image`): the devbox with git, Python, Node, uv and ripgrep (its `gh` only points the agent to the `github_*` tools, since the sandbox holds no GitHub credential). Pinned to the platform's release. Set it to a mirror in your own registry for private or air-gapped installs. |
-| `MAJORDOME_POLYGLOT_SANDBOX_IMAGE` | string | `ghcr.io/misfits09/majordome-sandbox-polyglot:0.20.0` | The *Polyglot* sandbox type every organization starts with: the devbox plus Go, Rust and Java 21. |
-| `MAJORDOME_BROWSER_SANDBOX_IMAGE` | string | `ghcr.io/misfits09/majordome-sandbox-browser:0.20.0` | The *Browser* sandbox type every organization starts with: the devbox plus a headless Chromium (`browser` capability). |
+| `MAJORDOME_DEFAULT_SANDBOX_IMAGE` | string | `ghcr.io/misfits09/majordome-sandbox:0.21.0` | Default image for new sandboxes (`sandboxes.default_image`): the devbox with git, Python, Node, uv and ripgrep (its `gh` only points the agent to the `github_*` tools, since the sandbox holds no GitHub credential). Pinned to the platform's release. Set it to a mirror in your own registry for private or air-gapped installs. |
+| `MAJORDOME_POLYGLOT_SANDBOX_IMAGE` | string | `ghcr.io/misfits09/majordome-sandbox-polyglot:0.21.0` | The *Polyglot* sandbox type every organization starts with: the devbox plus Go, Rust and Java 21. |
+| `MAJORDOME_BROWSER_SANDBOX_IMAGE` | string | `ghcr.io/misfits09/majordome-sandbox-browser:0.21.0` | The *Browser* sandbox type every organization starts with: the devbox plus a headless Chromium (`browser` capability). |
 | `GITHUB_APP_ALLOW_UNMAPPED_INSTALLATIONS` | bool | `false` | Legacy single-organization mode: mint App tokens for an installation no organization has mapped. Leave off when organizations share the platform. |
 | `GITHUB_APP_PRIVATE_KEY` | string | `None` | RSA private key PEM for the GitHub App. |
 | `GITHUB_WEBHOOK_SECRET` | string | `None` | HMAC SHA-256 secret configured in GitHub App settings to verify webhook payloads. It opens every organization with a mapped installation: never share it ([why](/administer/forges#webhook-secrets)). |
@@ -290,6 +316,8 @@ Agents whose runtime is Claude Code or Codex run the vendor's CLI in their sandb
 | `SANDBOX_MEMORY_LIMIT` | string | `512Mi` | Kubernetes only. Memory limit of a sandbox under the same rule as `SANDBOX_CPU_LIMIT`. |
 | `SANDBOX_CPU_REQUEST` | string | `50m` | Kubernetes only. CPU the scheduler reserves for a sandbox (a placement profile may override it). |
 | `SANDBOX_MEMORY_REQUEST` | string | `128Mi` | Kubernetes only. Memory the scheduler reserves for a sandbox (a placement profile may override it). |
+| `SANDBOX_EPHEMERAL_STORAGE_LIMIT` | string | `10Gi` | Kubernetes only. What a sandbox may write outside `/workspace`, on its node's own disk. Past it that sandbox is evicted and starts again at the next command, its workspace kept. `0` sets no limit (Helm: `sandbox.ephemeralStorage.limit`; a placement profile may override it). |
+| `SANDBOX_EPHEMERAL_STORAGE_REQUEST` | string | `512Mi` | Kubernetes only. The node disk the scheduler reserves for a sandbox. `0` reserves none (Helm: `sandbox.ephemeralStorage.request`). |
 | `CLOUD_PROVIDER` | string | *(unset)* | Cloud of the cluster (`aws`, `azure`, `gcp`), used to pick a persistent-volume storage class when none is configured. `K8S_CLOUD_PROVIDER` is the same variable. |
 | `MAJORDOME_EGRESS_PROXY_IMAGE` | string | `python:3.12-slim` | Docker driver only. Image of the allow-listing egress proxy started for restricted sandboxes, and the base of the firewall image below: a Debian or Alpine image with `python3` (for another base, set the firewall image too). |
 | `MAJORDOME_NETWORK_GATE_IMAGE` | string | built once | Docker driver only. Image of the per-sandbox firewall; it needs `python3` and `iptables`. Unset, the driver builds it from the proxy image on first use (which needs its distribution's package mirror); set it on air-gapped hosts. A sandbox whose firewall cannot be installed does not start. |

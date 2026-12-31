@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import Sequence
+from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from typing import Any, Protocol
 
@@ -77,17 +78,17 @@ class InMemoryWaitStore(WaitStoreProtocol):
 
     async def create_wait(self, wait: SessionWait) -> SessionWait:
         key = (wait.tenant_org_id, wait.session_id, wait.id)
-        self._waits[key] = wait
+        self._waits[key] = deepcopy(wait)
         return wait
 
     async def get_wait(
         self, session_id: str, wait_id: str, tenant_org_id: str
     ) -> SessionWait | None:
-        return self._waits.get((tenant_org_id, session_id, wait_id))
+        return deepcopy(self._waits.get((tenant_org_id, session_id, wait_id)))
 
     async def list_active_waits(self, session_id: str, tenant_org_id: str) -> list[SessionWait]:
         return [
-            w
+            deepcopy(w)
             for (org, sess, _), w in self._waits.items()
             if org == tenant_org_id and sess == session_id and w.status in ("waiting", "claimed")
         ]
@@ -117,7 +118,7 @@ class InMemoryWaitStore(WaitStoreProtocol):
             return None
         wait.status = status
         wait.completed_at = int(time.time())
-        return wait
+        return deepcopy(wait)
 
 
 class PostgresWaitStore(WaitStoreProtocol):

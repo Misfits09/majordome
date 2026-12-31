@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import time
 import uuid
+from copy import deepcopy
 from types import SimpleNamespace
 from typing import Any
 
@@ -87,10 +88,13 @@ class InMemoryProposalStore(ProposalStoreProtocol):
         self._rows: dict[str, ChangeProposal] = {}
 
     async def create(self, proposal: ChangeProposal) -> ChangeProposal:
-        self._rows[proposal.id] = proposal
+        self._rows[proposal.id] = deepcopy(proposal)
         return proposal
 
     async def get(self, org_id: str, proposal_id: str) -> ChangeProposal | None:
+        return deepcopy(self._stored(org_id, proposal_id))
+
+    def _stored(self, org_id: str, proposal_id: str) -> ChangeProposal | None:
         found = self._rows.get(proposal_id)
         return found if found is not None and found.org_id == org_id else None
 
@@ -111,17 +115,17 @@ class InMemoryProposalStore(ProposalStoreProtocol):
             and (agent_id is None or p.agent_id == agent_id)
         ]
         ordered = sorted(rows, key=lambda p: (p.created_at, p.id), reverse=True)
-        return ordered[offset : offset + limit]
+        return deepcopy(ordered[offset : offset + limit])
 
     async def claim(self, org_id: str, proposal_id: str, user_id: str) -> bool:
-        found = await self.get(org_id, proposal_id)
+        found = self._stored(org_id, proposal_id)
         if found is None or found.status != "pending" or _held(found.decided_by, found.decided_at):
             return False
         found.decided_by, found.decided_at = user_id, int(time.time())
         return True
 
     async def release(self, org_id: str, proposal_id: str, user_id: str) -> None:
-        found = await self.get(org_id, proposal_id)
+        found = self._stored(org_id, proposal_id)
         if found is not None and found.status == "pending" and found.decided_by == user_id:
             found.decided_by = found.decided_at = None
 
@@ -136,7 +140,7 @@ class InMemoryProposalStore(ProposalStoreProtocol):
         applied_content: str | None,
         change_request_url: str = "",
     ) -> ChangeProposal | None:
-        found = await self.get(org_id, proposal_id)
+        found = self._stored(org_id, proposal_id)
         if found is None or found.status != "pending":
             return None
         found.status, found.decided_by, found.decision_note = status, decided_by, note
@@ -144,7 +148,7 @@ class InMemoryProposalStore(ProposalStoreProtocol):
         found.change_request_url = change_request_url
         if applied_content is not None:
             found.proposed_content = applied_content
-        return found
+        return deepcopy(found)
 
 
 class PostgresProposalStore(ProposalStoreProtocol):

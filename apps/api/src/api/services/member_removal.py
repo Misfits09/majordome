@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from functools import partial
 from typing import Any, cast
@@ -37,6 +38,7 @@ from api.db.models import (
     OrganizationModel,
     OrgInviteModel,
     ProviderCredentialModel,
+    ScimTokenModel,
     SessionGoalModel,
     SessionModel,
     SessionQueuedMessageModel,
@@ -63,6 +65,7 @@ from api.services.mission_delayed import DelayedRunStore
 from api.services.mission_delivery import mission_store
 from api.services.mission_records import RunStore
 from api.services.mission_sessions import stop_session
+from api.services.provisioned_people import SCIM_ACTOR
 from api.services.queued_messages import QueuedMessageStore
 from specifications.interfaces.session import TURN_LIMITS_KEY, GoalStatus
 
@@ -136,6 +139,11 @@ async def _end_membership(
         former = await session.get(FormerMemberModel, (org_id, person.id))
         if former is None:
             raise RemovalRefused(404, "User not found in this organization")
+        if former.removed_by == SCIM_ACTOR and by != SCIM_ACTOR:
+            # An administrator's removal now, which the provider does not undo.
+            if not await may_act_on(session, org_id, roles, former.role):
+                raise RemovalRefused(403, "Only an owner can remove an owner")
+            former.removed_by = by
         return former.role
     # A member from before memberships has only their home organization: counted like the others.
     membership = await ensure_membership(session, person.id, org_id, role)
@@ -164,6 +172,15 @@ async def _revoke_guest_tokens(session: AsyncSession, org_id: str, user_id: str)
     return sorted(deleted)
 
 
+async def revoke_scim_tokens(session: AsyncSession, org_id: str, user_id: str) -> int:
+    """Delete the provisioning tokens of who is no longer an owner: they know the secrets, which
+    remove anyone and, where a group gives it, make an owner. How many."""
+    made = delete(ScimTokenModel).where(
+        ScimTokenModel.org_id == org_id, ScimTokenModel.created_by == user_id
+    )
+    return await _count(session, made)
+
+
 async def _revoke(session: AsyncSession, org_id: str, person: UserModel) -> dict[str, int]:
     """Delete every key and token of the person in this organization; how many of each."""
     who = person.id
@@ -190,6 +207,7 @@ async def _revoke(session: AsyncSession, org_id: str, person: UserModel) -> dict
         ),
     }
     counts = {name: await _count(session, statement) for name, statement in revoked.items()}
+    counts["scim_tokens"] = await revoke_scim_tokens(session, org_id, who)
     await session.execute(owned(ChatLinkCodeModel, ChatLinkCodeModel.member_id))
     await session.execute(owned(ApprovalRuleModel, ApprovalRuleModel.user_id))
     await session.execute(
@@ -234,7 +252,13 @@ async def _pause_missions(
 
 
 async def _end_access(
-    db_mgr: Any, org_id: str, user_id: str, *, by: str, roles: list[str]
+    db_mgr: Any,
+    org_id: str,
+    user_id: str,
+    *,
+    by: str,
+    roles: list[str],
+    first: Callable[[AsyncSession], Awaitable[None]] | None,
 ) -> tuple[Removal, list[str]]:
     """The one transaction; what it did, and their personal missions."""
     async with db_mgr.session(tenant_org_id=org_id) as session:
@@ -244,6 +268,8 @@ async def _end_access(
         person = await session.get(UserModel, user_id, with_for_update=True)
         if person is None or not _is_person(user_id):
             raise RemovalRefused(404, "User not found in this organization")
+        if first is not None:
+            await first(session)
         role = await _end_membership(session, org_id, person, by, roles)
         revoked = await _revoke(session, org_id, person)
         runners = await session.scalars(
@@ -376,13 +402,22 @@ async def _stop_work(
 
 
 async def remove_member(
-    app: FastAPI, org_id: str, user_id: str, *, by: str, roles: list[str]
+    app: FastAPI,
+    org_id: str,
+    user_id: str,
+    *,
+    by: str,
+    roles: list[str],
+    first: Callable[[AsyncSession], Awaitable[None]] | None = None,
 ) -> Removal:
     """End the person's access to ``org_id``; again for one who was removed, to stop what a
-    failure left running. ``roles`` are those of the administrator ``by`` who asks."""
+    failure left running. ``roles`` are those of the administrator ``by`` who asks. ``first`` is
+    done in the same transaction, before anything of theirs goes."""
     if user_id == by:
         raise RemovalRefused(409, "Ask another administrator to remove you.")
-    removal, missions = await _end_access(app.state.db_manager, org_id, user_id, by=by, roles=roles)
+    removal, missions = await _end_access(
+        app.state.db_manager, org_id, user_id, by=by, roles=roles, first=first
+    )
     token = current_tenant_org_id.set(org_id)
     try:
         for runner_id in removal.runners:

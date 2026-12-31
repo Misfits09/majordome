@@ -153,6 +153,16 @@ async def request_viewer(request: Request) -> tuple[str, Viewer]:
     return org_id, await viewer_for(db_mgr, org_id, user_id, roles)
 
 
+async def team_manager(request: Request, team_id: str) -> tuple[str, Viewer]:
+    """The organization and caller, when the caller manages ``team_id`` (403/404 otherwise)."""
+    org_id, viewer = await request_viewer(request)
+    if await get_team(getattr(request.app.state, "db_manager", None), org_id, team_id) is None:
+        raise HTTPException(status_code=404, detail="Team not found.")
+    if not can_manage(viewer, Owner("team", team_id=team_id)):
+        raise HTTPException(status_code=403, detail="Only the team's administrators can do this.")
+    return org_id, viewer
+
+
 async def writing_viewer(request: Request, action: str) -> tuple[str, Viewer]:
     """``request_viewer`` for a route that changes something: a viewer gets 403. ``action``
     completes "Viewers cannot ..."."""

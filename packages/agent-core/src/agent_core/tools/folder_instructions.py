@@ -61,6 +61,7 @@ async def _section(
         instruction_paths(folder),
         FOLDER_INSTRUCTION_BYTES,
         on_cut=announce_cut,
+        base=ctx.policy.review_base,
     )
     if not text or ctx.instruction_chars > FOLDER_INSTRUCTIONS_PER_TURN:
         return ""

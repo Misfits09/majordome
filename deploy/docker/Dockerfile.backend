@@ -1,12 +1,15 @@
 # Multi-stage production Dockerfile for Majordome FastAPI Backend Control Plane
 # Stage 1: Build virtual environment and compile bytecode using uv
-FROM python:3.12-slim-bookworm AS builder
+# A stage of its own, so Dependabot follows its digest.
+FROM ghcr.io/astral-sh/uv:0.11.26@sha256:3d868e555f8f1dbc324afa005066cd11e1053fc4743b9808ca8025283e65efa5 AS uv
+
+FROM python:3.12-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2 AS builder
 
 # Install uv from the official binary distribution, pinned to the toolchain version
 # the workspace lockfiles were produced with. `uv:latest` is an unpinned supply-chain
 # input: a silent upstream change could alter the resolver that produces the runtime
 # environment. Bump this deliberately (and in the same commit as uv.lock).
-COPY --from=ghcr.io/astral-sh/uv:0.11.26 /uv /uvx /bin/
+COPY --from=uv /uv /uvx /bin/
 
 ENV UV_COMPILE_BYTECODE=1 \
     UV_LINK_MODE=copy \
@@ -37,7 +40,7 @@ COPY packages/ packages/
 COPY apps/api/ apps/api/
 COPY specifications/ specifications/
 COPY migrations/ migrations/
-COPY scripts/rotate_master_key.py scripts/
+COPY scripts/rotate_master_key.py scripts/finish_restore.py scripts/
 COPY alembic.ini ./
 COPY deploy/docker/entrypoint.backend.sh deploy/docker/migrate.sh deploy/docker/
 
@@ -48,7 +51,7 @@ RUN uv build --wheel --package majordome-runner --out-dir /app/runner
 
 
 # Stage 2: Minimal runtime image
-FROM python:3.12-slim-bookworm AS runner
+FROM python:3.12-slim-bookworm@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2 AS runner
 
 # Install essential runtime tools:
 # - git: needed by GitEngine for local git operations
@@ -62,13 +65,21 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
+# The API runs as this user. No USER: the entrypoint starts as root only to hand over what releases
+# up to 0.20.0 wrote as root (and to read the group of a mounted Docker socket), then drops to it.
+# A volume made new from the folder of uploads belongs to it from the start.
+RUN groupadd --system --gid 10001 majordome \
+    && useradd --system --uid 10001 --gid 10001 --create-home --home-dir /home/majordome majordome \
+    && install -d -o majordome -g majordome /var/lib/majordome/attachments
+
 WORKDIR /app
 
 # Copy virtualenv and application artifacts from builder
 COPY --from=builder /app /app
 
 ARG MAJORDOME_VERSION=""
-ENV MAJORDOME_VERSION=${MAJORDOME_VERSION}
+ENV MAJORDOME_VERSION=${MAJORDOME_VERSION} \
+    MAJORDOME_IMAGE_VERSION=${MAJORDOME_VERSION}
 
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONPATH="/app:/app/apps/api/src" \

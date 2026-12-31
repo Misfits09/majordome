@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import time
 import uuid
+from copy import deepcopy
 
 from sqlalchemy import delete, func, select, update
 
@@ -32,7 +33,7 @@ class InMemoryArtifactStore(ArtifactStoreProtocol):
     async def create_artifact(self, artifact: SessionArtifact) -> SessionArtifact:
         artifact.content = artifact.content[:MAX_ARTIFACT_CONTENT_CHARS]
         key = (artifact.tenant_org_id, artifact.session_id, artifact.id)
-        self._artifacts[key] = artifact
+        self._artifacts[key] = deepcopy(artifact)
         self._versions[key] = [
             ArtifactVersion(
                 artifact.version, artifact.updated_at, len(artifact.content), artifact.content
@@ -43,11 +44,11 @@ class InMemoryArtifactStore(ArtifactStoreProtocol):
     async def get_artifact(
         self, session_id: str, artifact_id: str, tenant_org_id: str
     ) -> SessionArtifact | None:
-        return self._artifacts.get((tenant_org_id, session_id, artifact_id))
+        return deepcopy(self._artifacts.get((tenant_org_id, session_id, artifact_id)))
 
     async def list_artifacts(self, session_id: str, tenant_org_id: str) -> list[SessionArtifact]:
         return [
-            art
+            deepcopy(art)
             for (org, sess, _), art in self._artifacts.items()
             if org == tenant_org_id and sess == session_id
         ]
@@ -55,7 +56,7 @@ class InMemoryArtifactStore(ArtifactStoreProtocol):
     async def update_artifact(
         self, session_id: str, artifact_id: str, tenant_org_id: str, content: str
     ) -> SessionArtifact | None:
-        art = await self.get_artifact(session_id, artifact_id, tenant_org_id)
+        art = self._artifacts.get((tenant_org_id, session_id, artifact_id))
         if art is None:
             return None
         art.content = content[:MAX_ARTIFACT_CONTENT_CHARS]
@@ -64,7 +65,7 @@ class InMemoryArtifactStore(ArtifactStoreProtocol):
         self._versions[(tenant_org_id, session_id, artifact_id)].append(
             ArtifactVersion(art.version, art.updated_at, len(art.content), art.content)
         )
-        return art
+        return deepcopy(art)
 
     async def list_versions(
         self, session_id: str, artifact_id: str, tenant_org_id: str

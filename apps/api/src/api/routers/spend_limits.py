@@ -18,12 +18,11 @@ from api.auth.access import _check_session_access, _get_request_identity, _requi
 from api.auth.capabilities import Capability, require
 from api.services.audit import AuditService
 from api.services.budgets import BudgetService, LimitStatus
-from api.services.ownership import request_viewer, team_of
+from api.services.ownership import team_manager, team_of
 from api.services.personas import agent_owner, get_persona
 from api.services.spend_limits import Mode, Period, SpendLimit, SubjectKind, describe
 from api.services.teams import get_team
 from specifications.interfaces.llm import ModelScope
-from specifications.interfaces.ownership import Owner, Viewer, can_manage
 
 router = APIRouter(prefix="/v1", tags=["Spend limits"])
 
@@ -290,15 +289,6 @@ async def session_spend(
 # -- a team's own limits --------------------------------------------------------------------
 
 
-async def _team_manager(request: Request, team_id: str) -> tuple[str, Viewer]:
-    org_id, viewer = await request_viewer(request)
-    if await get_team(getattr(request.app.state, "db_manager", None), org_id, team_id) is None:
-        raise HTTPException(status_code=404, detail="Team not found.")
-    if not can_manage(viewer, Owner("team", team_id=team_id)):
-        raise HTTPException(status_code=403, detail="Only the team's administrators can do this.")
-    return org_id, viewer
-
-
 async def _about_the_team(request: Request, org_id: str, team_id: str, limit: SpendLimit) -> bool:
     """Whether ``limit`` counts the team's spend: on the team, or on one of its agents."""
     if limit.subject_kind == "team":
@@ -322,7 +312,7 @@ async def _team_limit(request: Request, org_id: str, team_id: str, limit_id: str
 async def list_team_spend_limits(team_id: str, request: Request) -> list[SpendLimitView]:
     """The limits that count the team's spend (the organization's and its own), with what
     each has used (the team's administrators)."""
-    org_id, _ = await _team_manager(request, team_id)
+    org_id, _ = await team_manager(request, team_id)
     service = _service(request)
     return [
         _view(limit, await _usage(service, limit))
@@ -336,7 +326,7 @@ async def create_team_spend_limit(
     team_id: str, body: SpendLimitRequest, request: Request
 ) -> SpendLimitView:
     """Add a limit the team owns, on the team or one of its agents."""
-    org_id, viewer = await _team_manager(request, team_id)
+    org_id, viewer = await team_manager(request, team_id)
     if body.is_ceiling:
         raise HTTPException(status_code=422, detail="A team's limit cannot be a ceiling.")
     draft = SpendLimit(
@@ -365,7 +355,7 @@ async def create_team_spend_limit(
 async def update_team_spend_limit(
     team_id: str, limit_id: str, body: SpendLimitUpdate, request: Request
 ) -> SpendLimitView:
-    org_id, viewer = await _team_manager(request, team_id)
+    org_id, viewer = await team_manager(request, team_id)
     await _team_limit(request, org_id, team_id, limit_id)
     if body.is_ceiling:
         raise HTTPException(status_code=422, detail="A team's limit cannot be a ceiling.")
@@ -382,7 +372,7 @@ async def update_team_spend_limit(
 
 @router.delete("/teams/{team_id}/spend-limits/{limit_id}")
 async def delete_team_spend_limit(team_id: str, limit_id: str, request: Request) -> dict[str, bool]:
-    org_id, viewer = await _team_manager(request, team_id)
+    org_id, viewer = await team_manager(request, team_id)
     await _team_limit(request, org_id, team_id, limit_id)
     service = _service(request)
     removed = await service.store.delete(org_id, limit_id)

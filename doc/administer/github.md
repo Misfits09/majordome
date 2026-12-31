@@ -85,7 +85,7 @@ Under **Subscribe to events**, select:
 
 - [x] **Issues** (triggers on `labeled` events when `ai-fix` is applied).
 - [x] **Issue comment** (triggers on `created` events to wake up hibernated sandboxes when engineers post feedback).
-- [x] **Pull request** (optional: lets sessions follow a pull request until it is merged or closed).
+- [x] **Pull request** (optional: lets sessions follow a pull request until it is merged or closed, and [pull request results](/administer/organization#pull-request-results) count it).
 - [x] **Pull request review**, **Pull request review comment** and **Check suite** (optional: lets sessions follow reviews, comments and CI results; see [Sessions that follow a pull request](#sessions-that-follow-a-pull-request)).
 - [x] **Workflow runs** (optional: for triggers on a failed workflow run, and CI results of sessions that follow a pull request).
 - [x] **Status** (optional: CI results that are reported as commit statuses rather than checks; needs the **Commit statuses** permission).

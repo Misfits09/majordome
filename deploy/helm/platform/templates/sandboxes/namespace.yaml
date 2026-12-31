@@ -1,7 +1,26 @@
+{{- $name := .Values.sandbox.namespace | default "agent-sandboxes" }}
+{{- $create := ne (toString (get .Values.sandbox "createNamespace")) "false" }}
+{{- if and (not $create) .Release.IsUpgrade }}
+{{- /* Leaving a namespace out of the manifest deletes it, workspaces included, unless the live
+object says to keep it: one this release made before that is annotated first. */}}
+{{- $live := (lookup "v1" "Namespace" "" $name | default dict).metadata | default dict }}
+{{- $marks := $live.annotations | default dict }}
+{{- if and (eq (toString (get $marks "meta.helm.sh/release-name")) .Release.Name) (ne (toString (get $marks "helm.sh/resource-policy")) "keep") }}
+{{- $create = true }}
+{{- end }}
+{{- end }}
+{{- if $create }}
 apiVersion: v1
 kind: Namespace
 metadata:
-  name: {{ .Values.sandbox.namespace | default "agent-sandboxes" }}
+  name: {{ $name }}
   labels:
     {{- include "majordome.labels" . | nindent 4 }}
     app.kubernetes.io/component: sandbox-runtime
+    {{- with (.Values.sandbox.podSecurity | default dict).enforce }}
+    pod-security.kubernetes.io/enforce: {{ . | quote }}
+    {{- end }}
+  annotations:
+    # Uninstalling the release keeps the workspaces: they are the only copy of unpushed work.
+    helm.sh/resource-policy: keep
+{{- end }}

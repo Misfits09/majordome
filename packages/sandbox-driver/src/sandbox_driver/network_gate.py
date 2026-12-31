@@ -8,7 +8,8 @@ Standard library only and a single file: it is shipped into the gate image as
 ``python3 -c <this source>`` and configured through ``GATE_CONFIG``, a JSON object with
 ``blocked`` (CIDRs no connection may reach), ``pinned`` (the platform's own ``host:port``) and
 ``proxy`` (``null``, or the ``address`` and ``port`` of the one egress proxy a restricted sandbox
-reaches, and nothing else). Nothing connects *to* a sandbox.
+reaches, and nothing else). Nothing connects *to* a sandbox. Run again in a running gate with
+``replaces``, it replaces the rules and ends: ``closed`` then leaves the platform's services only.
 """
 
 from __future__ import annotations
@@ -74,8 +75,10 @@ def build_rules(
         "-A INPUT -i lo -j ACCEPT",
         "-A INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT",
         "-A OUTPUT -o lo -j ACCEPT",
-        "-A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT",
     ]
+    if not config.get("replaces"):
+        # Rules put on a running sandbox hold for the connections it has open too.
+        rules.append("-A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT")
     if version == 6:
         # Neighbour discovery: without it no address is reachable at all.
         rules.append("-A INPUT -p ipv6-icmp -j ACCEPT")
@@ -91,7 +94,9 @@ def build_rules(
         if ours(address)
     ]
     proxy = config.get("proxy")
-    if proxy:
+    if config.get("closed"):
+        rules.append("-A OUTPUT -j REJECT")
+    elif proxy:
         # Its own proxy only: the other policies' proxies sit on the same network.
         if ours(proxy["address"]):
             rules.append(
@@ -127,6 +132,8 @@ def main() -> None:  # pragma: no cover - the container entrypoint
         if done.returncode and (version == 4 or _has_ipv6()):
             print(f"{command} failed: {done.stderr.decode(errors='replace')}", flush=True)
             sys.exit(1)
+    if config.get("replaces"):
+        return
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     print(READY_LINE, flush=True)
     while True:

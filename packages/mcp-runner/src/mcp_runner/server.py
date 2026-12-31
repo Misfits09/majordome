@@ -9,6 +9,7 @@ import hashlib
 import hmac
 import json
 import logging
+import os
 import sys
 import time
 from collections import Counter
@@ -217,8 +218,10 @@ def _hide_own_memory() -> None:
         logger.warning("Could not protect the runner's memory from its servers")
 
 
-def main() -> None:
+def main() -> None:  # pragma: no cover (process entry point)
     import uvicorn
 
     _hide_own_memory()
-    uvicorn.run(create_app(), host="0.0.0.0", port=8100, log_level="info")
+    # Not MCP_RUNNER_PORT: Kubernetes sets that one itself, to a URL, beside a service of this name.
+    port = int(os.getenv("MCP_RUNNER_LISTEN_PORT") or 8100)
+    uvicorn.run(create_app(), host="0.0.0.0", port=port, log_level="info")

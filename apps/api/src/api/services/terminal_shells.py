@@ -29,7 +29,7 @@ Output = asyncio.Queue[bytes | None]
 
 
 def reconnect_seconds() -> float:
-    return float(os.getenv(RECONNECT_ENV, str(DEFAULT_RECONNECT_SECONDS)))
+    return float(os.getenv(RECONNECT_ENV) or DEFAULT_RECONNECT_SECONDS)
 
 
 @dataclass(frozen=True)

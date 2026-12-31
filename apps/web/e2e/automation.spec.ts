@@ -29,7 +29,7 @@ test.describe("Automation: outbound webhooks", () => {
     await expect(panel.getByRole("alert")).toContainText("https://");
   });
 
-  test("a webhook can report the turns a person stopped", async ({ page }) => {
+  test("a webhook can report the turns a person stopped, and those that wait for one", async ({ page }) => {
     let asked: string[] = [];
     await page.route("**/v1/admin/webhooks", async (route) => {
       if (route.request().method() === "POST") asked = route.request().postDataJSON().events;
@@ -39,8 +39,9 @@ test.describe("Automation: outbound webhooks", () => {
     const panel = page.getByTestId("webhooks-panel");
     await panel.getByTestId("webhook-url").fill("https://hooks.example.com/stopped");
     await panel.getByLabel("A person stopped a turn").check();
+    await panel.getByLabel("A turn waits for a person").check();
     await panel.getByTestId("webhook-add").click();
-    await expect.poll(() => asked).toEqual(["turn.completed", "turn.failed", "turn.cancelled"]);
+    await expect.poll(() => asked).toEqual(["turn.completed", "turn.failed", "turn.cancelled", "turn.needs_input"]);
   });
 
   test("a new webhook shows its signing secret once", async ({ page }) => {

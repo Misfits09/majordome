@@ -17,10 +17,12 @@ from slack_assistant.config import SlackAssistantSettings
 from api.bootstrap.background import BackgroundServices
 from api.bootstrap.chat import start_chat_bridges
 from api.bootstrap.core import CoreServices, assemble_core
+from api.bootstrap.environment_notices import log_environment_notices
 from api.bootstrap.slack import SlackBotManager, start_slack
 from api.db.session import current_tenant_org_id
 from api.logging_config import bind_log_context, setup_logging
 from api.middleware.auth import AuthMiddleware
+from api.middleware.request_metrics import RequestMetrics
 from api.routers.admin_audit import router as admin_audit_router
 from api.routers.admin_users import router as admin_users_router
 from api.routers.agents import router as agents_router
@@ -46,6 +48,7 @@ from api.routers.github_app import router as github_app_router
 from api.routers.github_credentials import router as github_credentials_router
 from api.routers.goals import router as goals_router
 from api.routers.harness import router as harness_router
+from api.routers.identity_provider import router as identity_provider_router
 from api.routers.invitations import router as invitations_router
 from api.routers.knowledge import router as knowledge_router
 from api.routers.live_missions import router as live_missions_router
@@ -64,8 +67,10 @@ from api.routers.proposals import router as proposals_router
 from api.routers.provider_oauth import router as provider_oauth_router
 from api.routers.remote_images import router as remote_images_router
 from api.routers.repository_setups import router as repository_setups_router
+from api.routers.results import router as results_router
 from api.routers.rewind import router as rewind_router
 from api.routers.sandboxes import router as sandboxes_router
+from api.routers.scim import router as scim_router
 from api.routers.session_crud import router as session_crud_router
 from api.routers.session_git import router as session_git_router
 from api.routers.session_participants import router as session_participants_router
@@ -121,6 +126,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     logger.info(
         "Majordome Control Plane starting up with log level: %s", logging.getLevelName(log_level)
     )
+    log_environment_notices()
     core = await assemble_core(app)
     background = BackgroundServices(app, core)
     background.start()
@@ -198,7 +204,7 @@ async def _cleanup_warm_pool(driver: SandboxDriverProtocol) -> None:
 app = FastAPI(
     title="Majordome Control Plane",
     description="FastAPI service hosting the ReAct agent engine and embedded Slack Assistant.",
-    version="0.20.0",
+    version="0.21.0",
     lifespan=lifespan,
 )
 sandbox_mcp_app = sandbox_mcp_http_app(app.state)
@@ -270,7 +276,7 @@ async def establish_tenant_context(request: Request, call_next: Callable[[Reques
 async def assign_request_id(request: Request, call_next: Callable[[Request], Any]) -> Any:
     """Correlate a request's log lines (and the caller's report of it) by one id.
 
-    Registered last so it is the outermost layer: even requests rejected by the auth
+    Registered after the auth middleware, so outside it: even requests rejected by the auth
     middleware carry an id. A well-formed inbound id is kept so a gateway's id survives.
     """
     inbound = request.headers.get("x-request-id", "")
@@ -280,6 +286,8 @@ async def assign_request_id(request: Request, call_next: Callable[[Request], Any
     response.headers["X-Request-ID"] = request_id
     return response
 
+
+app.add_middleware(RequestMetrics)
 
 _REQUEST_ID_PATTERN = re.compile(r"[A-Za-z0-9._-]{8,64}")
 
@@ -315,6 +323,8 @@ app.include_router(admin_audit_router)
 app.include_router(harness_router)
 app.include_router(admin_users_router)
 app.include_router(former_members_router)
+app.include_router(identity_provider_router)
+app.include_router(scim_router)
 app.include_router(invitations_router)
 app.include_router(organizations_router)
 app.include_router(teams_router)
@@ -353,6 +363,7 @@ for _router in (
     session_crud_router,
     settings_api_router,
     usage_router,
+    results_router,
     slack_status_router,
     # Before credentials_router: its /user/credentials/{credential_id} would capture
     # /user/credentials/github.

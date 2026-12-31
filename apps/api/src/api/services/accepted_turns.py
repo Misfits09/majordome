@@ -17,6 +17,7 @@ import hashlib
 import time
 import uuid
 from collections.abc import Sequence
+from copy import deepcopy
 from dataclasses import dataclass, fields, replace
 from typing import Any, Literal, cast
 
@@ -187,12 +188,12 @@ class AcceptedTurnStore:
             "created_at": now_ms(),
         }
         if self._db is None:
-            waits = [await get_wait_store(None).get_wait(session_id, w, org_id) for w in ends_waits]
+            held = get_wait_store(None)
+            waits = [await held.get_wait(session_id, w, org_id) for w in ends_waits]
             if waits and all(wait is None or wait.status != "claimed" for wait in waits):
                 return None
-            for wait in waits:
-                if wait is not None:
-                    wait.status, wait.completed_at = "completed", int(time.time())
+            for wait_id in ends_waits:
+                await held.resolve_wait(session_id, wait_id, org_id)
             row_id = await insert_row(None, values)
         else:
             async with self._db.session(tenant_org_id=org_id) as session:
@@ -412,7 +413,7 @@ async def insert_row(session: Any, values: dict[str, Any]) -> str | None:
             values = {**values, "id": _id_within(values["session_id"], values["id"])}
             if values["id"] in rows:
                 return None
-        rows[values["id"]] = SessionQueuedMessageModel(**values)
+        rows[values["id"]] = SessionQueuedMessageModel(**deepcopy(values))
         return str(values["id"])
     for row in (values, {**values, "id": _id_within(values["session_id"], values["id"])}):
         try:

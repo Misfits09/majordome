@@ -23,6 +23,7 @@ revision: str = "106_session_reads"
 down_revision: str | None = "105_people_access"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
+expand_only: bool = True
 
 _CALLS = "turn_tool_calls"
 _INDEXES = {

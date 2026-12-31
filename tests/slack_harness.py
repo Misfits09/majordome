@@ -212,26 +212,62 @@ def make_slack(
     return assistant
 
 
-def refused_by_slack(message: dict[str, Any]) -> str:
-    """Why Slack would refuse ``message`` (the Block Kit limits of ``chat.postMessage``), or ""."""
-    blocks = message.get("blocks") or []
-    blocks = json.loads(blocks) if isinstance(blocks, str) else blocks
-    if len(blocks) > 50:
-        return "invalid_blocks: more than 50 blocks"
-    for block in blocks:
-        texts = [block.get("text") or {}, *(block.get("fields") or [])]
-        if block.get("type") == "section" and any(len(t.get("text", "")) > 3000 for t in texts):
-            return "invalid_blocks: section text over 3000 characters"
-        elements = block.get("elements") or []
-        if block.get("type") == "actions" and len(elements) > 25:
-            return "invalid_blocks: more than 25 elements"
-        for element in elements:
-            options = element.get("options") or []
-            if len(options) > 10 or any(len(o.get("value", "")) > 150 for o in options):
-                return "invalid_blocks: too many options, or a value over 150 characters"
-            if element.get("type") == "button" and (
-                len((element.get("text") or {}).get("text", "")) > 75
-                or len(element.get("value", "")) > 2000
-            ):
-                return "invalid_blocks: button label or value too long"
+def refused_by_slack(sent: dict[str, Any]) -> str:
+    """Why Slack would refuse what was sent (a message or a view, with its Block Kit limits),
+    or ""."""
+    view = sent.get("view")
+    if view is not None:
+        return _view_refusal(json.loads(view) if isinstance(view, str) else view)
+    if len(sent.get("text") or "") > 40_000:
+        return "msg_too_long"
+    blocks = sent.get("blocks") or []
+    return _blocks_refusal(json.loads(blocks) if isinstance(blocks, str) else blocks, 50)
+
+
+def _view_refusal(view: dict[str, Any]) -> str:
+    if len(view.get("private_metadata") or "") > 3000:
+        return "invalid_arguments: private_metadata over 3000 characters"
+    if any(_text_length(view.get(part)) > 24 for part in ("title", "submit", "close")):
+        return "invalid_arguments: view title or button over 24 characters"
+    return _blocks_refusal(view.get("blocks") or [], 100)
+
+
+def _text_length(text: dict[str, Any] | None) -> int:
+    return len((text or {}).get("text", ""))
+
+
+def _blocks_refusal(blocks: list[dict[str, Any]], limit: int) -> str:
+    if len(blocks) > limit:
+        return f"invalid_blocks: more than {limit} blocks"
+    return next(filter(None, map(_block_refusal, blocks)), "")
+
+
+def _block_refusal(block: dict[str, Any]) -> str:
+    kind, elements = block.get("type"), block.get("elements") or []
+    fields = block.get("fields") or []
+    if kind == "section" and _text_length(block.get("text")) > 3000:
+        return "invalid_blocks: section text over 3000 characters"
+    if len(fields) > 10 or any(_text_length(field) > 2000 for field in fields):
+        return "invalid_blocks: too many fields, or a field over 2000 characters"
+    if kind == "header" and _text_length(block.get("text")) > 150:
+        return "invalid_blocks: header over 150 characters"
+    if (kind == "actions" and len(elements) > 25) or (kind == "context" and len(elements) > 10):
+        return f"invalid_blocks: too many elements in a {kind} block"
+    accessories = [block[key] for key in ("accessory", "element") if key in block]
+    return next(filter(None, map(_element_refusal, [*elements, *accessories])), "")
+
+
+def _element_refusal(element: dict[str, Any]) -> str:
+    kind, options = element.get("type"), element.get("options") or []
+    if len(options) > (10 if kind in ("checkboxes", "radio_buttons") else 100):
+        return f"invalid_blocks: too many options for {kind}"
+    if any(
+        len(option.get("value", "")) > 150 or _text_length(option.get("text")) > 75
+        for option in options
+    ):
+        return "invalid_blocks: option label over 75 or value over 150 characters"
+    if kind == "button" and (
+        _text_length(element.get("text")) > 75 or len(element.get("value", "")) > 2000
+    ):
+        return "invalid_blocks: button label or value too long"
     return ""

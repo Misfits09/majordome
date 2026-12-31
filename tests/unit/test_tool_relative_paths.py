@@ -12,6 +12,7 @@ from agent_core.tools.registry import ToolRegistry
 from sandbox_driver.fake_driver import FakeSandboxDriver
 
 from specifications.interfaces.sandbox import ExecResult
+from tests.support.sandbox import running
 
 ACTIVE = "/workspace/api"
 FOLDERS = {ACTIVE, f"{ACTIVE}/src", "/workspace/web"}
@@ -23,6 +24,7 @@ class Workspace(FakeSandboxDriver):
 
     def __init__(self) -> None:
         super().__init__()
+        running(self, "s_paths")
         self.ran_in: list[str] = []
         self.used: list[str] = []
 

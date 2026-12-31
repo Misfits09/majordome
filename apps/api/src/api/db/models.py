@@ -7,6 +7,7 @@ from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
     BigInteger,
     Boolean,
+    CheckConstraint,
     Float,
     ForeignKey,
     Identity,
@@ -57,6 +58,14 @@ class OrganizationModel(Base):
     )
     settings: Mapped[dict[str, Any]] = mapped_column(
         JSON().with_variant(JSONB, "postgresql"), default=dict
+    )
+    # From when the pull requests the agent opens are recorded: the upgrade that brought it, or
+    # the organization's creation.
+    results_since: Mapped[int] = mapped_column(
+        BigInteger,
+        server_default=text("floor(extract(epoch from now()))::bigint"),
+        nullable=False,
+        deferred=True,
     )
 
     users: Mapped[list["UserModel"]] = relationship(
@@ -190,6 +199,168 @@ class TeamMembershipModel(Base):
     role: Mapped[str] = mapped_column(String(16), nullable=False, default="member")
     created_at: Mapped[int] = mapped_column(
         BigInteger, default=lambda: int(time.time()), nullable=False
+    )
+    # Given by a group of the identity provider (``GroupMappingModel``), and taken back with it.
+    from_groups: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False
+    )
+
+
+class GroupMappingModel(Base):
+    """What a group of the identity provider gives its people: a role in the organization, or a
+    place in one team. Forced RLS."""
+
+    __tablename__ = "group_mappings"
+    __table_args__ = (
+        CheckConstraint("(role IS NULL) <> (team_id IS NULL)", name="ck_group_mappings_target"),
+        Index(
+            "uq_group_mappings_role",
+            "org_id",
+            "group_name",
+            unique=True,
+            postgresql_where=text("role IS NOT NULL"),
+        ),
+        Index(
+            "uq_group_mappings_team",
+            "org_id",
+            "group_name",
+            "team_id",
+            unique=True,
+            postgresql_where=text("team_id IS NOT NULL"),
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    org_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    group_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    role: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    team_id: Mapped[str | None] = mapped_column(
+        String(64), ForeignKey("teams.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    team_role: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    created_by: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[int] = mapped_column(
+        BigInteger, default=lambda: int(time.time()), nullable=False
+    )
+
+
+class IdentityMemberModel(Base):
+    """What the identity provider says of a person in one organization. It outlives their
+    membership: someone deactivated and activated again is managed as before. Forced RLS."""
+
+    __tablename__ = "identity_members"
+
+    org_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("organizations.id", ondelete="CASCADE"), primary_key=True
+    )
+    user_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    # Their role and teams follow their groups; otherwise an administrator set them by hand.
+    by_groups: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False
+    )
+    # The groups their last sign-in named.
+    claim_groups: Mapped[list[str]] = mapped_column(
+        JSON().with_variant(JSONB, "postgresql"), default=list, server_default=text("'[]'")
+    )
+    # The teams (id: role) set by hand that a deactivation took, for the day they are back.
+    kept_teams: Mapped[dict[str, str]] = mapped_column(
+        JSON().with_variant(JSONB, "postgresql"), default=dict, server_default=text("'{}'")
+    )
+
+
+class ScimTokenModel(Base):
+    """A token the identity provider provisions one organization with: only the hash of its
+    secret is stored. Forced RLS; the token names its organization, as an API token does."""
+
+    __tablename__ = "scim_tokens"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    org_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    name: Mapped[str] = mapped_column(String(100), nullable=False)
+    secret_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_by: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[int] = mapped_column(
+        BigInteger, default=lambda: int(time.time()), nullable=False
+    )
+    last_used_at: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+
+
+class ScimUserModel(Base):
+    """A person the identity provider provisioned in the organization. Nothing it says of them
+    is written to their account (``users``), which other organizations share. Forced RLS."""
+
+    __tablename__ = "scim_users"
+    __table_args__ = (
+        Index("uq_scim_users_name", "org_id", text("lower(user_name)"), unique=True),
+        Index("ix_scim_users_external", "org_id", "external_id"),
+        Index("ix_scim_users_email", "org_id", text("lower(email)")),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    org_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    # Their account, once a sign-in proved the address or when it was a member's already.
+    user_id: Mapped[str | None] = mapped_column(
+        String(64), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    user_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    external_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    email: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    display_name: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    given_name: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    family_name: Mapped[str] = mapped_column(String(255), nullable=False, default="")
+    active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[int] = mapped_column(
+        BigInteger, default=lambda: int(time.time()), nullable=False
+    )
+    updated_at: Mapped[int] = mapped_column(
+        BigInteger, default=lambda: int(time.time()), nullable=False
+    )
+
+
+class ScimGroupModel(Base):
+    """A group the identity provider pushes. Forced RLS."""
+
+    __tablename__ = "scim_groups"
+    __table_args__ = (
+        Index("uq_scim_groups_name", "org_id", text("lower(display_name)"), unique=True),
+        Index("ix_scim_groups_external", "org_id", "external_id"),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    org_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    display_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    external_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[int] = mapped_column(
+        BigInteger, default=lambda: int(time.time()), nullable=False
+    )
+    updated_at: Mapped[int] = mapped_column(
+        BigInteger, default=lambda: int(time.time()), nullable=False
+    )
+
+
+class ScimGroupMemberModel(Base):
+    """Who is in a pushed group. Forced RLS."""
+
+    __tablename__ = "scim_group_members"
+
+    group_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("scim_groups.id", ondelete="CASCADE"), primary_key=True
+    )
+    scim_user_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("scim_users.id", ondelete="CASCADE"), primary_key=True, index=True
+    )
+    org_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True
     )
 
 
@@ -625,6 +796,9 @@ class UserCredentialModel(Base):
     """Encrypted user credentials (OAuth tokens, personal keys)."""
 
     __tablename__ = "user_credentials"
+    __table_args__ = (
+        Index("uq_user_credentials_provider", "org_id", "user_id", "provider", unique=True),
+    )
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     user_id: Mapped[str] = mapped_column(
@@ -2250,12 +2424,6 @@ Index(
 Index("uq_org_settings_domain", OrgSettingModel.org_id, OrgSettingModel.domain, unique=True)
 Index("uq_user_settings_domain", UserSettingModel.user_id, UserSettingModel.domain, unique=True)
 Index(
-    "uq_user_credentials_provider",
-    UserCredentialModel.user_id,
-    UserCredentialModel.provider,
-    unique=True,
-)
-Index(
     "ix_custom_skills_org_user",
     CustomSkillModel.org_id,
     CustomSkillModel.user_id,
@@ -2539,6 +2707,81 @@ class OutboundDeliveryModel(Base):
     created_at: Mapped[int] = mapped_column(
         BigInteger, default=lambda: int(time.time()), nullable=False
     )
+
+
+class OpenPageModel(Base):
+    """When a page of a person's was last connected, to any replica (``services/open_pages.py``).
+    RLS-protected."""
+
+    __tablename__ = "open_pages"
+
+    org_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("organizations.id", ondelete="CASCADE"), primary_key=True
+    )
+    user_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    seen_at: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+
+
+class InputRequestModel(Base):
+    """An approval or a question that waits for a person, and the direct message that carries it
+    to them (``services/input_requests.py``). Deleted with the wait. RLS-protected."""
+
+    __tablename__ = "input_requests"
+    __table_args__ = (Index("ix_input_requests_state", "state", "opened_at"),)
+
+    org_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("organizations.id", ondelete="CASCADE"), primary_key=True
+    )
+    # Not a foreign key: a deleted session's message must still be closed.
+    session_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    gate_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    user_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    title: Mapped[str] = mapped_column(String(300), nullable=False, default="", server_default="")
+    # waiting, sent (``channel`` and ``message_ts`` name the message), or skipped.
+    state: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="waiting", server_default="waiting"
+    )
+    # approved, rejected or answered, once it is.
+    outcome: Mapped[str] = mapped_column(String(16), nullable=False, default="", server_default="")
+    opened_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    # The replica that set it last posts or closes the message.
+    tried_at: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    channel: Mapped[str] = mapped_column(String(64), nullable=False, default="", server_default="")
+    message_ts: Mapped[str] = mapped_column(
+        String(64), nullable=False, default="", server_default=""
+    )
+
+
+class OpenedPullRequestModel(Base):
+    """A pull request the agent opened, for whom, and how it ended
+    (``services/pull_request_results.py``). It outlives its session, mission and agent.
+    RLS-protected."""
+
+    __tablename__ = "opened_pull_requests"
+    __table_args__ = (
+        UniqueConstraint("org_id", "forge", "repository", "number", name="uq_opened_pull_requests"),
+        Index("ix_opened_pull_requests_opened", "org_id", "opened_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    org_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    forge: Mapped[str] = mapped_column(String(16), nullable=False)
+    repository: Mapped[str] = mapped_column(String(255), nullable=False)
+    number: Mapped[int] = mapped_column(Integer, nullable=False)
+    url: Mapped[str] = mapped_column(Text, nullable=False)
+    session_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    mission_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    agent_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    team_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # open, merged or closed.
+    state: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="open", server_default="open"
+    )
+    opened_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    closed_at: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
 
 
 class CodeEmbeddingModel(Base):

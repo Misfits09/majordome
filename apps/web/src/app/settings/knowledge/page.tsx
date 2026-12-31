@@ -210,9 +210,9 @@ export default function KnowledgeSettingsPage() {
       )}
 
       {successBanner && (
-        <div className="flex items-center gap-2 p-3.5 rounded-xl bg-emerald-950/60 border border-emerald-800/60 text-emerald-400 text-xs">
-          <CheckCircle2 className="w-4 h-4 shrink-0" />
-          <span>{successBanner}</span>
+        <div role="status" data-testid="knowledge-added" className="flex items-center gap-2 p-3.5 rounded-xl border border-emerald-600/50 bg-emerald-50 text-emerald-800 dark:border-emerald-800/60 dark:bg-emerald-950/60 dark:text-emerald-400 text-xs">
+          <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+          <span className="min-w-0 break-words">{successBanner}</span>
         </div>
       )}
 
@@ -423,13 +423,15 @@ export default function KnowledgeSettingsPage() {
           kbId={currentKb.id}
           kbName={currentKb.name}
           onClose={() => setShowIngestModal(false)}
-          onIngested={(title, chunks) => {
+          onIngested={(title, chunks, notices) => {
             setKnowledgeBases((prev) =>
               prev.map((k) => (k.id === currentKb.id ? { ...k, documents_count: (k.documents_count || 0) + 1 } : k)),
             );
             setShowIngestModal(false);
-            setSuccessBanner(`Added '${title}' as ${chunks} chunk${chunks === 1 ? "" : "s"}`);
-            setTimeout(() => setSuccessBanner(null), 3500);
+            const added = `Added '${title}' as ${chunks} chunk${chunks === 1 ? "" : "s"}`;
+            setSuccessBanner([added, ...notices].join(". "));
+            // What was left out stays until the person leaves: it is not only a confirmation.
+            if (!notices.length) setTimeout(() => setSuccessBanner(null), 3500);
           }}
         />
       )}

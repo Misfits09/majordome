@@ -19,6 +19,7 @@ from fastapi import FastAPI
 from api.db.session import current_tenant_org_id
 from api.services.accepted_turns import AcceptedTurnStore
 from api.services.live.records import LiveRunStore
+from api.services.metrics import session_locks_of
 from api.services.mission_alerts import RunFailure
 from api.services.mission_delayed import retry_id_of, start_retry_at
 from api.services.mission_delivery import complete_run, mission_store, settle_failure
@@ -41,7 +42,7 @@ _background: set[asyncio.Task[None]] = set()
 async def _still_working(app: FastAPI, org_id: str, session_id: str) -> bool:
     """Whether the session runs a turn, or something will start one: a wait, a kept message."""
     state = app.state
-    locks = getattr(state, "session_write_locks", None)
+    locks = session_locks_of(state)
     if locks is not None and locks.is_locked(session_id):
         return True
     db_mgr = getattr(state, "db_manager", None)

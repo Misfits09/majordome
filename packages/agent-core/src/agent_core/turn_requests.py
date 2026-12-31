@@ -18,6 +18,7 @@ from agent_core.context_policy import with_cache_breakpoints
 from agent_core.conversations import ConversationCache
 from agent_core.long_messages import as_read
 from agent_core.model_reply import ModelReply, ReplyCollector, stream_reply
+from agent_core.plan_files import PLAN_FILE, PROGRESS_FILE, read_plan_file
 from agent_core.reasoning_guard import StepReasoningOverrunError, decisive_request
 from agent_core.summarizer import model_summarizer
 from agent_core.tool_selection import ToolSelector
@@ -31,7 +32,7 @@ from agent_core.turn_context import (
 )
 from agent_core.turn_run import OrchestratorState, TurnRun
 from agent_core.usage_accounting import UsageAccountant
-from specifications.interfaces.agent import GenerationParams, SystemPrompt
+from specifications.interfaces.agent import GenerationParams, ReviewBase, SystemPrompt
 from specifications.interfaces.llm import (
     ChatMessage,
     ContextWindowExceededError,
@@ -267,28 +268,22 @@ class TurnRequests:
 
     async def present_state(self, run: TurnRun) -> dict[str, str]:
         """The state of the session as the turn's note says it, by part."""
-        files = await self.read_working_memory(run.session_id, run.exec_ctx.active_repository)
+        ctx = run.exec_ctx
+        files = await self.read_working_memory(
+            run.session_id, ctx.active_repository, ctx.policy.review_base
+        )
         return present_state(run.context_parts, run.exec_ctx, files, run.conversation)
 
-    async def read_working_memory(self, session_id: str, active_repo: str = "") -> WorkingMemory:
+    async def read_working_memory(
+        self, session_id: str, active_repo: str = "", base: ReviewBase | None = None
+    ) -> WorkingMemory:
         """The agent's own plan and progress files, the active repository's first."""
         driver = getattr(self._registry, "driver", None)
         if driver is None or not hasattr(driver, "read_file"):
             return None, None
-        slug = active_repo.rstrip("/").split("/")[-1] if active_repo else ""
-        folders = [f"{slug}/.majordome", ".majordome"] if slug else [".majordome"]
-
-        async def first_of(name: str) -> str:
-            for folder in folders:
-                try:
-                    text: str | None = await driver.read_file(session_id, f"{folder}/{name}")
-                except Exception:
-                    continue
-                if text and text.strip():
-                    return text[:MAX_WORKING_MEMORY_CHARS]
-            return ""
-
-        return await first_of("PLAN.md"), await first_of("PROGRESS.md")
+        plan = await read_plan_file(driver, session_id, PLAN_FILE, active_repo, base)
+        progress = await read_plan_file(driver, session_id, PROGRESS_FILE, active_repo, base)
+        return plan[:MAX_WORKING_MEMORY_CHARS], progress[:MAX_WORKING_MEMORY_CHARS]
 
     # --- figures ---------------------------------------------------------------------------
 

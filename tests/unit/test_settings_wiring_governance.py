@@ -106,14 +106,24 @@ async def test_without_a_timeout_a_question_waits_for_its_answer() -> None:
 @pytest.mark.setting("models.zero_retention")
 @pytest.mark.setting("models.region")
 async def test_data_rules_reach_every_model_call_of_the_turn_including_auxiliary_ones() -> None:
-    org = "wire_data_rules"
-    await save_org_config(None, org, "models", {"zero_retention": True, "region": "eu"}, [])
+    delegate = ("call", "delegate_subagent", {"role": "explorer", "task": "look around"})
+    for org, retained, region in (
+        ("wire_data_rules", False, "eu"),
+        ("wire_no_data_rules", True, ""),
+    ):
+        rules = {} if retained else {"zero_retention": True, "region": region}
+        await save_org_config(None, org, "models", rules, [])
 
-    outcome = await run_turn(org)
+        outcome = await run_turn(org, steps=[delegate, ("say", "Its report.")])
 
-    assert len(outcome.model.requests) >= 2, "the turn makes the agent call and a follow-up call"
-    # The gateway applies the scope's rules to every request that does not set them itself.
-    assert all(scope.zero_retention and scope.region == "eu" for scope in outcome.model.scopes)
+        # The gateway applies the scope's rules to every request that does not set them itself.
+        assert {(s.zero_retention, s.region) for s in outcome.model.scopes} == {
+            (not retained, region)
+        }
+        work = [r for r in outcome.model.requests if r.tools]
+        childs = [r for r in work if "delegate_subagent" not in {t.name for t in r.tools}]
+        assert childs and len(work) > len(childs) and len(outcome.model.requests) > len(work)
+        assert {(r.zero_retention, r.region) for r in work} == {(not retained, region)}
 
 
 @pytest.mark.setting("models.provider_allowlist")

@@ -12,7 +12,8 @@ export interface TurnSummary {
 }
 
 const EDIT_TOOLS = new Set(["file_write", "file_edit", "apply_patch", "apply_diff_file"]);
-const CHECK_TOOLS = new Set(["run_tests", "lint", "typecheck", "build"]);
+/** They run the project's own command unless the agent names one. */
+export const CHECK_TOOLS = new Set(["run_tests", "lint", "typecheck", "build"]);
 
 /** What the latest turn did, counted from its steps (back to the person's last message). */
 export function summariseLastTurn(log: FlightLogEntry[]): TurnSummary | null {

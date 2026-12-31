@@ -29,7 +29,7 @@ def test_the_sessions_resources_win_over_the_deployment_variables(
 
     limits, _ = _sizing(_spec(cpu_cores=3.0, memory_limit="6Gi"), None)
 
-    assert limits == {"cpu": "3.0", "memory": "6Gi"}
+    assert (limits["cpu"], limits["memory"]) == ("3.0", "6Gi")
 
 
 def test_the_deployment_variables_fill_in_what_the_session_leaves_unset(
@@ -40,7 +40,7 @@ def test_the_deployment_variables_fill_in_what_the_session_leaves_unset(
 
     limits, _ = _sizing(_spec(cpu_cores=0, memory_limit=""), None)
 
-    assert limits == {"cpu": "750m", "memory": "1Gi"}
+    assert (limits["cpu"], limits["memory"]) == ("750m", "1Gi")
 
 
 def test_the_documented_name_wins_and_an_alias_warns_once(

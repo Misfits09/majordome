@@ -51,7 +51,7 @@ The organization's **hooks** and always-gated tools apply to the program's own t
 
 The programs come from one **harness tools image**, mounted read-only into the sandboxes of harness agents only; sandbox images, custom ones included, are unchanged. With an egress allowlist, a harness sandbox may also reach its vendor (`api.anthropic.com`, `claude.ai`, `statsig.anthropic.com` for Claude Code; `api.openai.com`, `chatgpt.com`, `auth.openai.com` for Codex).
 
-A harness sandbox starts before the turn's first answer: keeping a few warm sandboxes, and the program staying warm between turns (`MAJORDOME_HARNESS_IDLE_SECONDS`), keeps follow-ups quick.
+A harness sandbox starts before the turn's first answer. The program then stays running between turns (`MAJORDOME_HARNESS_IDLE_SECONDS`), which keeps follow-ups quick. On Kubernetes, `K8S_WARMED_POOL_SIZE` keeps the sandbox image on some nodes, so a first start there does not wait for its download.
 
 ## Usage
 

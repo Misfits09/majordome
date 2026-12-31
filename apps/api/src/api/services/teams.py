@@ -37,6 +37,10 @@ from api.services.memberships import belongs_to, role_in
 from specifications.interfaces.ownership import TEAM_ROLES, Viewer
 
 MAX_TEAMS_PER_ORG = 200
+FROM_GROUPS = (
+    "A group of the identity provider put this person in the team: change the group, or what it "
+    "gives under Settings > Members & teams."
+)
 # The tables whose rows a team may own, by the name the API reports them under.
 OWNED_TABLES: dict[str, Any] = {
     "agents": AgentPersonaEntityModel,
@@ -67,6 +71,7 @@ class TeamMember:
     email: str
     name: str
     role: str
+    from_groups: bool = False
 
 
 @dataclass
@@ -255,11 +260,20 @@ async def team_members(db_mgr: Any, org_id: str, team_id: str) -> list[TeamMembe
         return [TeamMember(uid, "", uid, role) for uid, role in sorted(roles.items())]
     async with db_mgr.session(tenant_org_id=org_id) as session:
         rows = await session.execute(
-            select(UserModel.id, UserModel.email, UserModel.name, TeamMembershipModel.role)
+            select(
+                UserModel.id,
+                UserModel.email,
+                UserModel.name,
+                TeamMembershipModel.role,
+                TeamMembershipModel.from_groups,
+            )
             .join(TeamMembershipModel, TeamMembershipModel.user_id == UserModel.id)
             .where(TeamMembershipModel.org_id == org_id, TeamMembershipModel.team_id == team_id)
         )
-        found = [TeamMember(uid, email or "", name or "", role) for uid, email, name, role in rows]
+        found = [
+            TeamMember(uid, email or "", name or "", role, from_groups)
+            for uid, email, name, role, from_groups in rows
+        ]
     return sorted(found, key=lambda m: (m.role != "admin", (m.name or m.email).lower()))
 
 
@@ -295,6 +309,8 @@ async def set_team_member(
                     created_at=int(time.time()),
                 )
             )
+        elif row.from_groups:
+            raise TeamError(409, FROM_GROUPS)
         else:
             row.role = role
         person = await session.get(UserModel, user_id)
@@ -318,6 +334,8 @@ async def remove_team_member(db_mgr: Any, org_id: str, team_id: str, user_id: st
         ).scalar_one_or_none()
         if row is None:
             return False
+        if row.from_groups:
+            raise TeamError(409, FROM_GROUPS)
         await session.delete(row)
     return True
 

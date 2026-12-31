@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 from api.auth import git_gateway_token
+from api.db.models import Base, UserCredentialModel
 from api.services.credentials import (
     decrypt_secret,
     delete_user_credential,
@@ -28,9 +29,12 @@ from api.services.settings import save_org_config
 from git_engine.config import GitEngineSettings
 from git_engine.engine import GitEngine
 from sandbox_driver.fake_driver import FakeSandboxDriver
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
 
 from specifications.interfaces.sandbox import ExecResult
 from tests.support.git_gateway import capability_in, gateway_writes
+from tests.support.sandbox import running
 
 
 def test_encryption_roundtrip() -> None:
@@ -172,7 +176,7 @@ async def test_resolve_git_credentials_fallback_none() -> None:
 @pytest.mark.asyncio
 async def test_inject_git_credentials_into_sandbox(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("MAJORDOME_GIT_GATEWAY_URL", "http://gw.internal:8000")
-    driver = FakeSandboxDriver()
+    driver = running(FakeSandboxDriver(), "session_xyz", "s")
     driver.script_command(
         "git config", ExecResult(exit_code=0, stdout="", stderr="", duration_ms=1)
     )
@@ -207,7 +211,7 @@ async def test_inject_git_credentials_into_sandbox(monkeypatch: pytest.MonkeyPat
 
 @pytest.mark.asyncio
 async def test_no_credential_mode_hands_the_sandbox_a_github_token() -> None:
-    driver = FakeSandboxDriver()
+    driver = running(FakeSandboxDriver(), "session_xyz", "s")
     driver.script_command(
         "git config", ExecResult(exit_code=0, stdout="", stderr="", duration_ms=1)
     )
@@ -469,3 +473,16 @@ async def test_a_token_without_expiry_or_with_time_left_is_never_refreshed() -> 
     fresh = await get_user_credential(None, "fresh_user", "github", org_id="org_r")
     assert fresh is not None
     assert await refresh_github_user_token(None, fresh) is fresh
+
+
+def test_the_table_made_from_the_models_takes_an_account_per_organization() -> None:
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine, tables=[Base.metadata.tables["user_credentials"]])
+    with Session(engine) as session:
+        for org in ("a", "b"):
+            session.add(
+                UserCredentialModel(
+                    id=org, org_id=org, user_id="u", provider="github", encrypted_secret="sealed"
+                )
+            )
+        session.commit()

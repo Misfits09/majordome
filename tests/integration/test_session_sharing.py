@@ -14,6 +14,7 @@ from api.store import InMemorySessionStore
 from fastapi.testclient import TestClient
 
 from specifications.interfaces.llm import ChatMessage
+from specifications.interfaces.session import SessionRecord
 
 ORG = "share_org"
 ADMIN = {"X-Tenant-Org-Id": ORG, "X-Tenant-User-Id": "admin_user", "X-User-Role": "admin"}
@@ -40,7 +41,7 @@ def _enable_links(client: TestClient, enabled: bool = True) -> None:
 async def _conversation(session_id: str) -> None:
     store = app.state.session_store
     record = await store.get_session(session_id)
-    record.conversation_history = [
+    history = [
         ChatMessage(role="user", content="Fix the build"),
         ChatMessage(
             role="assistant",
@@ -50,6 +51,11 @@ async def _conversation(session_id: str) -> None:
         ),
         ChatMessage(role="tool", content="SECRET=abc123", tool_call_id="1"),
     ]
+
+    def say(stored: SessionRecord) -> None:
+        stored.conversation_history = history
+
+    await store.mutate_session(session_id, record.tenant_org_id, say)
 
 
 def _new_session(client: TestClient) -> str:

@@ -21,15 +21,17 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import and_, delete, func, or_, select
+from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.auth.roles import ADMIN, OWNER, canonical_role
 from api.db.models import (
     FormerMemberModel,
+    IdentityMemberModel,
     MembershipModel,
     OrganizationModel,
     OrgInviteModel,
+    TeamMembershipModel,
     UserModel,
 )
 
@@ -130,6 +132,14 @@ async def require_access(db_mgr: Any, org_id: str, user_id: str) -> None:
     async with db_mgr.session(tenant_org_id=org_id) as session:
         if await was_removed(session, user_id, org_id):
             raise AccessEnded
+
+
+async def set_by_hand(session: AsyncSession, user_id: str, org_id: str) -> None:
+    """An administrator decides the person's role and teams, no longer their groups."""
+    person = (IdentityMemberModel.org_id == org_id, IdentityMemberModel.user_id == user_id)
+    await session.execute(update(IdentityMemberModel).where(*person).values(by_groups=False))
+    given = (TeamMembershipModel.org_id == org_id, TeamMembershipModel.user_id == user_id)
+    await session.execute(update(TeamMembershipModel).where(*given).values(from_groups=False))
 
 
 async def let_back_in(session: AsyncSession, user_id: str, org_id: str) -> None:
@@ -473,6 +483,8 @@ async def read_invite(db_mgr: Any, token: str) -> tuple[Invite, str]:
 async def join_by_invite(session: AsyncSession, row: OrgInviteModel, user_id: str) -> str:
     """Use up the invitation (``held_invite``) for the person; the role they have now."""
     await let_back_in(session, user_id, row.org_id)
+    if await membership_row(session, user_id, row.org_id) is None:
+        await set_by_hand(session, user_id, row.org_id)
     membership = await ensure_membership(session, user_id, row.org_id, row.role)
     row.accepted_at, row.accepted_by = int(time.time()), user_id
     return canonical_role(membership.role)

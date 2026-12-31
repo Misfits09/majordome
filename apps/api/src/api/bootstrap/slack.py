@@ -32,6 +32,7 @@ from api.services.budgets import BudgetService
 from api.services.cluster import STEADY_SECONDS, LeaderElection, retry_delay
 from api.services.decision_answer import decision_answer_prompt
 from api.services.default_agent import resolve_default_agent
+from api.services.input_requests import DirectInputRequests
 from api.services.memberships import member_display_name
 from api.services.mission_delivery import mission_store
 from api.services.missions import MissionStore
@@ -286,7 +287,7 @@ def _build_assistant(
     callbacks = callbacks or _SlackCallbacks(
         core, getattr(app.state, "wait_store", None), lambda: mission_store(app)
     )
-    return SlackAssistant(
+    assistant = SlackAssistant(
         orchestrator=core.orchestrator,
         settings=settings,
         sandbox_driver=core.sandbox_driver,
@@ -328,6 +329,8 @@ def _build_assistant(
             SqlPrivateThreads(core.db_manager) if core.db_manager is not None else None
         ),
     )
+    assistant.direct_requests = DirectInputRequests(app.state)
+    return assistant
 
 
 # How soon a bot that connected, or lost its connection, is shown as such.

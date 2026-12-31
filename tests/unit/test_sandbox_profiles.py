@@ -9,7 +9,7 @@ import pytest
 from kubernetes_asyncio.client.exceptions import ApiException
 from sandbox_driver.exceptions import SandboxError
 from sandbox_driver.k8s_driver import K8sSandboxDriver
-from sandbox_driver.profiles import PROFILES_ENV, ProfileError, parse_profiles
+from sandbox_driver.profiles import PROFILES_ENV, PlacementProfile, ProfileError, parse_profiles
 
 from specifications.interfaces.sandbox import ResourceLimits, WorkspaceSpec
 
@@ -63,7 +63,7 @@ def test_a_profile_places_and_sizes_the_pod(driver: K8sSandboxDriver) -> None:
     ]
     assert (pod.spec.runtime_class_name, pod.spec.priority_class_name) == ("gvisor", "sandbox-high")
     resources = pod.spec.containers[0].resources
-    assert resources.limits == {"cpu": "8", "memory": "32Gi"}
+    assert (resources.limits["cpu"], resources.limits["memory"]) == ("8", "32Gi")
     assert resources.requests["cpu"] == "2"
     assert pod.metadata.labels["team"] == "ml"
     assert pod.metadata.labels["tenant.org.id"] == "org_a", "the platform's labels win"
@@ -76,7 +76,18 @@ def test_without_a_profile_the_pod_keeps_the_deployments_placement(
     pod = driver._build_pod(_spec(), "pod-sess-1", None)
 
     assert pod.spec.node_selector is None and pod.spec.tolerations is None
-    assert pod.spec.containers[0].resources.limits == {"cpu": "2.0", "memory": "4Gi"}
+    limits = pod.spec.containers[0].resources.limits
+    assert (limits["cpu"], limits["memory"]) == ("2.0", "4Gi")
+
+
+def test_a_profile_that_sizes_the_nodes_disk_is_followed_to_the_letter(
+    driver: K8sSandboxDriver,
+) -> None:
+    driver.profiles["wide"] = PlacementProfile(name="wide", requests={"ephemeral-storage": "50Gi"})
+    resources = driver._build_pod(_spec("wide"), "p", None).spec.containers[0].resources
+    # The default limit, below that request, would have the cluster refuse the pod.
+    assert resources.requests["ephemeral-storage"] == "50Gi"
+    assert "ephemeral-storage" not in resources.limits
 
 
 async def test_a_profiles_storage_class_holds_the_workspace(driver: K8sSandboxDriver) -> None:

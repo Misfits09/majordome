@@ -1,0 +1,16 @@
+{{- /* A values file from before these existed has no `monitoring` (helm upgrade --reuse-values). */}}
+{{- $monitoring := .Values.monitoring | default dict }}
+{{- $rule := $monitoring.prometheusRule | default dict }}
+{{- if $rule.enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ include "majordome.fullname" . }}-alerts
+  labels:
+    {{- include "majordome.labels" . | nindent 4 }}
+    {{- with $rule.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  {{- .Files.Get "files/alerts.yaml" | replace "job=\"majordome-backend\"" (printf "job=\"%s-backend\"" (include "majordome.fullname" .)) | nindent 2 }}
+{{- end }}

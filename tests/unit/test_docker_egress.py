@@ -8,7 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import docker
 import docker.errors
@@ -33,10 +33,19 @@ from sandbox_driver.docker_egress import (
 from sandbox_driver.exceptions import SandboxError
 from sandbox_driver.network_gate import READY_LINE, build_rules, resolvers
 from sandbox_driver.network_rules import ALLOWED_INTERNAL_ENV
+from sandbox_driver.sandbox_use import SandboxUse
 
 from specifications.interfaces.sandbox import WorkspaceSpec
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+@pytest.fixture
+def nothing_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every sandbox answers that nothing runs in it."""
+    monkeypatch.setattr(
+        "sandbox_driver.replacement.sandbox_use", AsyncMock(return_value=SandboxUse())
+    )
 
 
 def _spec(
@@ -183,6 +192,7 @@ def test_the_host_probe_works_on_a_kernel_without_ipv6(tmp_path: Path) -> None:
     assert parse_host_addresses(listing.stdout) == ["93.184.216.34/32"]
 
 
+@pytest.mark.usefixtures("nothing_runs")
 async def test_a_running_sandbox_is_kept_only_while_its_firewall_matches() -> None:
     daemon = _Daemon()
     driver = await _start(daemon, _spec())

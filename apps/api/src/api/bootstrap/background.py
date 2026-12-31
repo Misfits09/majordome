@@ -23,14 +23,17 @@ from api.services.accepted_turns import live_accepted, reclaim_orphans, renew_ac
 from api.services.audit import RetentionPolicy, RetentionSweeper
 from api.services.budgets import BudgetService
 from api.services.cluster import LeaderElection
+from api.services.input_requests import COURIER_SECONDS, InputRequestCourier
 from api.services.interrupted_work import clear_stuck_processing, save_interrupted_turns
 from api.services.live import lifecycle as live_runs
 from api.services.mcp_engine import probe_and_fetch_tools
 from api.services.mcp_runtime import REMOTE_TRANSPORTS, auth_headers, canonical_transport
 from api.services.mcp_turn import AWAITS_CALLER
+from api.services.metrics import session_locks_of
 from api.services.mission_delays import start_due_runs
 from api.services.mission_settling import settle_ended_runs
 from api.services.missions import MissionStore
+from api.services.open_pages import forget_closed_pages
 from api.services.provider_catalogue import REFRESH_SECONDS, provider_catalogue
 from api.services.queued_messages import stranded_sessions
 from api.services.run_credentials import RunCredentialStore, caller_value_names
@@ -213,6 +216,12 @@ class BackgroundServices:
         async def _live_sessions(session_ids: Sequence[str]) -> set[str]:
             return await live_sessions(admin_manager, self._app.state.session_store, session_ids)
 
+        async def _is_active(session_id: str) -> bool:
+            return session_id in await active_turn_sessions(admin_manager)
+
+        if admin_manager is not None and hasattr(driver, "is_session_active"):
+            driver.is_session_active = _is_active
+
         async def _reap() -> None:
             active_sessions = (
                 await active_turn_sessions(admin_manager) if admin_manager is not None else None
@@ -364,8 +373,8 @@ class BackgroundServices:
         self._spawn(_run_periodically("Mission run settling", RUN_SETTLING_SECONDS, _settle))
 
     def _start_automation(self, admin_manager: DatabaseSessionManager) -> None:
-        """The retries of outbound webhook reports and of mission deliveries. Every replica runs
-        them: an attempt is claimed by one of them."""
+        """The retries of outbound webhook reports and of mission deliveries, and the requests
+        that wait for who is away. Every replica runs them: an attempt is claimed by one."""
         app, db_mgr = self._app, self._core.db_manager
 
         async def _retries() -> None:
@@ -378,7 +387,12 @@ class BackgroundServices:
         async def _retention() -> None:
             await forget_old_deliveries(admin_manager)
             await outbound_webhooks.forget_finished(admin_manager)
+            await forget_closed_pages(admin_manager)
 
+        async def _tell_who_is_away() -> None:
+            await InputRequestCourier(app.state, admin_manager).run_once()
+
+        self._spawn(_run_periodically("Waiting requests", COURIER_SECONDS, _tell_who_is_away))
         self._spawn(_run_periodically("Outbound webhook retries", WEBHOOK_RETRY_SECONDS, _retries))
         self._spawn(
             _run_periodically("Mission delivery retries", WEBHOOK_RETRY_SECONDS, _mission_retries)
@@ -458,7 +472,7 @@ class BackgroundServices:
         """
 
         async def _sweep() -> None:
-            locks = getattr(self._app.state, "session_write_locks", None)
+            locks = session_locks_of(self._app.state)
             store = getattr(self._app.state, "session_store", None)
             if admin_manager is not None and store is not None:
                 # Without this a session whose process died stays "busy" and queues for nothing.

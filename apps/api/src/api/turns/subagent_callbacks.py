@@ -251,7 +251,9 @@ async def _roles(ctx: TurnContext) -> Mapping[str, SubagentConfig]:
     if driver is None or not folder or ctx.session.sandbox_status != SandboxStatus.RUNNING:
         return configs
     try:
-        found = await load_repository_roles(driver, ctx.session_id, folder)
+        found = await load_repository_roles(
+            driver, ctx.session_id, folder, ctx.binding.policy.review_base
+        )
     except Exception:
         logger.warning("Could not read the subagent roles of %s", folder, exc_info=True)
         return configs

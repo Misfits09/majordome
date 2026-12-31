@@ -50,6 +50,8 @@ class SettingSpec:
     label: str = ""
     # What the number counts ("minutes", "USD"), shown beside the input.
     unit: str = ""
+    # A list whose items may hold commas (a regular expression): only line breaks separate them.
+    one_per_line: bool = False
     # Rarely changed: forms fold these under "Advanced".
     advanced: bool = False
     # Superseded: still honoured, hidden from forms unless set, and flagged in the reference.
@@ -133,6 +135,7 @@ _CHAT_POLICY = "apps/api/src/api/services/chat_policy.py"
 ROLES = ("owner", "admin", "member", "viewer")
 # Read by the cockpit, which alerts the member; the API only stores the choice.
 _TURN_ATTENTION = "apps/web/src/lib/turn-attention.ts"
+_INPUT_REQUESTS = "apps/api/src/api/services/input_requests.py"
 
 _HARNESS_ADMISSION = "apps/api/src/api/services/harness/admission.py"
 _HARNESS_CREDENTIALS = "apps/api/src/api/services/harness/credentials.py"
@@ -1346,7 +1349,7 @@ _DOMAINS: dict[str, tuple[SettingSpec, ...]] = {
             "is all a sandbox may reach (empty means unrestricted). No entry opens a private "
             "address. Docker sandboxes reach these through an allow-listing proxy (checked after "
             "DNS resolution); Kubernetes resolves host names when the sandbox starts and enforces "
-            "the addresses with a NetworkPolicy.",
+            "the addresses with a NetworkPolicy, so it takes no *.suffix patterns.",
         ),
         _spec(
             "block_internal_subnets",
@@ -1379,7 +1382,9 @@ _DOMAINS: dict[str, tuple[SettingSpec, ...]] = {
             [],
             "org",
             "apps/api/src/api/services/redaction.py",
-            "Additional regular expressions to redact.",
+            "Additional regular expressions to redact, one per line (RE2 syntax: no look-around "
+            "or back-references, so that no text can make one run for minutes).",
+            one_per_line=True,
         ),
         *(
             _spec(
@@ -1686,6 +1691,17 @@ _DOMAINS: dict[str, tuple[SettingSpec, ...]] = {
             "approval or an answer, while you are not looking at it.",
             label="Notification sound",
         ),
+        _spec(
+            "slack_when_away",
+            "bool",
+            True,
+            "member",
+            _INPUT_REQUESTS,
+            "When a turn waits a minute for your approval or answer and you have no page open, "
+            "send it to your linked Slack account as a direct message you can answer there. "
+            "Nothing is sent when no Slack account is linked.",
+            label="Slack message while away",
+        ),
     ),
 }
 
@@ -1935,7 +1951,13 @@ def _coerce_enum(spec: SettingSpec, value: Any) -> Any:
 
 def _coerce_list(spec: SettingSpec, value: Any) -> list[str]:
     if isinstance(value, str):
-        items = [item.strip() for item in value.split(",") if item.strip()]
+        parts = value.splitlines() if spec.one_per_line else value.split(",")
+        if spec.one_per_line and len(parts) == 1 and "," in value:
+            # Commas separated the values once: one that keeps them must say that it is one.
+            raise ValueError(
+                "send a list: a single text with a comma could be one value or several"
+            )
+        items = [item.strip() for item in parts if item.strip()]
     elif isinstance(value, list) and all(isinstance(item, str) for item in value):
         items = [item.strip() for item in value if item.strip()]
     else:

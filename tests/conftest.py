@@ -18,6 +18,7 @@ import pytest
 from api.main import app
 
 from tests.route_coverage import RouteHits
+from tests.support.database_cleanup import Cleaner, database_of
 
 # Tests impersonate tenants through request headers (`X-Tenant-Org-Id`/
 # `X-Tenant-User-Id`), which the PostgreSQL store normally rejects for unknown
@@ -42,6 +43,17 @@ os.environ.setdefault("MAJORDOME_PROVIDER_CATALOGUE", "0")
 # Reading a setting the registry does not declare fails the test instead of silently using the
 # code's fallback (api.services.settings.DeclaredSettings).
 os.environ.setdefault("MAJORDOME_STRICT_SETTINGS", "1")
+# A child measured for coverage starts later, and the sandbox tests start very many Python
+# children that run none of our files: only the harness runner's tests measure theirs.
+_CHILD_COVERAGE = os.environ.pop("COVERAGE_PROCESS_CONFIG", None)
+
+
+@pytest.fixture(autouse=True)
+def _measure_runner_children(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if _CHILD_COVERAGE and "harness" in request.node.nodeid:
+        monkeypatch.setenv("COVERAGE_PROCESS_CONFIG", _CHILD_COVERAGE)
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -60,6 +72,7 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 
 
 _ROUTE_HITS = pytest.StashKey[RouteHits]()
+_CLEANER = pytest.StashKey[Cleaner]()
 
 
 def pytest_configure(config: pytest.Config) -> None:
@@ -69,6 +82,8 @@ def pytest_configure(config: pytest.Config) -> None:
 
 
 def pytest_unconfigure(config: pytest.Config) -> None:
+    if _CLEANER in config.stash:
+        config.stash[_CLEANER].close()
     if _ROUTE_HITS in config.stash:
         config.stash[_ROUTE_HITS].stop(Path(config.getoption("--route-hits")))
 
@@ -91,21 +106,44 @@ DISPOSABLE_DB_ENV = "MAJORDOME_TEST_DB_IS_DISPOSABLE"
 
 
 def pytest_sessionstart(session: pytest.Session) -> None:
-    """Refuse to run the database-backed tests against a database nobody declared disposable.
+    """Refuse to run against a database nobody declared disposable, then empty that database.
 
-    The suite deletes every row of the test organizations and creates scratch tables in the
-    configured database. Pointing it at a developer's working database (the compose Postgres on
-    :5432 looks identical) silently destroys data, so a human or the CI service container must
-    opt in explicitly.
+    The suite deletes rows of the configured database and creates scratch tables in it.
+    Pointing it at a developer's working database (the compose Postgres on :5432 looks
+    identical) silently destroys data, so a human or the CI service container must opt in
+    explicitly.
     """
     configured = os.getenv("DATABASE_URL") or os.getenv("TEST_DATABASE_URL")
     if configured and not (os.getenv("CI") or os.getenv(DISPOSABLE_DB_ENV)):
         pytest.exit(
             f"Refusing to run database tests: set {DISPOSABLE_DB_ENV}=1 to confirm that "
-            f"{configured.split('@')[-1]} is a disposable database. They delete tenant rows "
+            f"{configured.split('@')[-1]} is a disposable database. They empty every table "
             "and create tables there.",
             returncode=4,
         )
+    if configured and not session.config.option.collectonly:
+        # The tables are emptied as the schema owner, whose URL has a default of its own: it
+        # must not reach another database than the one declared disposable.
+        named = (os.getenv("DATABASE_URL"), os.getenv("TEST_DATABASE_URL"), _admin_url())
+        if len({database_of(url) for url in named if url}) > 1:
+            pytest.exit(
+                "Refusing to run database tests: DATABASE_URL, TEST_DATABASE_URL and "
+                "ADMIN_DATABASE_URL (localhost:5432/majordome when unset) must name the same "
+                "database, because every table of it is emptied.",
+                returncode=4,
+            )
+        cleaner = session.config.stash[_CLEANER] = Cleaner(_admin_url())
+        # ``CI`` alone is a variable many tools set, and ``.env`` may name the working database:
+        # only the explicit declaration empties every table.
+        if os.getenv(DISPOSABLE_DB_ENV):
+            cleaner.empty_everything()
+
+
+def _admin_url() -> str:
+    return os.getenv(
+        "ADMIN_DATABASE_URL",
+        "postgresql+asyncpg://postgres:postgres@localhost:5432/majordome",
+    )
 
 
 # Attributes that tests legitimately replace on the shared application instance.
@@ -159,39 +197,17 @@ TEST_USERS: tuple[str, ...] = (
 
 _seeded_database_urls: set[str] = set()
 
-# Tenant tables are cleaned between tests (see `clean_tenant_state`). The list is read
-# from `information_schema` so new org-scoped tables are covered automatically.
-_ORG_SCOPED_TABLES: list[str] = []
-
-
-async def _org_scoped_tables(manager: Any) -> list[str]:
-    """Discover every table carrying an ``org_id`` column (tenant-owned data)."""
-    from sqlalchemy import text
-
-    async with manager.session() as session:
-        result = await session.execute(
-            text(
-                "SELECT table_name FROM information_schema.columns "
-                "WHERE column_name = 'org_id' AND table_schema = 'public' "
-                "AND table_name <> 'organizations'"
-            )
-        )
-        return sorted(row[0] for row in result)
-
 
 @pytest.fixture(autouse=True)
-async def clean_tenant_state() -> None:
-    """Delete tenant-owned rows before each test when a database is configured.
+def clean_tenant_state(pytestconfig: pytest.Config) -> None:
+    """Delete the test tenants' rows before each test when a database is configured.
 
     With PostgreSQL the store is shared across the whole session, so a test that changes
     an org-level setting (or leaves a session behind) would leak into the next one. The
     in-memory store hid this because every TestClient lifespan built a fresh store;
     against a real database the suite must isolate itself explicitly.
     """
-    from api.db.session import DatabaseSessionManager
-
-    url = os.getenv("DATABASE_URL") or os.getenv("TEST_DATABASE_URL")
-    if not url:
+    if _CLEANER not in pytestconfig.stash:
         return
 
     # The rows are about to be deleted, so the middleware's "already provisioned" memory
@@ -199,26 +215,15 @@ async def clean_tenant_state() -> None:
     import api.main
 
     api.main._provisioned_tenant_pairs.clear()
+    pytestconfig.stash[_CLEANER].delete_tenants(TEST_ORGS)
 
-    admin_url = os.getenv(
-        "ADMIN_DATABASE_URL",
-        "postgresql+asyncpg://postgres:postgres@localhost:5432/majordome",
-    )
-    manager = DatabaseSessionManager(admin_url)
-    try:
-        if not _ORG_SCOPED_TABLES:
-            _ORG_SCOPED_TABLES.extend(await _org_scoped_tables(manager))
-        async with manager.session() as session:
-            from sqlalchemy import text
 
-            for table in _ORG_SCOPED_TABLES:
-                await session.execute(
-                    text(f"DELETE FROM {table} WHERE org_id = ANY(:orgs)").bindparams(
-                        orgs=list(TEST_ORGS)
-                    )
-                )
-    finally:
-        await manager.close()
+@pytest.fixture
+def no_unfinished_work(pytestconfig: pytest.Config) -> None:
+    """For a test that starts the whole application on a scripted model: what tests left in other
+    organizations would be taken up, and use the script's steps."""
+    if _CLEANER in pytestconfig.stash and os.getenv(DISPOSABLE_DB_ENV):
+        pytestconfig.stash[_CLEANER].delete_unfinished_work()
 
 
 @pytest.fixture(autouse=True)
@@ -237,11 +242,7 @@ async def seed_test_identities() -> None:
     if not url or url in _seeded_database_urls:
         return
 
-    admin_url = os.getenv(
-        "ADMIN_DATABASE_URL",
-        "postgresql+asyncpg://postgres:postgres@localhost:5432/majordome",
-    )
-    manager = DatabaseSessionManager(admin_url)
+    manager = DatabaseSessionManager(_admin_url())
     try:
         await manager.create_tables()
         async with manager.session() as session:

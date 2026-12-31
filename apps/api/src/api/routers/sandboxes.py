@@ -16,7 +16,7 @@ from sandbox_driver.profiles import configured_profiles
 
 from api.auth.access import _require_admin
 from api.services.audit import AuditService
-from api.services.ownership import request_viewer
+from api.services.ownership import request_viewer, team_manager
 from api.services.sandbox_catalogue import (
     CAPABILITIES,
     CatalogueError,
@@ -25,7 +25,6 @@ from api.services.sandbox_catalogue import (
     env_view,
 )
 from api.services.settings import effective_settings
-from api.services.teams import get_team
 from specifications.interfaces.ownership import Owner, Viewer, can_manage
 
 router = APIRouter(prefix="/v1", tags=["Sandboxes"])
@@ -188,15 +187,6 @@ async def delete_sandbox(sandbox_id: str, request: Request) -> dict[str, str]:
 # -- a team's own types ---------------------------------------------------------------------
 
 
-async def _team_manager(request: Request, team_id: str) -> tuple[str, Viewer]:
-    org_id, viewer = await request_viewer(request)
-    if await get_team(getattr(request.app.state, "db_manager", None), org_id, team_id) is None:
-        raise HTTPException(status_code=404, detail="Team not found.")
-    if not can_manage(viewer, Owner("team", team_id=team_id)):
-        raise HTTPException(status_code=403, detail="Only the team's administrators can do this.")
-    return org_id, viewer
-
-
 async def _within_the_organization(
     request: Request, org_id: str, viewer: Viewer, values: dict[str, Any]
 ) -> None:
@@ -234,7 +224,7 @@ async def _team_entry(request: Request, org_id: str, team_id: str, sandbox_id: s
 @router.post("/teams/{team_id}/sandboxes", response_model=SandboxView)
 async def create_team_sandbox(team_id: str, body: SandboxBody, request: Request) -> SandboxView:
     """Offer a sandbox type to the team (its administrators)."""
-    org_id, viewer = await _team_manager(request, team_id)
+    org_id, viewer = await team_manager(request, team_id)
     values = body.model_dump()
     await _within_the_organization(request, org_id, viewer, values)
     try:
@@ -249,7 +239,7 @@ async def create_team_sandbox(team_id: str, body: SandboxBody, request: Request)
 async def update_team_sandbox(
     team_id: str, sandbox_id: str, body: SandboxPatch, request: Request
 ) -> SandboxView:
-    org_id, viewer = await _team_manager(request, team_id)
+    org_id, viewer = await team_manager(request, team_id)
     await _team_entry(request, org_id, team_id, sandbox_id)
     values = body.model_dump(exclude_unset=True)
     await _within_the_organization(request, org_id, viewer, values)
@@ -263,7 +253,7 @@ async def update_team_sandbox(
 
 @router.delete("/teams/{team_id}/sandboxes/{sandbox_id}")
 async def delete_team_sandbox(team_id: str, sandbox_id: str, request: Request) -> dict[str, str]:
-    org_id, viewer = await _team_manager(request, team_id)
+    org_id, viewer = await team_manager(request, team_id)
     await _team_entry(request, org_id, team_id, sandbox_id)
     try:
         await catalogue_for(request).delete(org_id, sandbox_id)

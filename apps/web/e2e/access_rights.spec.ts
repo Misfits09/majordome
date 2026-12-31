@@ -126,6 +126,32 @@ for (const appearance of APPEARANCES) {
       await expect(card).toBeVisible();
       await page.getByRole("button", { name: /deny/i }).first().click();
     });
+
+    test("an approval remembered for a repository says which calls it allows", async ({ page }) => {
+      const rule = { scope: "repository", command: "", repository: "acme/app", last_used_at: null };
+      // Saved only for a session with a repository, which the fake sandbox has none of.
+      await page.route("**/v1/approval-rules", (route) =>
+        route.fulfill({
+          json: {
+            allowed_scopes: ["session", "repository"],
+            rules: [
+              { ...rule, id: "own", tool: "run_tests" },
+              { ...rule, id: "named", tool: "run_tests", command: "pytest -q" },
+              { ...rule, id: "tool", tool: "file_write" },
+            ],
+          },
+        }),
+      );
+      await page.goto("/settings/user/preferences");
+
+      const rows = page.getByTestId("remembered-approvals").getByRole("listitem");
+      await expect(rows).toHaveText([
+        /^run_tests with the project's own command/,
+        /^pytest -q/,
+        /^every file_write call/,
+      ]);
+      await expectAccessible(page);
+    });
   });
 }
 

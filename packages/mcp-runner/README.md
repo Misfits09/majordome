@@ -38,6 +38,7 @@ MCP_RUNNER_TOKEN=$(openssl rand -hex 24) uv run python -m mcp_runner   # listens
 | `MCP_RUNNER_SHARED` | `false` | `true` serves every organization, with no isolation between them. |
 | `MCP_RUNNER_CACHE_DIR` | `/cache` | The organization's package caches (npm, uv), installed programs and lasting data. Mount a volume here. |
 | `MCP_RUNNER_WORK_DIR` | `/tmp/mcp-work` | Per-organization scratch directories (also each server's `HOME`). |
+| `MCP_RUNNER_LISTEN_PORT` | `8100` | Port the runner listens on. The images and the chart expect the default. |
 | `MCP_RUNNER_MAX_PROCESSES` | `32` | Servers running at once. |
 | `MCP_RUNNER_MAX_PROCESSES_PER_ORG` | `8` | Servers one organization may run at once. |
 | `MCP_RUNNER_MAX_LIFETIME_SECONDS` | `1800` | A server is stopped after this long. |

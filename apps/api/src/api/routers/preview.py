@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field
@@ -19,6 +20,7 @@ from sandbox_driver.loopback_http import (
     MAX_PORT,
     MIN_PORT,
     LoopbackError,
+    quoted_target,
     request_loopback,
 )
 from starlette.datastructures import State
@@ -128,7 +130,11 @@ async def serve_preview(token: str, path: str, request: Request) -> Response:
     body = await request.body()
     if len(body) > MAX_REQUEST_BODY:
         raise HTTPException(status_code=413, detail="Request body too large")
-    target = "/" + path + (f"?{request.url.query}" if request.url.query else "")
+    # The path as it was sent: ``path`` is decoded, and an app tells ``%2F`` from ``/``.
+    sent = request.scope.get("raw_path") or b""
+    _, found, rest = sent.partition(f"{token}/".encode())
+    raw = b"/" + (rest if found else quote(path).encode())
+    target = quoted_target(raw, request.scope["query_string"])
     forwarded = {
         name: request.headers[name]
         for name in _FORWARDED_REQUEST_HEADERS

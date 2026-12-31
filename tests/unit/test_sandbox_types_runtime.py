@@ -11,6 +11,7 @@ from api.main import app
 from api.models import AgentPersonaModel
 from api.services.personas import PersonaError, save_persona
 from api.services.sandbox_catalogue import CatalogueError, SandboxCatalogue
+from api.services.session_env import restore_session_env
 from api.services.settings import save_org_config
 from api.services.workspace_release import (
     DAY_SECONDS,
@@ -223,3 +224,29 @@ async def test_an_agent_whose_type_was_deleted_uses_the_default() -> None:
     spec = await _sandbox_of(org, agent_id)
 
     assert (spec.container_image, spec.profile) == ("img/base:1", "")
+
+
+async def test_another_process_gives_a_shell_the_variables_of_the_type_in_use() -> None:
+    org = "org_type_shell"
+    catalogue, store = SandboxCatalogue(None), InMemorySessionStore()
+    driver = FakeSandboxDriver()
+    await catalogue.create(org, name="Default", image="img/base:1", is_default=True)
+    for flavour in ("first", "second"):  # the agent moves to another type of the same image
+        chosen = await catalogue.create(
+            org,
+            name=flavour,
+            image="img/base:1",
+            env=[{"name": "FLAVOUR", "value": flavour, "secret": False}],
+        )
+        await run_turn(
+            org,
+            script=[("bash_exec", {"command": "true"})],
+            store=store,
+            driver=driver,
+            metadata={"agent_id": await _agent_on(org, chosen.id)},
+        )
+        record = await store.get_session(f"session_{org}")
+        assert record is not None
+        restarted = FakeSandboxDriver()
+        await restore_session_env(restarted, None, record)
+        assert restarted.merged_env(record.session_id, None)["FLAVOUR"] == flavour

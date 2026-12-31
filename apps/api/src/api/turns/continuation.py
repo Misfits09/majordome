@@ -9,7 +9,14 @@ from typing import TYPE_CHECKING, Any
 
 from agent_core.checklist import OPEN_STATUSES, unfinished_notice
 
-from api.services.goals import InMemoryGoalStore, PostgresGoalStore, close_goal, publish_goal
+from api.services.goals import (
+    InMemoryGoalStore,
+    PostgresGoalStore,
+    close_goal,
+    count_continuation,
+    publish_goal,
+    resume_goal,
+)
 from api.services.settings import effective_settings
 from api.turns.outcome import Outcome
 from specifications.interfaces.events import EventType, SessionEvent
@@ -85,9 +92,7 @@ async def check_and_schedule_continuation(ctx: TurnContext) -> bool:
         if goal is None:
             return False
     elif goal.status == GoalStatus.PAUSED:
-        # The platform woke the task: it goes on with what is left of its budgets.
-        goal.status = GoalStatus.ACTIVE
-        await goal_store.update_goal(goal)
+        await resume_goal(goal_store, ctx.session_id, ctx.session.tenant_org_id)
 
     trace = ctx.state.trace
     tokens = (trace.prompt_tokens + trace.completion_tokens) if trace else 0
@@ -106,8 +111,10 @@ async def check_and_schedule_continuation(ctx: TurnContext) -> bool:
         await publish_goal(ctx.req.event_bus, goal)
         return False
 
-    goal.continuation_count += 1
-    await goal_store.update_goal(goal)
+    # Someone may have cancelled the task since: that decides, not what was read above.
+    goal = await count_continuation(goal_store, ctx.session_id, ctx.session.tenant_org_id)
+    if goal is None:
+        return False
     await publish_goal(ctx.req.event_bus, goal)
     ctx.state.is_continuation = True
 

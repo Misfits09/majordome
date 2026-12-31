@@ -120,6 +120,28 @@ test.describe("Schema-driven settings forms", () => {
     await expect(page.getByRole("status").filter({ hasText: "All changes saved" })).toBeVisible();
   });
 
+  test("a redaction pattern keeps its comma, and one that could stall is refused", async ({ page }) => {
+    const patterns = page.getByTestId("settings-field-governance-redaction_patterns");
+    const save = page.getByTestId("settings-save-all");
+    const saved = page.getByRole("status").filter({ hasText: "All changes saved" });
+    await page.goto("/settings/org/governance");
+    await page.getByTestId("settings-advanced-governance").click();
+    await expect(patterns).toBeEnabled();
+    await patterns.fill("EMP\\d{1,3}\nBUILD-\\d+");
+    await save.click();
+    await expect(saved).toBeVisible();
+
+    await page.reload();
+    await page.getByTestId("settings-advanced-governance").click();
+    await expect(patterns).toHaveValue("EMP\\d{1,3}\nBUILD-\\d+");
+    await patterns.fill("(?<=badge )\\d+");
+    await save.click();
+    await expect(page.getByText(/could take unbounded time/).first()).toBeVisible();
+    await patterns.fill("");
+    await save.click();
+    await expect(saved).toBeVisible();
+  });
+
   test("a locked member default is shown as locked on the member's page", async ({ page }) => {
     await page.goto("/settings/org");
     const memberDefault = page.getByTestId("settings-field-user_preferences-suggest_next_questions");

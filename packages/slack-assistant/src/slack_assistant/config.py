@@ -10,6 +10,8 @@ class SlackAssistantSettings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",
+        # `SLACK_USER_TURNS_PER_MINUTE=` in a .env file is the default, not an invalid number.
+        env_ignore_empty=True,
         extra="ignore",
     )
 

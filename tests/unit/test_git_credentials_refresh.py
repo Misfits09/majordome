@@ -14,6 +14,7 @@ from sandbox_driver.fake_driver import FakeSandboxDriver
 
 from specifications.interfaces.sandbox import ExecResult
 from tests.support.git_gateway import capability_in, gateway_writes
+from tests.support.sandbox import running
 
 ORG, USER = "o", "u"
 
@@ -21,7 +22,7 @@ ORG, USER = "o", "u"
 def _driver() -> FakeSandboxDriver:
     driver = FakeSandboxDriver()
     driver.script_command("git config", ExecResult(0, "", "", 0))
-    return driver
+    return running(driver, "sess")
 
 
 def _bundle(token: str | None) -> GitCredentialBundle:

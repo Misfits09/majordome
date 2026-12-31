@@ -20,6 +20,7 @@ from slack_assistant.policy import SlackOrgPolicy
 from slack_bolt.async_app import AsyncApp
 from slack_bolt.authorization import AuthorizeResult
 from slack_bolt.request.async_request import AsyncBoltRequest
+from slack_harness import refused_by_slack
 from slack_sdk.errors import SlackApiError
 from slack_sdk.web.async_client import AsyncWebClient
 from slack_sdk.web.async_slack_response import AsyncSlackResponse
@@ -38,7 +39,8 @@ def payload(name: str, **overrides: Any) -> dict[str, Any]:
 
 
 class SlackApi:
-    """Stands in for Slack's HTTP API: every call succeeds and is remembered.
+    """Stands in for Slack's HTTP API: every call is remembered, and a message or a view over
+    Slack's limits is refused as Slack refuses it.
 
     Bolt hands each listener a copy of the client, so the replacement is installed on the
     ``AsyncWebClient`` class rather than on one instance.
@@ -46,6 +48,7 @@ class SlackApi:
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, dict[str, Any]]] = []
+        self.refused: list[str] = []
         # What ``users.info`` says of someone, and the error a method answers with.
         self.people: dict[str, dict[str, Any]] = {}
         self.errors: dict[str, str] = {}
@@ -60,7 +63,11 @@ class SlackApi:
         channel = str(sent.get("channel") or "C1")
         # A message sent to a person lands in the bot's direct messages with them.
         channel = f"D{channel[1:]}" if channel.startswith("U") else channel
-        if error := self.errors.get(api_method):
+        error = self.errors.get(api_method)
+        if api_method.startswith(("chat.", "views.")) and (why := refused_by_slack(sent)):
+            self.refused.append(why)
+            error = why
+        if error:
             raise SlackApiError(error, {"ok": False, "error": error})
         data: dict[str, Any] = {"ok": True, "ts": f"9{len(self.calls)}.0", "channel": channel}
         if api_method == "users.info":

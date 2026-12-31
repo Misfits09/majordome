@@ -55,7 +55,7 @@ kubectl logs -f deployment/majordome-backend -n majordome
      ```bash
      kubectl describe resourcequota -n agent-sandboxes
      ```
-     Increase `sandbox.quota.pods` or `sandbox.quota.requestsStorage` in your Helm values.
+     The session's error names what is full. Increase `sandbox.quota.pods`, `sandbox.quota.volumes` or `sandbox.quota.requestsStorage` in your Helm values, or delete sessions: each keeps a volume (30Gi by default) until it is deleted or released after 7 idle days.
   3. **StorageClass Provisioning Failure:** Check the PVC status:
      ```bash
      kubectl describe pvc <pvc-name> -n agent-sandboxes
@@ -83,11 +83,9 @@ kubectl logs -f deployment/majordome-backend -n majordome
   permission denied for table sessions
   ```
 * **Root Cause:** Tables were created under the superuser (`postgres`) without granting permissions to the non-superuser application role (`majordome_app`).
-* **Resolution:** Run the following grants as the database administrator:
-  ```sql
-  GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO majordome_app;
-  GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO majordome_app;
-  ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO majordome_app;
+* **Resolution:** Give the role its rights, and check the result, with the script restores use. It takes the name of the database, here `majordome`:
+  ```bash
+  kubectl exec deploy/<release>-backend -c backend -- python scripts/finish_restore.py majordome
   ```
 
 ---
@@ -99,8 +97,9 @@ kubectl logs -f deployment/majordome-backend -n majordome
   ```
 * **Root Cause:** Mismatched Slack tokens.
 * **Resolution:**
-  - Verify that `SLACK_APP_TOKEN` starts with **`xapp-...`** and was generated with the **`connections:write`** scope.
-  - Verify that `SLACK_BOT_TOKEN` starts with **`xoxb-...`** and is installed to the target workspace.
+  - Open the bot in **Settings → Slack**: tokens are kept there, and `SLACK_*_TOKEN` variables are ignored.
+  - The app-level token starts with **`xapp-...`** and needs the **`connections:write`** scope.
+  - The bot token starts with **`xoxb-...`** and comes from the workspace the app is installed in.
 
 ---
 

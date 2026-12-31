@@ -32,7 +32,8 @@ updates:
     ignore:
       - dependency-name: "*"
         update-types: ["version-update:semver-major"]
-  # Actions are followed by major version (`@v4`), so theirs are not left out.
+  # Actions are pinned to a commit, with the version in a comment that Dependabot updates. Their
+  # major versions are not left out.
   - package-ecosystem: github-actions
     directories: ["/", "/.github/actions/*"]
     patterns: ["*"]

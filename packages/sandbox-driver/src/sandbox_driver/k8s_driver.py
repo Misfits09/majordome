@@ -6,7 +6,6 @@ import contextlib
 import dataclasses
 import hashlib
 import inspect
-import json
 import logging
 import os
 import re
@@ -54,7 +53,9 @@ from sandbox_driver.exec_stream import (
     new_marker_nonce,
     sandbox_out_of_memory,
 )
+from sandbox_driver.idle_pause import IdlePauseMixin, latest_use
 from sandbox_driver.image_policy import pull_policy_for
+from sandbox_driver.k8s_api import BoundedApiClient, api_message, creation_error
 from sandbox_driver.k8s_names import (
     SESSION_ID_ANNOTATION,
     SESSION_LABEL,
@@ -65,11 +66,17 @@ from sandbox_driver.k8s_names import (
     object_name,
     shortened_name,
 )
-from sandbox_driver.liveness import without_live
-from sandbox_driver.patcher import apply_unified_diff
 from sandbox_driver.process import K8sProcess, shell_command
 from sandbox_driver.profiles import PROFILES_ENV, PlacementProfile, configured_profiles
 from sandbox_driver.pty import SHELL_LAUNCHER, K8sPty
+from sandbox_driver.replacement import (
+    NETWORK,
+    SPECIFICATION,
+    TOOLS,
+    PendingReplacements,
+    is_in_use,
+    refuse_without_tools,
+)
 from sandbox_driver.session_env import DEFAULT_SANDBOX_CACHE_ENV, SessionEnvMixin
 from sandbox_driver.spec_identity import specification_identity
 from sandbox_driver.tracing import traced_exec
@@ -77,22 +84,20 @@ from sandbox_driver.utils import (
     CLIENT_DEADLINE_MARGIN_SECONDS,
     KILLED_EXIT_CODE,
     SANDBOX_UID,
-    build_list_files_command,
     hit_deadline,
     normalize_workspace_path,
-    parse_list_files_output,
+    parse_storage_bytes,
     sandbox_dropped_capabilities,
     slice_lines,
     wrap_with_deadline,
 )
 from sandbox_driver.volume_copy import VOLUME_COPY_TIMEOUT_SECONDS, copy_script, parse_copy_report
+from sandbox_driver.workspace_ops import WorkspaceOps
 from specifications.interfaces.sandbox import (
     CopiedWorkspace,
     ExecResult,
-    FileStat,
     ProcessChannel,
     PtyChannel,
-    SandboxDriverProtocol,
     SandboxStatus,
     SessionLivenessCheck,
     WorkspaceSnapshot,
@@ -172,15 +177,6 @@ def _is_abandoned(claim: Any) -> bool:
     """The restore that was building this claim did not live to finish."""
     age = datetime.now(UTC) - claim.metadata.creation_timestamp
     return _is_restoring(claim) and age.total_seconds() > RESTORE_ABANDONED_SECONDS
-
-
-def _api_message(err: ApiException) -> str:
-    """What the API server said (``exceeded quota: ...``), or its status line."""
-    try:
-        message = json.loads(err.body or "")["message"]
-    except (ValueError, KeyError, TypeError):
-        message = ""
-    return str(message or err.reason or err.status)[:500]
 
 
 CLUSTER_AUTOSCALER_SAFE_TO_EVICT = "cluster-autoscaler.kubernetes.io/safe-to-evict"
@@ -304,10 +300,27 @@ class _ExecOutput(ExecStreams):
 
 _DEATHS = {
     "memory": "ran out of memory",
+    "disk": "wrote more outside /workspace than its disk limit allows",
     "evicted": "was evicted from its node",
     "deleted": "was deleted",
     "stopped": "stopped",
 }
+
+
+def _changes_of(pod: Any, spec: WorkspaceSpec) -> frozenset[str]:
+    """What the pod was made with that is not what ``spec`` asks for now."""
+    annotations = (pod.metadata.annotations or {}) if pod.metadata else {}
+    # One made without the identity annotation is taken as made to the specification.
+    identity = specification_identity(spec)
+    tools = annotations.get(HARNESS_TOOLS_ANNOTATION, "")
+    changes = {
+        # A pod started before its agent ran a harness lacks the tools.
+        TOOLS: bool(spec.harness_tools) and not tools,
+        NETWORK: annotations.get(NETWORK_ANNOTATION, "") != network_id(spec),
+        SPECIFICATION: tools != spec.harness_tools
+        or annotations.get(SPECIFICATION_ANNOTATION, identity) != identity,
+    }
+    return frozenset(change for change, differs in changes.items() if differs)
 
 
 def _death_in(pod: Any) -> str | None:
@@ -317,17 +330,23 @@ def _death_in(pod: Any) -> str | None:
     status = pod.status
     if status is None:
         return None
+    if status.reason == "Evicted":
+        # The kubelet's words when it is the sandbox's own doing, not its node's.
+        own = re.search(
+            r"exceeds the total limit|exceeded its local eph", str(status.message or "")
+        )
+        return "disk" if own else "evicted"
     for container in status.container_statuses or []:
         terminated = container.state.terminated if container.state else None
         if terminated is not None:
             return "memory" if terminated.reason == "OOMKilled" else "stopped"
-    if status.reason == "Evicted":
-        return "evicted"
     return "stopped" if status.phase in ("Failed", "Succeeded") else None
 
 
-class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshotter):
+class K8sSandboxDriver(SessionEnvMixin, IdlePauseMixin, WorkspaceOps, WorkspaceSnapshotter):
     """Manages ephemeral Kubernetes Pods bound to PersistentVolumeClaims."""
+
+    supports_host_patterns = False
 
     def __init__(
         self,
@@ -365,13 +384,11 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
         self._networking_v1: client.NetworkingV1Api | None = networking_v1_api
 
         # Inactivity lifecycle settings (configured via env or parameters)
-        pause_env = os.getenv("SANDBOX_INACTIVITY_PAUSE_SECONDS")
-        self.inactivity_pause_seconds: float = (
-            float(pause_env) if pause_env is not None else 600.0  # 10m default
+        self.inactivity_pause_seconds: float = float(
+            os.getenv("SANDBOX_INACTIVITY_PAUSE_SECONDS") or 1800
         )
-        cleanup_env = os.getenv("SANDBOX_INACTIVITY_CLEANUP_SECONDS")
-        self.inactivity_cleanup_seconds: float = (
-            float(cleanup_env) if cleanup_env is not None else 0.0  # disabled by default
+        self.inactivity_cleanup_seconds: float = float(
+            os.getenv("SANDBOX_INACTIVITY_CLEANUP_SECONDS") or 0  # disabled by default
         )
 
         # Warmed standby pod pool settings
@@ -416,6 +433,7 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
         # Sandboxes that ended on their own, and what to tell the agent once they are back.
         self._deaths: dict[str, str] = {}
         self._restart_notices: dict[str, str] = {}
+        self._replacements = PendingReplacements()
         self._memory_kills: dict[str, int] = {}
 
     def _lifecycle_lock(self, session_id: str) -> asyncio.Lock:
@@ -426,7 +444,12 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
             raise SandboxNotFoundError(f"The sandbox of session {session_id} was deleted.")
 
     def take_restart_notice(self, session_id: str) -> str | None:
-        return self._restart_notices.pop(session_id, None)
+        return self._restart_notices.pop(session_id, None) or self._replacements.take_notice(
+            session_id
+        )
+
+    def pending_changes(self, session_id: str) -> frozenset[str]:
+        return self._replacements.changes(session_id)
 
     def hold_awake(self, session_id: str, seconds: float, reason: str = "process") -> None:
         if seconds <= 0:
@@ -473,7 +496,7 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
                         await config.load_kube_config()
                     except Exception as err:
                         logger.warning("Failed loading Kubernetes config: %s", err)
-                self._core_v1 = client.CoreV1Api()
+                self._core_v1 = client.CoreV1Api(api_client=BoundedApiClient())
 
             if self._ws_core_v1 is None:
                 api_client = getattr(self._core_v1, "api_client", None)
@@ -526,6 +549,28 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
         # Policies add up: what an earlier release's opened would stay open.
         await self._delete_earlier_policy(networking, spec.session_id)
         return aliases
+
+    async def _apply_network_in_place(self, core_v1: Any, spec: WorkspaceSpec, pod: str) -> None:
+        """Bring a running pod under its present rules. Its host entries cannot change: a listed
+        host whose address moved since is out of reach until the pod is replaced."""
+        restricted = is_restricted(spec)
+        if restricted:
+            # Before the label that takes the pod out of the namespace's open policy.
+            await self._apply_egress_policy(spec)
+        marks = {
+            "labels": {EGRESS_LABEL: EGRESS_RESTRICTED if restricted else None},
+            "annotations": {NETWORK_ANNOTATION: network_id(spec) if restricted else None},
+        }
+        try:
+            await core_v1.patch_namespaced_pod(
+                name=pod, namespace=self.namespace, body={"metadata": marks}
+            )
+        except ApiException as err:
+            raise SandboxError(
+                f"The sandbox's new network rules could not be applied: {api_message(err)}"
+            ) from err
+        if not restricted:
+            await self._delete_egress_policy(spec.session_id)
 
     async def _delete_earlier_policy(self, networking: Any, session_id: str) -> None:
         """Delete the session's policy under the shortened name, unless it is another one's."""
@@ -598,7 +643,7 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
         except ApiException as err:
             if err.status == 404:
                 return name
-            raise SandboxError(f"Failed looking for pod {earlier}: {_api_message(err)}") from err
+            raise SandboxError(f"Failed looking for pod {earlier}: {api_message(err)}") from err
         return earlier if belongs_to(pod, session_id) else name
 
     def _pod_security_context(self, spec: WorkspaceSpec) -> client.V1PodSecurityContext | None:
@@ -708,7 +753,7 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
             )
         except ApiException as err:
             if err.status != 409:
-                raise SandboxError(f"Failed creating PVC {pvc_name}: {err}") from err
+                raise creation_error(f"PVC {pvc_name}", err) from err
 
     async def _sign_claim(self, core_v1: Any, claim: Any, session_id: str) -> None:
         """Write the session's id on a claim an earlier release made without it."""
@@ -813,6 +858,8 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
             await self._ensure_claim(spec)
             pod_name = await self._pod_name_of(session_id)
             waits = await self._create_pod_if_needed(core_v1, spec, pod_name)
+            # Under the lock: a sweep about to pause this sandbox sees that it is wanted.
+            self.record_activity(session_id)
         if waits:
             self._refuse_deleted(session_id, deletions)
             await self._await_start(core_v1, pod_name, session_id)
@@ -841,20 +888,15 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
                 and existing_pod.metadata.deletion_timestamp is not None
             )
 
-            annotations = (existing_pod.metadata.annotations or {}) if existing_pod.metadata else {}
-            # A pod started before its agent ran a harness lacks the tools: recreate it (the PVC,
-            # and so the workspace, stays).
-            tools_match = annotations.get(HARNESS_TOOLS_ANNOTATION, "") == spec.harness_tools
-            # A pod keeps the network policy it was started with: a changed one needs a new pod.
-            network_match = annotations.get(NETWORK_ANNOTATION, "") == network_id(spec)
-            # One made without the identity annotation is taken as made to the specification.
-            identity = specification_identity(spec)
-            as_specified = annotations.get(SPECIFICATION_ANNOTATION, identity) == identity
-            current = tools_match and network_match and as_specified
-            if phase == "Running" and not is_evicted and not is_terminating and current:
-                if existing_pod.spec and existing_pod.spec.node_name:
-                    self._node_affinity_cache[session_id] = existing_pod.spec.node_name
-                return False
+            changed = _changes_of(existing_pod, spec)
+            current = not changed
+            if phase == "Running" and not is_evicted and not is_terminating:
+                if current:
+                    self._replacements.settle(session_id)
+                if current or await self._is_kept(core_v1, spec, pod_name, changed):
+                    if existing_pod.spec and existing_pod.spec.node_name:
+                        self._node_affinity_cache[session_id] = existing_pod.spec.node_name
+                    return False
             if phase == "Pending" and not is_terminating and current:
                 # An earlier start ran out of time while the pod waited for a node or its image:
                 # keep waiting on it, since recreating it would start scheduling over.
@@ -891,6 +933,7 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
             pod_manifest.spec.host_aliases = aliases
 
         self._memory_kills.pop(session_id, None)
+        self._replacements.settle(session_id)
         try:
             await core_v1.create_namespaced_pod(
                 namespace=self.namespace,
@@ -898,7 +941,22 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
             )
         except ApiException as err:
             if err.status != 409:
-                raise SandboxError(f"Failed creating Pod {pod_name}: {err}") from err
+                raise creation_error(f"Pod {pod_name}", err) from err
+        return True
+
+    async def _is_kept(
+        self, core_v1: Any, spec: WorkspaceSpec, pod_name: str, changed: frozenset[str]
+    ) -> bool:
+        """Whether a running pod made otherwise stays for now, because something runs in it. Its
+        network then follows the present rules all the same."""
+        if not await is_in_use(self._file_runner(spec.session_id, is_activity=False)):
+            return False
+        if NETWORK in changed:
+            await self._apply_network_in_place(core_v1, spec, pod_name)
+        refuse_without_tools(changed)
+        self._replacements.postpone(
+            spec.session_id, specification_identity(spec), changed - {NETWORK}
+        )
         return True
 
     async def _preferred_node(self, core_v1: client.CoreV1Api, session_id: str) -> str | None:
@@ -1220,7 +1278,7 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
                     if err.status != 409:
                         raise SandboxError(
                             f"{unchanged}: the cluster refused the volume the restored copy is "
-                            f"built in ({_api_message(err)}). A restore needs room for one more "
+                            f"built in ({api_message(err)}). A restore needs room for one more "
                             "volume in the sandbox namespace's quota."
                         ) from err
             elif holder.metadata.deletion_timestamp is None:
@@ -1304,7 +1362,7 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
         except ApiException as err:
             if err.status != 404:
                 logger.warning("Could not delete the volume claim %s: %s", name, err)
-                return _api_message(err)
+                return api_message(err)
         return ""
 
     def _restore_spec(self, session_id: str, claim: Any) -> WorkspaceSpec:
@@ -1459,6 +1517,7 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
         them may still be there, once the rest is deleted: the caller is to try again."""
         # Counted before the lock: a start waiting for it must see that it was overtaken.
         self._deletions[session_id] = self._deletions.get(session_id, 0) + 1
+        self._replacements.settle(session_id)
         async with self._lifecycle_lock(session_id):
             core_v1, _ = await self._ensure_clients()
             failed: list[str] = []
@@ -1471,13 +1530,13 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
                     )
                 except ApiException as err:
                     if err.status != 404:
-                        failed.append(f"pod {pod_name}: {_api_message(err)}")
+                        failed.append(f"pod {pod_name}: {api_message(err)}")
 
             names = {self._pvc_name(session_id)}
             try:
                 names.update(c.metadata.name for c in await self._claims(core_v1, session_id))
             except ApiException as err:
-                failed.append(f"listing its volumes: {_api_message(err)}")
+                failed.append(f"listing its volumes: {api_message(err)}")
             for name in sorted(names):
                 if problem := await self._delete_claim(core_v1, name):
                     failed.append(f"volume {name}: {problem}")
@@ -1871,44 +1930,6 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
             overwrite=overwrite,
         )
 
-    async def list_files(
-        self,
-        session_id: str,
-        directory: str = "/workspace",
-        max_depth: int = 3,
-    ) -> list[FileStat]:
-        """List files and directories recursively up to max_depth."""
-        target_dir = normalize_workspace_path(directory)
-        cmd = build_list_files_command(target_dir, max_depth)
-        res = await self.exec_command(session_id, cmd)
-        if res.exit_code != 0:
-            raise SandboxExecutionError(f"Failed to list directory {directory}: {res.stderr}")
-
-        try:
-            return parse_list_files_output(res.stdout)
-        except ValueError as err:
-            raise SandboxFilesystemError(f"Failed parsing file listing: {err}") from err
-
-    async def apply_patch(
-        self,
-        session_id: str,
-        path: str,
-        patch_content: str,
-    ) -> bool:
-        """Apply unified diff patch directly to a file in the workspace."""
-        target_path = normalize_workspace_path(path)
-        try:
-            current_content = await self.read_file(session_id, target_path)
-        except (FileNotFoundError, SandboxError):
-            return False
-
-        clean, patched_content = apply_unified_diff(current_content, patch_content)
-        if not clean:
-            return False
-
-        await self.write_file(session_id, target_path, patched_content, overwrite=True)
-        return True
-
     def _dynamic_env(self, session_id: str, env: dict[str, str] | None) -> dict[str, str]:
         """The session's variables the pod spec does not already hold (the cache defaults)."""
         merged = self.merged_env(session_id, env)
@@ -2155,6 +2176,12 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
             pass
         return False
 
+    async def _is_used_elsewhere(self, session_id: str) -> bool:
+        return await self._pod_is_cluster_protected(session_id, time.time())
+
+    def _not_sessions(self, known: Collection[str]) -> set[str]:
+        return _cut_ids(known)
+
     async def pause_inactive_sandboxes(
         self,
         threshold_seconds: float | None = None,
@@ -2168,11 +2195,7 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
         now = time.time()
         paused: list[str] = []
 
-        activity = dict(self._last_activity)
-        if session_idleness:
-            for s_id, t_stamp in session_idleness.items():
-                if s_id not in activity or t_stamp > activity[s_id]:
-                    activity[s_id] = t_stamp
+        activity = latest_use(self._last_activity, session_idleness)
 
         for session_id in _cut_ids({*activity, *(active_sessions or ())}):
             activity.pop(session_id, None)
@@ -2195,53 +2218,9 @@ class K8sSandboxDriver(SessionEnvMixin, SandboxDriverProtocol, WorkspaceSnapshot
                         now - last_time,
                         threshold,
                     )
-                    await self._before_idle_pause(session_id)
-                    await self.hibernate_sandbox(session_id)
-                    paused.append(session_id)
+                    if await self._pause_if_idle(session_id, last_time):
+                        paused.append(session_id)
         return paused
-
-    async def cleanup_inactive_sandboxes(
-        self,
-        threshold_seconds: float | None = None,
-        is_live: SessionLivenessCheck | None = None,
-    ) -> list[str]:
-        """Purge hibernated workspaces of sessions that no longer exist.
-
-        Disabled unless a positive threshold is configured: the workspace is the session's
-        working copy, so it is removed with the session, not on a timer. ``is_live`` guards the
-        timer path against destroying work a user can still resume.
-        """
-        threshold = (
-            threshold_seconds if threshold_seconds is not None else self.inactivity_cleanup_seconds
-        )
-        if threshold <= 0:
-            return []
-        now = time.time()
-        cleaned: list[str] = []
-        cut = _cut_ids(self._last_activity)
-        idle = {
-            session_id: since
-            for session_id, since in self._last_activity.items()
-            if now - since >= threshold and session_id not in cut
-        }
-
-        for session_id, last_time in (await without_live(idle, is_live)).items():
-            status = await self.get_status(session_id)
-            if status in (SandboxStatus.HIBERNATED, SandboxStatus.ERROR):
-                logger.info(
-                    "Purging orphaned sandbox workspace %s (idle %.1fs, threshold %.1fs)",
-                    session_id,
-                    now - last_time,
-                    threshold,
-                )
-                try:
-                    await self.destroy_workspace(session_id)
-                except Exception as err:
-                    logger.warning("Orphaned workspace %s is still there: %s", session_id, err)
-                    continue
-                cleaned.append(session_id)
-                self._last_activity.pop(session_id, None)
-        return cleaned
 
     async def reconcile_inactivity(
         self,
@@ -2276,10 +2255,27 @@ def _sizing(
         "cpu": os.getenv("SANDBOX_CPU_REQUEST", "50m"),
         "memory": os.getenv("SANDBOX_MEMORY_REQUEST", "128Mi"),
     }
+    sized_by_profile = False
     if profile is not None:
         limits.update(profile.limits)
         requests.update(profile.requests)
+        sized_by_profile = "ephemeral-storage" in {*profile.limits, *profile.requests}
+    if not sized_by_profile:
+        _bound_node_disk(limits, requests)
     return limits, requests
+
+
+def _bound_node_disk(limits: dict[str, str], requests: dict[str, str]) -> None:
+    """What a build writes outside /workspace is on the node's own disk, which it shares with every
+    other sandbox there: past the limit this one is evicted, instead of all of them."""
+    limit = os.getenv("SANDBOX_EPHEMERAL_STORAGE_LIMIT", "10Gi").strip()
+    request = os.getenv("SANDBOX_EPHEMERAL_STORAGE_REQUEST", "512Mi").strip()
+    if limit not in ("", "0"):
+        limits["ephemeral-storage"] = limit
+    # The cluster refuses a pod that asks for more than its limit.
+    over = (parse_storage_bytes(request) or 0) > (parse_storage_bytes(limit) or 0) > 0
+    if request not in ("", "0") and not over:
+        requests["ephemeral-storage"] = request
 
 
 def _tolerations(profile: PlacementProfile | None) -> list[client.V1Toleration] | None:
@@ -2295,25 +2291,6 @@ def _tolerations(profile: PlacementProfile | None) -> list[client.V1Toleration] 
         )
         for t in profile.tolerations
     ]
-
-
-_STORAGE_UNITS = {
-    "Ki": 1024,
-    "Mi": 1024**2,
-    "Gi": 1024**3,
-    "Ti": 1024**4,
-    "K": 1000,
-    "M": 1000**2,
-    "G": 1000**3,
-}
-
-
-def parse_storage_bytes(quantity: str) -> int | None:
-    """``"20Gi"`` -> bytes; None for an empty or unknown quantity."""
-    match = re.match(r"^(\d+)([KMGT]i?)?$", quantity.strip())
-    if not match:
-        return None
-    return int(match.group(1)) * _STORAGE_UNITS.get(match.group(2) or "", 1)
 
 
 # External-harness tools: copied from their image into an emptyDir by an init container (it works

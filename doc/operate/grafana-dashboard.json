@@ -206,7 +206,11 @@
       "targets": [
         { "refId": "A", "expr": "sum by (scope) (rate(majordome_quota_rejections_total[5m]))", "legendFormat": "{{scope}}" }
       ]
-    }
+    },
+    {"id": 11, "type": "timeseries", "title": "Turns per minute by outcome", "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"}, "gridPos": {"h": 8, "w": 12, "x": 0, "y": 30}, "fieldConfig": {"defaults": {"unit": "ops", "custom": {"drawStyle": "line", "lineWidth": 1, "fillOpacity": 10, "stacking": {"mode": "normal"}}}, "overrides": []}, "targets": [{"refId": "A", "expr": "sum by (outcome) (rate(majordome_turns_total[10m])) * 60", "legendFormat": "{{outcome}}"}]},
+    {"id": 12, "type": "timeseries", "title": "Failed model calls per minute by reason", "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"}, "gridPos": {"h": 8, "w": 12, "x": 12, "y": 30}, "fieldConfig": {"defaults": {"unit": "ops", "custom": {"drawStyle": "line", "lineWidth": 1, "fillOpacity": 10, "stacking": {"mode": "normal"}}}, "overrides": []}, "targets": [{"refId": "A", "expr": "sum by (model, reason) (rate(majordome_model_failures_total[10m])) * 60", "legendFormat": "{{model}} {{reason}}"}]},
+    {"id": 13, "type": "timeseries", "title": "HTTP answers per second by class", "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"}, "gridPos": {"h": 8, "w": 12, "x": 0, "y": 38}, "fieldConfig": {"defaults": {"unit": "ops", "custom": {"drawStyle": "line", "lineWidth": 1, "fillOpacity": 10, "stacking": {"mode": "normal"}}}, "overrides": []}, "targets": [{"refId": "A", "expr": "sum by (code) (rate(majordome_http_requests_total[5m]))", "legendFormat": "{{code}}"}]},
+    {"id": 14, "type": "timeseries", "title": "Sandboxes that could not start, per minute", "datasource": {"type": "prometheus", "uid": "${DS_PROMETHEUS}"}, "gridPos": {"h": 8, "w": 12, "x": 12, "y": 38}, "fieldConfig": {"defaults": {"unit": "ops", "custom": {"drawStyle": "line", "lineWidth": 1, "fillOpacity": 10, "stacking": {"mode": "normal"}}}, "overrides": []}, "targets": [{"refId": "A", "expr": "sum by (error) (rate(majordome_sandbox_failures_total[10m])) * 60", "legendFormat": "{{error}}"}]}
   ],
   "refresh": "30s",
   "schemaVersion": 39,

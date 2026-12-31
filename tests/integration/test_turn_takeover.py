@@ -6,10 +6,12 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import AsyncIterator
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from agent_core.turn_context import is_context_note
+from api.bootstrap import background
 from api.bootstrap.background import _wake_for_waits, take_over_lost_turns
 from api.db.models import SessionQueuedMessageModel, TurnTraceModel
 from api.db.store import TurnTraceStore
@@ -37,6 +39,7 @@ from api.turns.tasks import start_queued_turns
 from sqlalchemy import select, update
 
 from specifications.interfaces.agent import TurnOverlay
+from specifications.interfaces.session import SessionRecord
 from tests.support.replicas import (
     ADMIN_DB_URL,
     TEST_DB_URL,
@@ -577,6 +580,52 @@ async def test_a_draining_replica_starts_nothing_and_the_next_one_runs_it_all(
         await deployment.ended(3)
     said = "\n".join(await deployment.said("user"))
     assert "Then the notes" in said and "A pull request was merged." in said
+
+
+async def test_the_next_start_runs_what_a_dead_replica_kept_and_leaves_a_busy_session_alone(
+    deployment: Deployment, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    deployment.model = Model(SLOW)
+    busy = f"{deployment.session_id}_busy"
+    await deployment.store.create_session(
+        SessionRecord(
+            session_id=busy,
+            tenant_org_id=deployment.org,
+            tenant_user_id=f"user_{deployment.org}",
+            title="Busy",
+        )
+    )
+    other, starting = Replica(deployment, "c"), Replica(deployment, "b")
+    assert deployment.db is not None and deployment.admin is not None
+    store = QueuedMessageStore(deployment.db)
+    with other.acting():
+        running = await other.send("Apply it", session_id=busy)
+        await asyncio.wait_for(deployment.driver.running.wait(), 5)
+        # Kept a while ago: by a replica that died with no turn running, and behind the running one.
+        for session_id, text in ((deployment.session_id, "Do it"), (busy, "Then this")):
+            await store.add(deployment.org, session_id, "", text, "queue", f"user_{deployment.org}")
+    async with deployment.admin.session() as session:
+        await session.execute(
+            update(SessionQueuedMessageModel)
+            .where(SessionQueuedMessageModel.status == "pending")
+            .values(created_at=(int(time.time()) - 3600) * 1000)
+        )
+
+    monkeypatch.setattr(background, "QUEUED_SWEEP_SECONDS", 0.05)
+    services = background.BackgroundServices(starting.app, SimpleNamespace())  # type: ignore[arg-type]
+    with starting.acting():
+        services._start_queued_messages_sweeper(deployment.admin)
+        try:
+            await deployment.ended(1)
+            await asyncio.sleep(0.3)  # several more rounds
+            assert await deployment.said("user") == ["Do it"]
+            waiting = await store.pending(deployment.org, busy)
+            assert [m.content for m in waiting] == ["Then this"], "left to the running turn"
+            assert not running.done()
+        finally:
+            await services.stop()
+    deployment.driver.release.set()
+    await asyncio.wait_for(running, 10)
 
 
 async def test_a_turn_cut_while_it_prepared_leaves_no_trace_to_resume(

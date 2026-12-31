@@ -28,8 +28,10 @@ from api.services.github_watches import (
     next_step_hint,
     pushed_head,
 )
+from api.services.metrics import session_locks_of
 from api.services.mission_owner import member_may_write
 from api.services.outside_text import outside_block
+from api.services.pull_request_results import note_repo_event
 from api.services.queued_messages import turn_running
 from api.services.settings import effective_settings
 from api.services.waits import SessionWait
@@ -80,7 +82,11 @@ async def deliver_repo_event(app: FastAPI, org_id: str, event: RepoEvent) -> Del
     everything finished or something failed, not once per workflow.
     """
     state = app.state
-    store = GithubWatchStore(getattr(state, "db_manager", None))
+    db_mgr = getattr(state, "db_manager", None)
+    await note_repo_event(db_mgr, org_id, event)
+    if event.kind == "pull_request.reopened":
+        return Delivered()  # changes what is counted, and is no news to a session
+    store = GithubWatchStore(db_mgr)
     token = current_tenant_org_id.set(org_id)
     try:
         watches = await store.matching(org_id, event.repo_full_name, event.pr_numbers, event.branch)
@@ -298,7 +304,7 @@ def _overall(verdict: CiVerdict, sha: str) -> str:
 
 async def _is_busy(state: Any, watch: GithubWatch) -> bool:
     """Whether a turn of the session runs, on this replica or another."""
-    locks = getattr(state, "session_write_locks", None)
+    locks = session_locks_of(state)
     if locks is not None and locks.is_locked(watch.session_id):
         return True
     return await turn_running(

@@ -30,6 +30,9 @@ spec:
         app.kubernetes.io/component: mcp-runner
     spec:
       automountServiceAccountToken: false
+      {{- with include "majordome.placement" (dict "root" $ "of" $.Values.mcpRunner) }}
+      {{- . | indent 6 }}
+      {{- end }}
       # Servers are killed with their connection; a short grace period is enough.
       terminationGracePeriodSeconds: 15
       securityContext:
@@ -93,6 +96,9 @@ spec:
               subPath: isolated
             - name: scratch
               mountPath: /tmp
+            {{- with $.Values.mcpRunner.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
       volumes:
         - name: cache
           {{- if $.Values.mcpRunner.persistence.enabled }}
@@ -107,5 +113,8 @@ spec:
           {{- end }}
         - name: scratch
           emptyDir: {}
+        {{- with $.Values.mcpRunner.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
 {{- end }}
 {{- end }}

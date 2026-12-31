@@ -31,6 +31,10 @@ class _Session:
     async def flush(self) -> None:
         return None
 
+    async def scalar(self, statement: Any) -> None:
+        """No group gives anything and nobody is provisioned."""
+        return None
+
 
 class _Db:
     session_factory = True

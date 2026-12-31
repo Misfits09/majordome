@@ -263,7 +263,6 @@ test.describe("Attachment upload", () => {
     await page.getByTestId("instruction-input").fill("read this file");
     await page.getByTestId("ignite-button").click();
     await expect(page.getByTestId("flight-log-stream")).toContainText("read this file");
-    await expect(page.getByTestId("fork-from-here").last()).toBeVisible();
 
     const opens = async () => {
       const download = page.waitForEvent("download");
@@ -277,6 +276,7 @@ test.describe("Attachment upload", () => {
     await page.reload();
     await opens();
 
+    await expect(page.getByTestId("fork-from-here")).toHaveCount(2);
     await page.getByTestId("fork-from-here").last().click();
     await expect(page).not.toHaveURL(new RegExp(sessionId));
     await expect(page.getByTestId("user-message").filter({ hasText: "read this file" })).toBeVisible();

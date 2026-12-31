@@ -48,7 +48,7 @@ Open the right-hand panel for the session's inspector:
 | **Changes** | The agent's proposed edits as diffs; apply a single file or all of them. |
 | **Files** | The sandbox's files; open, read and edit them yourself. |
 | **Processes** | Servers, watchers and long builds the agent started in the background: state, log tail, **Stop**, and an **Open** button for a server's port. |
-| **Preview** | An app running in the sandbox, in a sandboxed frame. Open a port yourself or from the Processes tab. It takes write access to the session, and its link stops working when you lose that access. |
+| **Preview** | An app running in the sandbox, in a sandboxed frame. It does not carry WebSockets, so live reload does not work there: use the reload button after a change. Open a port yourself or from the Processes tab. It takes write access to the session, and its link stops working when you lose that access. |
 | **Shell** | An interactive terminal in the same sandbox (when your organization allows it). |
 
 The header has two more: the **Turn Inspector** (every turn's tools, files, approvals and tokens) and the **Memory inspector** (what the agent remembered about you and your projects, which you can forget, and the organization memories waiting for an administrator's approval).

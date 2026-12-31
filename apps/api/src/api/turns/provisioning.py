@@ -1,7 +1,7 @@
 """Bringing a session's sandbox up (always blank) and running a cloned repository's setup."""
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from typing import Any
 
@@ -25,6 +25,7 @@ from api.services.sandbox_network import (
     specification_fingerprint,
 )
 from api.services.sandbox_quota import enforce_running_sandbox_quota
+from api.services.session_env import APPLIED_TYPE_KEY
 from api.services.session_files import materialise_session_files, turn_session_file_store
 from api.services.session_support import _repo_slug
 from api.services.settings import (
@@ -105,6 +106,47 @@ async def _start_sandbox_or_report(
         raise
 
 
+def _in_effect(applied: dict[str, Any], pending: frozenset[str]) -> dict[str, Any]:
+    """What to record as applied: what still waits is not, so that it is tried again."""
+    waiting: set[str] = set()
+    if "network" in pending:
+        waiting |= {APPLIED_NETWORK_KEY}
+    if "specification" in pending:
+        waiting |= {APPLIED_SPECIFICATION_KEY, APPLIED_TYPE_KEY}
+    return {key: value for key, value in applied.items() if key not in waiting}
+
+
+async def _is_kept_in_use(
+    driver: SandboxDriverProtocol,
+    event_bus: EventBusProtocol,
+    store: SessionStoreProtocol,
+    spec: WorkspaceSpec,
+    applied: dict[str, Any],
+) -> bool:
+    """Start the sandbox to ``spec``; True when the running one stays as it is for now, because
+    something runs in it. It is set up already."""
+    await driver.ensure_workspace(spec)
+    await _start_sandbox_or_report(driver, event_bus, spec.session_id)
+    pending = driver.pending_changes(spec.session_id)
+    if pending and (in_effect := _in_effect(applied, pending)):
+        await store.mutate_session(spec.session_id, spec.tenant_org_id, _with_metadata(in_effect))
+    return bool(pending)
+
+
+async def _say_ready(event_bus: EventBusProtocol, session_id: str) -> None:
+    await event_bus.publish(
+        SessionEvent(
+            session_id=session_id,
+            event_type=EventType.STATUS_CHANGED,
+            payload={
+                "status": "ready",
+                "sandbox_status": "running",
+                "message": "Sandbox workspace initialized.",
+            },
+        )
+    )
+
+
 async def provision_session_sandbox(
     *,
     store: SessionStoreProtocol,
@@ -127,6 +169,9 @@ async def provision_session_sandbox(
     A subagent's own sandbox has no session record: it runs under the rules (network, image,
     owner) of its parent's, never under the ones a record without any choice would give.
 
+    One in which something runs is kept until nothing does (``driver.pending_changes``): what
+    waits is not recorded as applied, and is tried again.
+
     A running sandbox is left alone, except when its network rules changed, or, with
     ``check_specification``, when it is not what the session now asks for (image, limits, the
     harness tools and their vendor's hosts). A turn checks that once, before its first use, so a
@@ -147,12 +192,12 @@ async def provision_session_sandbox(
     # The stored status can be stale (the idle reaper hibernates sandboxes), so
     # trust the driver, not the record. A sandbox provisioned under another network
     # policy (or before one was recorded) goes through the driver again, which replaces it.
-    running = bool(
+    alive = bool(
         s_rec
         and s_rec.sandbox_status == SandboxStatus.RUNNING
-        and metadata.get(APPLIED_NETWORK_KEY) == network
         and await driver.get_status(session_id) == SandboxStatus.RUNNING
     )
+    running = alive and metadata.get(APPLIED_NETWORK_KEY) == network
     if running and not check_specification:
         return set()
     t_user, t_org = ruled_by.tenant_user_id, ruled_by.tenant_org_id
@@ -174,8 +219,22 @@ async def provision_session_sandbox(
     # A sandbox that only has the harness tools on top of what is asked is kept: an unused
     # read-only mount is no reason to end what runs in it.
     also_kept = specification_fingerprint(replace(spec, harness_tools=HARNESS_TOOLS_IMAGE))
+    applied_type = sandbox_type.id if sandbox_type else ""
     if running and metadata.get(APPLIED_SPECIFICATION_KEY) in (specification, also_kept):
+        if s_rec and metadata.get(APPLIED_TYPE_KEY) != applied_type:
+            await store.mutate_session(
+                session_id, t_org, _with_metadata({APPLIED_TYPE_KEY: applied_type})
+            )
         return set()
+    applied = {
+        APPLIED_NETWORK_KEY: network,
+        APPLIED_SPECIFICATION_KEY: specification,
+        APPLIED_TYPE_KEY: applied_type,
+    }
+    # One known to wait is looked at again without a word: this comes before every tool call.
+    if alive and driver.pending_changes(session_id):
+        if await _is_kept_in_use(driver, event_bus, store, spec, applied):
+            return set()
     # Transports surface this as their "working" indicator (Slack status loader).
     await event_bus.publish(
         SessionEvent(
@@ -203,8 +262,9 @@ async def provision_session_sandbox(
         session_id=session_id,
         limit=int(sandbox_cfg.get("max_running_sandboxes") or 0),
     )
-    await driver.ensure_workspace(spec)
-    await _start_sandbox_or_report(driver, event_bus, session_id)
+    if await _is_kept_in_use(driver, event_bus, store, spec, applied) and alive:
+        await _say_ready(event_bus, session_id)
+        return set()
     if await store.get_session(ruled_by.session_id, include_history=False) is None:
         await driver.destroy_workspace(session_id)
         raise SandboxError("The session this sandbox works for was deleted.")
@@ -225,8 +285,7 @@ async def provision_session_sandbox(
             record.sandbox_status = SandboxStatus.RUNNING
             record.metadata = {
                 **(record.metadata or {}),
-                APPLIED_NETWORK_KEY: network,
-                APPLIED_SPECIFICATION_KEY: specification,
+                **_in_effect(applied, driver.pending_changes(session_id)),
             }
 
         await store.mutate_session(session_id, s_rec.tenant_org_id, mark_running)
@@ -234,17 +293,7 @@ async def provision_session_sandbox(
             await turn_session_file_store(db_mgr, t_org), driver, session_id, t_org
         )
         unrestored = await restore_working_memory(driver, session_id, s_rec.metadata)
-    await event_bus.publish(
-        SessionEvent(
-            session_id=session_id,
-            event_type=EventType.STATUS_CHANGED,
-            payload={
-                "status": "ready",
-                "sandbox_status": "running",
-                "message": "Sandbox workspace initialized.",
-            },
-        )
-    )
+    await _say_ready(event_bus, session_id)
     return unrestored
 
 
@@ -286,6 +335,13 @@ def _resources(sandbox_type: SandboxEntry | None, sandbox_cfg: dict[str, Any]) -
         or str(sandbox_cfg.get("disk_size") or "")
         or ResourceLimits().disk_size,
     )
+
+
+def _with_metadata(values: dict[str, Any]) -> Callable[[SessionRecord], None]:
+    def record(session: SessionRecord) -> None:
+        session.metadata = {**_session_metadata(session), **values}
+
+    return record
 
 
 async def _sandbox_choice(

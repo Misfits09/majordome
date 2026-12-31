@@ -4,7 +4,7 @@ Autonomous ReAct Agent Engine, Code Editor, and Two-Tier Tool Server for the Maj
 
 ## Overview
 
-This package implements the core agent execution layer as defined in `specifications/03_AGENT_ENGINE_AND_TOOLS.md` and `specifications/interfaces/agent.py`.
+This package implements the core agent execution layer as defined in `specifications/interfaces/agent.py`.
 
 ### Components
 

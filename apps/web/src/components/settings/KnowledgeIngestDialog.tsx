@@ -8,8 +8,9 @@ interface KnowledgeIngestDialogProps {
   kbId: string;
   kbName: string;
   onClose: () => void;
-  /** Called with the stored document's title (or how many were imported) and chunk count. */
-  onIngested: (title: string, chunks: number) => void;
+  /** Called with the stored document's title (or how many were imported), its chunk count and
+   * what of the source was left out. */
+  onIngested: (title: string, chunks: number, notices: string[]) => void;
 }
 
 type Source = "text" | "url" | "site" | "pdf" | "repository";
@@ -72,9 +73,9 @@ export const KnowledgeIngestDialog: React.FC<KnowledgeIngestDialogProps> = ({ kb
       if (!res.ok) throw new Error(typeof body.detail === "string" ? body.detail : "Nothing was added.");
       if (Array.isArray(body.documents)) {
         const chunks = body.documents.reduce((sum: number, d: { chunk_count?: number }) => sum + Number(d.chunk_count ?? 0), 0);
-        onIngested(`${body.documents.length} document${body.documents.length === 1 ? "" : "s"}`, chunks);
+        onIngested(`${body.documents.length} document${body.documents.length === 1 ? "" : "s"}`, chunks, Array.isArray(body.notices) ? body.notices.map(String) : []);
       } else {
-        onIngested(String(body.title ?? title), Number(body.chunk_count ?? 1));
+        onIngested(String(body.title ?? title), Number(body.chunk_count ?? 1), []);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Nothing was added.");

@@ -9,6 +9,7 @@ for the member whose turn needs them.
 from __future__ import annotations
 
 import time
+from copy import deepcopy
 from typing import Any
 
 from sqlalchemy import delete, select
@@ -42,7 +43,7 @@ class McpMemberTokenStore:
     async def get(self, org_id: str, server_id: str, user_id: str) -> dict[str, Any] | None:
         if self._db is None:
             found = self._memory.get((org_id, server_id, user_id))
-            return dict(found) if found else None
+            return deepcopy(found) if found else None
         async with self._db.session(tenant_org_id=org_id) as session:
             row = (
                 await session.execute(
@@ -66,7 +67,7 @@ class McpMemberTokenStore:
 
     async def put(self, org_id: str, server_id: str, user_id: str, tokens: dict[str, Any]) -> None:
         if self._db is None:
-            self._memory[(org_id, server_id, user_id)] = dict(tokens)
+            self._memory[(org_id, server_id, user_id)] = deepcopy(tokens)
             return
         async with self._db.session(tenant_org_id=org_id) as session:
             row = (
@@ -107,7 +108,7 @@ class McpMemberTokenStore:
         """Every member's tokens for a server, to revoke them before they are forgotten."""
         if self._db is None:
             return [
-                dict(tokens)
+                deepcopy(tokens)
                 for (org, server, _), tokens in self._memory.items()
                 if org == org_id and server == server_id
             ]

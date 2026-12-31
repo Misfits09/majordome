@@ -396,6 +396,9 @@ class KnowledgeImportRequest(BaseModel):
 
 class KnowledgeImportResponse(BaseModel):
     documents: list[KnowledgeDocumentResponse]
+    notices: list[str] = Field(
+        default_factory=list, description="What of the source was left out, for the person."
+    )
 
 
 async def _imported(
@@ -406,7 +409,7 @@ async def _imported(
     if req.kind == "site":
         return await import_site(req.url, req.max_pages)
     if req.kind == "pdf":
-        return [pdf_from_base64(req.content_base64, req.title)]
+        return [await pdf_from_base64(req.content_base64, req.title)]
     engine = getattr(request.app.state, "git_engine", None)
     bundle = await resolve_session_git_credentials(
         user_id=user_id,
@@ -452,7 +455,9 @@ async def import_knowledge(
             )
             for document, vectors in zip(documents, embedded, strict=True)
         ]  # fmt: skip
-    return KnowledgeImportResponse(documents=created)
+    return KnowledgeImportResponse(
+        documents=created, notices=[d.notice for d in documents if d.notice]
+    )
 
 
 @router.post("/knowledge/bases/{kb_id}/query", response_model=KnowledgeQueryResponse)

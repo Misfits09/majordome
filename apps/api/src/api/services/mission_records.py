@@ -12,6 +12,7 @@ from sqlalchemy import delete, func, or_, select, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db.models import MissionDeliveryModel, MissionRunModel
+from specifications.interfaces.agent import ReviewBase
 from specifications.interfaces.automation import OPEN_RUN_STATUSES, MissionRun
 
 # The session metadata a mission run reads and writes.
@@ -44,6 +45,16 @@ MAX_RUN_ERROR_CHARS = 2000
 def forge_writes_of(metadata: Any) -> bool:
     """Whether a session's turns may change the forge: always, unless a mission said no."""
     return not (isinstance(metadata, dict) and metadata.get(GITHUB_WRITE_KEY) is False)
+
+
+def review_base_of(metadata: Any) -> ReviewBase | None:
+    """The branch the pull request a session reviews goes into; ``None`` when it reviews none."""
+    if not isinstance(metadata, dict) or REVIEWED_BASE_KEY not in metadata:
+        return None
+    return ReviewBase(
+        branch=str(metadata.get(REVIEWED_BASE_KEY) or ""),
+        head=str(metadata.get(REVIEWED_SHA_KEY) or ""),
+    )
 
 
 def note_pull_request(url: str) -> Any:

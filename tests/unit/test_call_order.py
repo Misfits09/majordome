@@ -13,6 +13,7 @@ from sandbox_driver.fake_driver import FakeSandboxDriver
 from turn_harness import run_turn
 
 from specifications.interfaces.llm import ChatMessage
+from tests.support.sandbox import running
 
 
 class _SlowFiles(FakeSandboxDriver):
@@ -43,7 +44,7 @@ class _SlowFiles(FakeSandboxDriver):
 
 
 async def test_a_command_sent_with_a_write_runs_after_it() -> None:
-    driver = _SlowFiles()
+    driver = running(_SlowFiles(), "session_order_reads", "s")
     calls = [
         ("file_write", {"path": "a.py", "content": "new"}),
         ("bash_exec", {"command": "pytest -q"}),
@@ -54,7 +55,7 @@ async def test_a_command_sent_with_a_write_runs_after_it() -> None:
 
 
 async def test_reads_of_one_step_run_beside_each_other() -> None:
-    driver = _SlowFiles(readers=2)
+    driver = running(_SlowFiles(readers=2), "session_order_reads", "s")
     for name in ("a.py", "b.py"):
         await FakeSandboxDriver.write_file(driver, "session_order_reads", name, "x")
     calls = [("file_read", {"path": "a.py"}), ("file_read", {"path": "b.py"})]
@@ -66,7 +67,7 @@ async def test_reads_of_one_step_run_beside_each_other() -> None:
 
 async def test_two_spellings_of_one_file_do_not_lose_an_edit() -> None:
     """Parallel subagents in one tree edit beside each other: the lock is on the file."""
-    driver = _SlowFiles()
+    driver = running(_SlowFiles(), "session_order_reads", "s")
     await FakeSandboxDriver.write_file(driver, "s", "/workspace/a.py", "one\ntwo\n")
     registry = ToolRegistry(driver=driver, session_id="s")
     dispatcher = ToolDispatcher(registry)
@@ -94,7 +95,7 @@ class _Snapshots(FakeSandboxDriver):
 async def test_changes_made_side_by_side_share_one_snapshot_taken_first(
     monkeypatch: Any,
 ) -> None:
-    driver = _Snapshots()
+    driver = running(_Snapshots(), "s")
 
     async def repositories(*_: Any) -> list[str]:
         return ["/workspace/repo"]
@@ -121,7 +122,7 @@ async def test_changes_made_side_by_side_share_one_snapshot_taken_first(
 
 
 async def test_an_interrupted_batch_still_answers_every_call() -> None:
-    driver = _SlowFiles()
+    driver = running(_SlowFiles(), "session_order_reads", "s")
     dispatcher = ToolDispatcher(ToolRegistry(driver=driver, session_id="s"))
     messages: list[ChatMessage] = []
     calls = {
@@ -138,7 +139,7 @@ async def test_an_interrupted_batch_still_answers_every_call() -> None:
 
 
 async def test_plan_mode_allows_every_tool_a_refusal_points_to_and_every_read() -> None:
-    registry = ToolRegistry(driver=FakeSandboxDriver(), session_id="s")
+    registry = ToolRegistry(driver=running(FakeSandboxDriver(), "s"), session_id="s")
     context = ExecutionContext(session_id="s", event_queue=asyncio.Queue(), parent_model="m")
     context.plan_mode = True
     token = current_execution_ctx.set(context)

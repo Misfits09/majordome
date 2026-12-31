@@ -23,6 +23,8 @@ interface TeamMember {
   email: string;
   name: string;
   role: string;
+  /** Put there by a group of the identity provider, which alone changes it. */
+  from_groups?: boolean;
 }
 
 const OWNED_LABEL: Record<string, string> = {
@@ -302,7 +304,8 @@ const TeamDetail: React.FC<{ team: Team; onGone: () => void }> = ({ team, onGone
                   {member.email && member.email !== who && <span className="block truncate text-neutral-600 dark:text-neutral-400">{member.email}</span>}
                 </span>
                 <span className="flex items-center gap-2">
-                  {team.can_manage ? (
+                  {member.from_groups && <Badge title="A group of the identity provider put them in this team">Group</Badge>}
+                  {team.can_manage && !member.from_groups ? (
                     <Select
                       aria-label={`Team role of ${who}`}
                       data-testid={`team-member-role-${member.user_id}`}
@@ -316,7 +319,7 @@ const TeamDetail: React.FC<{ team: Team; onGone: () => void }> = ({ team, onGone
                   ) : (
                     <Badge>{member.role === "admin" ? "Team admin" : "Member"}</Badge>
                   )}
-                  {(team.can_manage || self) && (
+                  {(team.can_manage || self) && !member.from_groups && (
                     <Button size="sm" variant="ghost" aria-label={self ? `Leave ${team.name}` : `Remove ${who}`} data-testid={`team-member-remove-${member.user_id}`} onClick={() => void remove(member)}>
                       {self ? <LogOut className="h-3.5 w-3.5" aria-hidden="true" /> : <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />}
                     </Button>

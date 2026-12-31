@@ -28,9 +28,9 @@ class RunnerSettings:
             token=token,
             cache_dir=Path(os.environ.get("MCP_RUNNER_CACHE_DIR", "/cache")),
             work_dir=Path(os.environ.get("MCP_RUNNER_WORK_DIR", "/tmp/mcp-work")),
-            max_processes=int(os.environ.get("MCP_RUNNER_MAX_PROCESSES", "32")),
-            max_processes_per_org=int(os.environ.get("MCP_RUNNER_MAX_PROCESSES_PER_ORG", "8")),
-            max_lifetime_seconds=float(os.environ.get("MCP_RUNNER_MAX_LIFETIME_SECONDS", "1800")),
+            max_processes=int(os.environ.get("MCP_RUNNER_MAX_PROCESSES") or 32),
+            max_processes_per_org=int(os.environ.get("MCP_RUNNER_MAX_PROCESSES_PER_ORG") or 8),
+            max_lifetime_seconds=float(os.environ.get("MCP_RUNNER_MAX_LIFETIME_SECONDS") or 1800),
             org_id=os.environ.get("MCP_RUNNER_ORG_ID", "").strip(),
             shared=os.environ.get("MCP_RUNNER_SHARED", "").strip().lower() in ("1", "true", "yes"),
         )

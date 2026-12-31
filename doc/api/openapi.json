@@ -1175,6 +1175,29 @@
         "title": "BotTestResponse",
         "type": "object"
       },
+      "BulkSupport": {
+        "properties": {
+          "maxOperations": {
+            "default": 0,
+            "title": "Maxoperations",
+            "type": "integer"
+          },
+          "maxPayloadSize": {
+            "default": 0,
+            "title": "Maxpayloadsize",
+            "type": "integer"
+          },
+          "supported": {
+            "title": "Supported",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "supported"
+        ],
+        "title": "BulkSupport",
+        "type": "object"
+      },
       "CallerAddress": {
         "properties": {
           "address": {
@@ -2153,6 +2176,22 @@
         "title": "CreateRunnerRequest",
         "type": "object"
       },
+      "CreateScimTokenRequest": {
+        "properties": {
+          "name": {
+            "description": "Such as the provider's name",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "CreateScimTokenRequest",
+        "type": "object"
+      },
       "CreateSessionRequest": {
         "description": "Payload for creating a new mission session.",
         "properties": {
@@ -2663,6 +2702,54 @@
           "updated_at"
         ],
         "title": "CreatedMissionView",
+        "type": "object"
+      },
+      "CreatedScimToken": {
+        "properties": {
+          "created_at": {
+            "description": "Unix seconds",
+            "title": "Created At",
+            "type": "integer"
+          },
+          "created_by": {
+            "title": "Created By",
+            "type": "string"
+          },
+          "id": {
+            "description": "Token id (the secret is never shown again)",
+            "title": "Id",
+            "type": "string"
+          },
+          "last_used_at": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Unix seconds, to the minute; null if never used",
+            "title": "Last Used At"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "token": {
+            "description": "What the provider sends as a bearer token; shown once",
+            "title": "Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "created_by",
+          "created_at",
+          "token"
+        ],
+        "title": "CreatedScimToken",
         "type": "object"
       },
       "CreatedWebhookView": {
@@ -3780,6 +3867,24 @@
         "title": "FileVersionsResponse",
         "type": "object"
       },
+      "FilterSupport": {
+        "properties": {
+          "maxResults": {
+            "title": "Maxresults",
+            "type": "integer"
+          },
+          "supported": {
+            "title": "Supported",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "supported",
+          "maxResults"
+        ],
+        "title": "FilterSupport",
+        "type": "object"
+      },
       "ForgeCredentialStatus": {
         "properties": {
           "linked": {
@@ -4429,6 +4534,162 @@
         "title": "GoalResponse",
         "type": "object"
       },
+      "GroupMappingBody": {
+        "properties": {
+          "group": {
+            "description": "The group, exactly as the provider names it",
+            "maxLength": 255,
+            "title": "Group",
+            "type": "string"
+          },
+          "role": {
+            "anyOf": [
+              {
+                "enum": [
+                  "owner",
+                  "admin",
+                  "member",
+                  "viewer"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Role"
+          },
+          "team_id": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Team Id"
+          },
+          "team_role": {
+            "anyOf": [
+              {
+                "enum": [
+                  "admin",
+                  "member"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Team Role"
+          }
+        },
+        "required": [
+          "group"
+        ],
+        "title": "GroupMappingBody",
+        "type": "object"
+      },
+      "GroupMappingDeleted": {
+        "properties": {
+          "changed": {
+            "description": "How many people's role or teams changed at once",
+            "title": "Changed",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "changed"
+        ],
+        "title": "GroupMappingDeleted",
+        "type": "object"
+      },
+      "GroupMappingSaved": {
+        "properties": {
+          "changed": {
+            "description": "How many people's role or teams changed at once",
+            "title": "Changed",
+            "type": "integer"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "changed"
+        ],
+        "title": "GroupMappingSaved",
+        "type": "object"
+      },
+      "GroupMappingView": {
+        "properties": {
+          "group": {
+            "title": "Group",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "role": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The role it gives in the organization",
+            "title": "Role"
+          },
+          "team_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Or the team it puts people in",
+            "title": "Team Id"
+          },
+          "team_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Team Name"
+          },
+          "team_role": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Team Role"
+          }
+        },
+        "required": [
+          "id",
+          "group"
+        ],
+        "title": "GroupMappingView",
+        "type": "object"
+      },
       "HTTPValidationError": {
         "properties": {
           "detail": {
@@ -4734,6 +4995,67 @@
           "preview"
         ],
         "title": "HunkView",
+        "type": "object"
+      },
+      "IdentityProviderView": {
+        "properties": {
+          "acts_as_owner": {
+            "description": "Whether the caller may map the owner role and create tokens: an owner, or an administrator while the organization has no owner",
+            "title": "Acts As Owner",
+            "type": "boolean"
+          },
+          "groups_claim": {
+            "description": "The claim groups are read from at each sign-in",
+            "title": "Groups Claim",
+            "type": "string"
+          },
+          "groups_seen": {
+            "description": "Names the provider sent, as suggestions (at most 200)",
+            "items": {
+              "type": "string"
+            },
+            "title": "Groups Seen",
+            "type": "array"
+          },
+          "mappings": {
+            "items": {
+              "$ref": "#/components/schemas/GroupMappingView"
+            },
+            "title": "Mappings",
+            "type": "array"
+          },
+          "openid_connect": {
+            "description": "Whether people sign in through OpenID Connect",
+            "title": "Openid Connect",
+            "type": "boolean"
+          },
+          "provisioned": {
+            "$ref": "#/components/schemas/ProvisionedCount"
+          },
+          "scim_tokens": {
+            "items": {
+              "$ref": "#/components/schemas/ScimTokenView"
+            },
+            "title": "Scim Tokens",
+            "type": "array"
+          },
+          "scim_url": {
+            "description": "The base URL to give the provider",
+            "title": "Scim Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "acts_as_owner",
+          "openid_connect",
+          "groups_claim",
+          "mappings",
+          "groups_seen",
+          "scim_url",
+          "scim_tokens",
+          "provisioned"
+        ],
+        "title": "IdentityProviderView",
         "type": "object"
       },
       "ImportConflictResponse": {
@@ -5330,6 +5652,14 @@
               "$ref": "#/components/schemas/KnowledgeDocumentResponse"
             },
             "title": "Documents",
+            "type": "array"
+          },
+          "notices": {
+            "description": "What of the source was left out, for the person.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Notices",
             "type": "array"
           }
         },
@@ -8052,6 +8382,30 @@
         "title": "ProposalResponse",
         "type": "object"
       },
+      "ProvisionedCount": {
+        "properties": {
+          "active": {
+            "title": "Active",
+            "type": "integer"
+          },
+          "deactivated": {
+            "title": "Deactivated",
+            "type": "integer"
+          },
+          "waiting": {
+            "description": "Active, and never signed in yet",
+            "title": "Waiting",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "active",
+          "deactivated",
+          "waiting"
+        ],
+        "title": "ProvisionedCount",
+        "type": "object"
+      },
       "PublicLinkView": {
         "properties": {
           "expires_at": {
@@ -8157,6 +8511,127 @@
           "title"
         ],
         "title": "PullRequestRequest",
+        "type": "object"
+      },
+      "PullRequestResults": {
+        "properties": {
+          "by_agent": {
+            "items": {
+              "$ref": "#/components/schemas/ResultGroup"
+            },
+            "title": "By Agent",
+            "type": "array"
+          },
+          "by_mission": {
+            "items": {
+              "$ref": "#/components/schemas/ResultGroup"
+            },
+            "title": "By Mission",
+            "type": "array"
+          },
+          "by_team": {
+            "items": {
+              "$ref": "#/components/schemas/ResultGroup"
+            },
+            "title": "By Team",
+            "type": "array"
+          },
+          "recorded_since": {
+            "description": "Nothing is known of pull requests opened before this time",
+            "title": "Recorded Since",
+            "type": "integer"
+          },
+          "since": {
+            "description": "Pull requests opened from this time on are counted",
+            "title": "Since",
+            "type": "integer"
+          },
+          "total": {
+            "$ref": "#/components/schemas/PullRequestTotals"
+          }
+        },
+        "required": [
+          "since",
+          "recorded_since",
+          "total",
+          "by_mission",
+          "by_agent",
+          "by_team"
+        ],
+        "title": "PullRequestResults",
+        "type": "object"
+      },
+      "PullRequestTotals": {
+        "properties": {
+          "closed": {
+            "description": "Closed without merging",
+            "title": "Closed",
+            "type": "integer"
+          },
+          "cost_per_merged_usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`cost_usd` over the merged ones; null while none is merged",
+            "title": "Cost Per Merged Usd"
+          },
+          "cost_usd": {
+            "description": "What the conversations that opened them cost",
+            "title": "Cost Usd",
+            "type": "number"
+          },
+          "median_hours_to_merge": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Median Hours To Merge"
+          },
+          "merge_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Merged out of those that ended (0 to 1); null while none ended",
+            "title": "Merge Rate"
+          },
+          "merged": {
+            "title": "Merged",
+            "type": "integer"
+          },
+          "opened": {
+            "title": "Opened",
+            "type": "integer"
+          },
+          "still_open": {
+            "title": "Still Open",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "opened",
+          "merged",
+          "closed",
+          "still_open",
+          "merge_rate",
+          "cost_usd",
+          "cost_per_merged_usd",
+          "median_hours_to_merge"
+        ],
+        "title": "PullRequestTotals",
         "type": "object"
       },
       "RejectRequest": {
@@ -8433,6 +8908,90 @@
         "title": "RestoredRepository",
         "type": "object"
       },
+      "ResultGroup": {
+        "properties": {
+          "closed": {
+            "description": "Closed without merging",
+            "title": "Closed",
+            "type": "integer"
+          },
+          "cost_per_merged_usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`cost_usd` over the merged ones; null while none is merged",
+            "title": "Cost Per Merged Usd"
+          },
+          "cost_usd": {
+            "description": "What the conversations that opened them cost",
+            "title": "Cost Usd",
+            "type": "number"
+          },
+          "key": {
+            "description": "An id, `none`, or `other` for members' own and deleted ones together",
+            "title": "Key",
+            "type": "string"
+          },
+          "median_hours_to_merge": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Median Hours To Merge"
+          },
+          "merge_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Merged out of those that ended (0 to 1); null while none ended",
+            "title": "Merge Rate"
+          },
+          "merged": {
+            "title": "Merged",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "opened": {
+            "title": "Opened",
+            "type": "integer"
+          },
+          "still_open": {
+            "title": "Still Open",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "opened",
+          "merged",
+          "closed",
+          "still_open",
+          "merge_rate",
+          "cost_usd",
+          "cost_per_merged_usd",
+          "median_hours_to_merge",
+          "key",
+          "name"
+        ],
+        "title": "ResultGroup",
+        "type": "object"
+      },
       "RetentionWindows": {
         "description": "The per-org retention policy in force, in days (null means kept indefinitely).",
         "properties": {
@@ -8580,6 +9139,19 @@
           "revoked"
         ],
         "title": "RevokedApiToken",
+        "type": "object"
+      },
+      "RevokedScimToken": {
+        "properties": {
+          "revoked": {
+            "title": "Revoked",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "revoked"
+        ],
+        "title": "RevokedScimToken",
         "type": "object"
       },
       "RewindRequest": {
@@ -9757,6 +10329,553 @@
           "is_default"
         ],
         "title": "SandboxView",
+        "type": "object"
+      },
+      "ScimAuthentication": {
+        "properties": {
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "type": {
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "name",
+          "description"
+        ],
+        "title": "ScimAuthentication",
+        "type": "object"
+      },
+      "ScimEmail": {
+        "properties": {
+          "primary": {
+            "default": true,
+            "title": "Primary",
+            "type": "boolean"
+          },
+          "type": {
+            "default": "work",
+            "title": "Type",
+            "type": "string"
+          },
+          "value": {
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "title": "ScimEmail",
+        "type": "object"
+      },
+      "ScimGroupPage": {
+        "properties": {
+          "Resources": {
+            "items": {
+              "$ref": "#/components/schemas/ScimGroupResource"
+            },
+            "title": "Resources",
+            "type": "array"
+          },
+          "itemsPerPage": {
+            "title": "Itemsperpage",
+            "type": "integer"
+          },
+          "schemas": {
+            "default": [
+              "urn:ietf:params:scim:api:messages:2.0:ListResponse"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "title": "Schemas",
+            "type": "array"
+          },
+          "startIndex": {
+            "title": "Startindex",
+            "type": "integer"
+          },
+          "totalResults": {
+            "title": "Totalresults",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "totalResults",
+          "startIndex",
+          "itemsPerPage",
+          "Resources"
+        ],
+        "title": "ScimGroupPage",
+        "type": "object"
+      },
+      "ScimGroupResource": {
+        "properties": {
+          "displayName": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Displayname"
+          },
+          "externalId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Externalid"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "members": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ScimReference"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Members"
+          },
+          "meta": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ScimMeta"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "schemas": {
+            "default": [
+              "urn:ietf:params:scim:schemas:core:2.0:Group"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "title": "Schemas",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "ScimGroupResource",
+        "type": "object"
+      },
+      "ScimMeta": {
+        "properties": {
+          "created": {
+            "title": "Created",
+            "type": "string"
+          },
+          "lastModified": {
+            "title": "Lastmodified",
+            "type": "string"
+          },
+          "location": {
+            "title": "Location",
+            "type": "string"
+          },
+          "resourceType": {
+            "title": "Resourcetype",
+            "type": "string"
+          }
+        },
+        "required": [
+          "resourceType",
+          "created",
+          "lastModified",
+          "location"
+        ],
+        "title": "ScimMeta",
+        "type": "object"
+      },
+      "ScimName": {
+        "properties": {
+          "familyName": {
+            "default": "",
+            "title": "Familyname",
+            "type": "string"
+          },
+          "formatted": {
+            "default": "",
+            "title": "Formatted",
+            "type": "string"
+          },
+          "givenName": {
+            "default": "",
+            "title": "Givenname",
+            "type": "string"
+          }
+        },
+        "title": "ScimName",
+        "type": "object"
+      },
+      "ScimReference": {
+        "properties": {
+          "$ref": {
+            "title": "$Ref",
+            "type": "string"
+          },
+          "display": {
+            "title": "Display",
+            "type": "string"
+          },
+          "value": {
+            "description": "The id of the user, or of the group",
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value",
+          "display",
+          "$ref"
+        ],
+        "title": "ScimReference",
+        "type": "object"
+      },
+      "ScimResourceType": {
+        "properties": {
+          "endpoint": {
+            "title": "Endpoint",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "schema": {
+            "title": "Schema",
+            "type": "string"
+          },
+          "schemas": {
+            "default": [
+              "urn:ietf:params:scim:schemas:core:2.0:ResourceType"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "title": "Schemas",
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "endpoint",
+          "schema"
+        ],
+        "title": "ScimResourceType",
+        "type": "object"
+      },
+      "ScimResourceTypes": {
+        "properties": {
+          "Resources": {
+            "items": {
+              "$ref": "#/components/schemas/ScimResourceType"
+            },
+            "title": "Resources",
+            "type": "array"
+          },
+          "schemas": {
+            "default": [
+              "urn:ietf:params:scim:api:messages:2.0:ListResponse"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "title": "Schemas",
+            "type": "array"
+          },
+          "totalResults": {
+            "title": "Totalresults",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "totalResults",
+          "Resources"
+        ],
+        "title": "ScimResourceTypes",
+        "type": "object"
+      },
+      "ScimTokenView": {
+        "properties": {
+          "created_at": {
+            "description": "Unix seconds",
+            "title": "Created At",
+            "type": "integer"
+          },
+          "created_by": {
+            "title": "Created By",
+            "type": "string"
+          },
+          "id": {
+            "description": "Token id (the secret is never shown again)",
+            "title": "Id",
+            "type": "string"
+          },
+          "last_used_at": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Unix seconds, to the minute; null if never used",
+            "title": "Last Used At"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "created_by",
+          "created_at"
+        ],
+        "title": "ScimTokenView",
+        "type": "object"
+      },
+      "ScimUserPage": {
+        "properties": {
+          "Resources": {
+            "items": {
+              "$ref": "#/components/schemas/ScimUserResource"
+            },
+            "title": "Resources",
+            "type": "array"
+          },
+          "itemsPerPage": {
+            "title": "Itemsperpage",
+            "type": "integer"
+          },
+          "schemas": {
+            "default": [
+              "urn:ietf:params:scim:api:messages:2.0:ListResponse"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "title": "Schemas",
+            "type": "array"
+          },
+          "startIndex": {
+            "title": "Startindex",
+            "type": "integer"
+          },
+          "totalResults": {
+            "title": "Totalresults",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "totalResults",
+          "startIndex",
+          "itemsPerPage",
+          "Resources"
+        ],
+        "title": "ScimUserPage",
+        "type": "object"
+      },
+      "ScimUserResource": {
+        "properties": {
+          "active": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "False too for a person an administrator removed",
+            "title": "Active"
+          },
+          "displayName": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Displayname"
+          },
+          "emails": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ScimEmail"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Emails"
+          },
+          "externalId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Externalid"
+          },
+          "groups": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ScimReference"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Groups"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "meta": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ScimMeta"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ScimName"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "schemas": {
+            "default": [
+              "urn:ietf:params:scim:schemas:core:2.0:User"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "title": "Schemas",
+            "type": "array"
+          },
+          "userName": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Username"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "ScimUserResource",
+        "type": "object"
+      },
+      "ServiceProviderConfig": {
+        "properties": {
+          "authenticationSchemes": {
+            "items": {
+              "$ref": "#/components/schemas/ScimAuthentication"
+            },
+            "title": "Authenticationschemes",
+            "type": "array"
+          },
+          "bulk": {
+            "$ref": "#/components/schemas/BulkSupport"
+          },
+          "changePassword": {
+            "$ref": "#/components/schemas/Supported"
+          },
+          "etag": {
+            "$ref": "#/components/schemas/Supported"
+          },
+          "filter": {
+            "$ref": "#/components/schemas/FilterSupport"
+          },
+          "patch": {
+            "$ref": "#/components/schemas/Supported"
+          },
+          "schemas": {
+            "default": [
+              "urn:ietf:params:scim:schemas:core:2.0:ServiceProviderConfig"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "title": "Schemas",
+            "type": "array"
+          },
+          "sort": {
+            "$ref": "#/components/schemas/Supported"
+          }
+        },
+        "required": [
+          "patch",
+          "bulk",
+          "filter",
+          "changePassword",
+          "sort",
+          "etag",
+          "authenticationSchemes"
+        ],
+        "title": "ServiceProviderConfig",
         "type": "object"
       },
       "SessionFlagsRequest": {
@@ -12507,6 +13626,19 @@
         "title": "SubscriptionView",
         "type": "object"
       },
+      "Supported": {
+        "properties": {
+          "supported": {
+            "title": "Supported",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "supported"
+        ],
+        "title": "Supported",
+        "type": "object"
+      },
       "SwitchOrgRequest": {
         "properties": {
           "org_id": {
@@ -12657,6 +13789,12 @@
           "email": {
             "title": "Email",
             "type": "string"
+          },
+          "from_groups": {
+            "default": false,
+            "description": "Put there by a group of the identity provider",
+            "title": "From Groups",
+            "type": "boolean"
           },
           "name": {
             "title": "Name",
@@ -14249,15 +15387,32 @@
       },
       "UpdateUserRoleRequest": {
         "properties": {
+          "follows_groups": {
+            "anyOf": [
+              {
+                "const": true,
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Let their groups at the identity provider decide from now on",
+            "title": "Follows Groups"
+          },
           "role": {
-            "description": "One of owner | admin | member | viewer",
-            "title": "Role",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "One of owner | admin | member | viewer; set by hand, groups change it no more",
+            "title": "Role"
           }
         },
-        "required": [
-          "role"
-        ],
         "title": "UpdateUserRoleRequest",
         "type": "object"
       },
@@ -14442,6 +15597,12 @@
             "title": "Email",
             "type": "string"
           },
+          "follows_groups": {
+            "default": false,
+            "description": "Their role and teams come from their groups at the identity provider",
+            "title": "Follows Groups",
+            "type": "boolean"
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -14449,6 +15610,12 @@
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "provisioned": {
+            "default": false,
+            "description": "The identity provider provisions and deactivates them (SCIM)",
+            "title": "Provisioned",
+            "type": "boolean"
           },
           "role": {
             "title": "Role",
@@ -15049,7 +16216,7 @@
   "info": {
     "description": "FastAPI service hosting the ReAct agent engine and embedded Slack Assistant.",
     "title": "Majordome Control Plane",
-    "version": "0.20.0"
+    "version": "0.21.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -16617,6 +17784,198 @@
         ]
       }
     },
+    "/v1/admin/identity-provider": {
+      "get": {
+        "description": "What the identity provider's groups give here, and how it provisions people (admin/owner\nonly).",
+        "operationId": "get_identity_provider_v1_admin_identity_provider_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IdentityProviderView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Identity Provider",
+        "tags": [
+          "Admin \u00b7 Users"
+        ]
+      }
+    },
+    "/v1/admin/identity-provider/group-mappings": {
+      "put": {
+        "description": "Say what a group gives: a role in the organization, or a place in one team (admin/owner\nonly; an owner, for the owner role).\n\nIt replaces what the group gave there, and applies at once to the people who follow their\ngroups. People whose role was set by hand keep it.",
+        "operationId": "put_group_mapping_v1_admin_identity_provider_group_mappings_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GroupMappingBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GroupMappingSaved"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Put Group Mapping",
+        "tags": [
+          "Admin \u00b7 Users"
+        ]
+      }
+    },
+    "/v1/admin/identity-provider/group-mappings/{mapping_id}": {
+      "delete": {
+        "description": "Take back what a group gives (admin/owner only; an owner, for the owner role).",
+        "operationId": "delete_group_mapping_v1_admin_identity_provider_group_mappings__mapping_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "mapping_id",
+            "required": true,
+            "schema": {
+              "title": "Mapping Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GroupMappingDeleted"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Group Mapping",
+        "tags": [
+          "Admin \u00b7 Users"
+        ]
+      }
+    },
+    "/v1/admin/identity-provider/scim-tokens": {
+      "post": {
+        "description": "Make a token for the identity provider to provision this organization's people with. Only\nan owner may, since it can remove anyone. It does not expire: revoke it to replace it.",
+        "operationId": "post_scim_token_v1_admin_identity_provider_scim_tokens_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateScimTokenRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedScimToken"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Post Scim Token",
+        "tags": [
+          "Admin \u00b7 Users"
+        ]
+      }
+    },
+    "/v1/admin/identity-provider/scim-tokens/{token_id}": {
+      "delete": {
+        "description": "Revoke a token: the provider is refused at once. The people it provisioned stay as they\nare (admin/owner only).",
+        "operationId": "delete_scim_token_v1_admin_identity_provider_scim_tokens__token_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "token_id",
+            "required": true,
+            "schema": {
+              "title": "Token Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RevokedScimToken"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Scim Token",
+        "tags": [
+          "Admin \u00b7 Users"
+        ]
+      }
+    },
     "/v1/admin/invites": {
       "get": {
         "description": "The organization's invitations, newest first (admin/owner only).",
@@ -16723,6 +18082,95 @@
         "summary": "Delete Invite",
         "tags": [
           "Organizations"
+        ]
+      }
+    },
+    "/v1/admin/results": {
+      "get": {
+        "description": "The pull requests the agent opened (administrators): how many were merged, and what they\ncost, by mission, agent and team.",
+        "operationId": "get_pull_request_results_v1_admin_results_get",
+        "parameters": [
+          {
+            "description": "How many days back",
+            "in": "query",
+            "name": "days",
+            "required": false,
+            "schema": {
+              "default": 90,
+              "description": "How many days back",
+              "maximum": 3660,
+              "minimum": 1,
+              "title": "Days",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PullRequestResults"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Pull Request Results",
+        "tags": [
+          "Sessions & Telemetry"
+        ]
+      }
+    },
+    "/v1/admin/results/pull-requests.csv": {
+      "get": {
+        "description": "The same pull requests as a CSV file, one line each (administrators).",
+        "operationId": "export_pull_request_results_v1_admin_results_pull_requests_csv_get",
+        "parameters": [
+          {
+            "description": "How many days back",
+            "in": "query",
+            "name": "days",
+            "required": false,
+            "schema": {
+              "default": 90,
+              "description": "How many days back",
+              "maximum": 3660,
+              "minimum": 1,
+              "title": "Days",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Export Pull Request Results",
+        "tags": [
+          "Sessions & Telemetry"
         ]
       }
     },
@@ -17806,7 +19254,7 @@
         ]
       },
       "patch": {
-        "description": "Change a member's role (admin/owner only). Applies to their open sessions within 15 seconds.",
+        "description": "Change a member's role, or let their identity provider groups decide it and their teams\n(admin/owner only). Applies to their open sessions within 15 seconds.\n\nA role set here is set by hand: groups change neither it nor their teams any more.",
         "operationId": "update_user_role_v1_admin_users__user_id__patch",
         "parameters": [
           {
@@ -22517,6 +23965,716 @@
         "summary": "Move Sandbox",
         "tags": [
           "Ownership"
+        ]
+      }
+    },
+    "/v1/scim/v2/Groups": {
+      "get": {
+        "description": "The groups the provider pushed. Filters: `displayName`, `externalId`, `id`, `members`.",
+        "operationId": "get_scim_groups_v1_scim_v2_Groups_get",
+        "parameters": [
+          {
+            "description": "`attribute eq \"value\"`, joined by `and`",
+            "in": "query",
+            "name": "filter",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "`attribute eq \"value\"`, joined by `and`",
+              "title": "Filter"
+            }
+          },
+          {
+            "description": "From 1",
+            "in": "query",
+            "name": "startIndex",
+            "required": false,
+            "schema": {
+              "default": 1,
+              "description": "From 1",
+              "title": "Startindex",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "At most 200",
+            "in": "query",
+            "name": "count",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "description": "At most 200",
+              "title": "Count",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Only these attributes, comma-separated",
+            "in": "query",
+            "name": "attributes",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "Only these attributes, comma-separated",
+              "title": "Attributes",
+              "type": "string"
+            }
+          },
+          {
+            "description": "All but these, such as `members`",
+            "in": "query",
+            "name": "excludedAttributes",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "All but these, such as `members`",
+              "title": "Excludedattributes",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScimGroupPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Scim Groups",
+        "tags": [
+          "SCIM"
+        ]
+      },
+      "post": {
+        "description": "Push a group. It gives a role or teams only as an administrator said under\n`/v1/admin/identity-provider`. Refused (409) when the name is taken.",
+        "operationId": "post_scim_group_v1_scim_v2_Groups_post",
+        "requestBody": {
+          "content": {
+            "application/scim+json": {
+              "schema": {
+                "description": "A SCIM Group: `displayName`, and optionally `externalId` and `members`, by user id.",
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScimGroupResource"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Post Scim Group",
+        "tags": [
+          "SCIM"
+        ]
+      }
+    },
+    "/v1/scim/v2/Groups/{group_id}": {
+      "delete": {
+        "description": "Delete a group: what it gave its people is taken back.",
+        "operationId": "delete_scim_group_v1_scim_v2_Groups__group_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "group_id",
+            "required": true,
+            "schema": {
+              "title": "Group Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Scim Group",
+        "tags": [
+          "SCIM"
+        ]
+      },
+      "get": {
+        "description": "One group, with its members unless `excludedAttributes=members`.",
+        "operationId": "get_scim_group_v1_scim_v2_Groups__group_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "group_id",
+            "required": true,
+            "schema": {
+              "title": "Group Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Only these attributes, comma-separated",
+            "in": "query",
+            "name": "attributes",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "Only these attributes, comma-separated",
+              "title": "Attributes",
+              "type": "string"
+            }
+          },
+          {
+            "description": "All but these, such as `members`",
+            "in": "query",
+            "name": "excludedAttributes",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "All but these, such as `members`",
+              "title": "Excludedattributes",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScimGroupResource"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Scim Group",
+        "tags": [
+          "SCIM"
+        ]
+      },
+      "patch": {
+        "description": "Rename a group, or add, remove or replace people in it; what the group gives them follows\nat once.",
+        "operationId": "patch_scim_group_v1_scim_v2_Groups__group_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "group_id",
+            "required": true,
+            "schema": {
+              "title": "Group Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/scim+json": {
+              "schema": {
+                "description": "A SCIM PatchOp: `Operations`, each with `op`, `path` and `value`.",
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScimGroupResource"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Patch Scim Group",
+        "tags": [
+          "SCIM"
+        ]
+      },
+      "put": {
+        "description": "Replace a group: its name and everybody in it.",
+        "operationId": "put_scim_group_v1_scim_v2_Groups__group_id__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "group_id",
+            "required": true,
+            "schema": {
+              "title": "Group Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/scim+json": {
+              "schema": {
+                "description": "A SCIM Group: `displayName`, and optionally `externalId` and `members`, by user id.",
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScimGroupResource"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Put Scim Group",
+        "tags": [
+          "SCIM"
+        ]
+      }
+    },
+    "/v1/scim/v2/ResourceTypes": {
+      "get": {
+        "description": "The two kinds of resource: users and groups.",
+        "operationId": "get_resource_types_v1_scim_v2_ResourceTypes_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScimResourceTypes"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Resource Types",
+        "tags": [
+          "SCIM"
+        ]
+      }
+    },
+    "/v1/scim/v2/ServiceProviderConfig": {
+      "get": {
+        "description": "What this SCIM service supports.",
+        "operationId": "get_service_provider_config_v1_scim_v2_ServiceProviderConfig_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceProviderConfig"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Service Provider Config",
+        "tags": [
+          "SCIM"
+        ]
+      }
+    },
+    "/v1/scim/v2/Users": {
+      "get": {
+        "description": "The people the provider provisioned. Filters: `userName`, `externalId`, `id`,\n`displayName`, `emails.value`, `active`.",
+        "operationId": "get_scim_users_v1_scim_v2_Users_get",
+        "parameters": [
+          {
+            "description": "`attribute eq \"value\"`, joined by `and`",
+            "in": "query",
+            "name": "filter",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "`attribute eq \"value\"`, joined by `and`",
+              "title": "Filter"
+            }
+          },
+          {
+            "description": "From 1",
+            "in": "query",
+            "name": "startIndex",
+            "required": false,
+            "schema": {
+              "default": 1,
+              "description": "From 1",
+              "title": "Startindex",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "At most 200",
+            "in": "query",
+            "name": "count",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "description": "At most 200",
+              "title": "Count",
+              "type": "integer"
+            }
+          },
+          {
+            "description": "Only these attributes, comma-separated",
+            "in": "query",
+            "name": "attributes",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "Only these attributes, comma-separated",
+              "title": "Attributes",
+              "type": "string"
+            }
+          },
+          {
+            "description": "All but these, such as `members`",
+            "in": "query",
+            "name": "excludedAttributes",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "All but these, such as `members`",
+              "title": "Excludedattributes",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScimUserPage"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Scim Users",
+        "tags": [
+          "SCIM"
+        ]
+      },
+      "post": {
+        "description": "Provision a person. They enter the organization at their first sign-in with the address,\nor keep the membership they have. Refused (409) when the `userName` is taken, and for\nsomebody an administrator removed, whom only an invitation lets back.",
+        "operationId": "post_scim_user_v1_scim_v2_Users_post",
+        "requestBody": {
+          "content": {
+            "application/scim+json": {
+              "schema": {
+                "description": "A SCIM User: `userName`, and optionally `externalId`, `name`, `displayName`, `emails`, `active`. Other attributes are ignored.",
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScimUserResource"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Post Scim User",
+        "tags": [
+          "SCIM"
+        ]
+      }
+    },
+    "/v1/scim/v2/Users/{user_id}": {
+      "delete": {
+        "description": "End a person's access, as `active: false` does, and forget what was provisioned.",
+        "operationId": "delete_scim_user_v1_scim_v2_Users__user_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "title": "User Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Delete Scim User",
+        "tags": [
+          "SCIM"
+        ]
+      },
+      "get": {
+        "description": "One provisioned person.",
+        "operationId": "get_scim_user_v1_scim_v2_Users__user_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "title": "User Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Only these attributes, comma-separated",
+            "in": "query",
+            "name": "attributes",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "Only these attributes, comma-separated",
+              "title": "Attributes",
+              "type": "string"
+            }
+          },
+          {
+            "description": "All but these, such as `members`",
+            "in": "query",
+            "name": "excludedAttributes",
+            "required": false,
+            "schema": {
+              "default": "",
+              "description": "All but these, such as `members`",
+              "title": "Excludedattributes",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScimUserResource"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Scim User",
+        "tags": [
+          "SCIM"
+        ]
+      },
+      "patch": {
+        "description": "Change a person. `active: false` ends their access as removing a member does: sign-ins,\nAPI tokens, keys and runners stop, personal missions are paused, within 15 seconds.\n`active: true` gives the access back, not what was revoked. Refused (409) for the last owner\nor administrator, and to activate somebody an administrator removed.",
+        "operationId": "patch_scim_user_v1_scim_v2_Users__user_id__patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "title": "User Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/scim+json": {
+              "schema": {
+                "description": "A SCIM PatchOp: `Operations`, each with `op`, `path` and `value`.",
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScimUserResource"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Patch Scim User",
+        "tags": [
+          "SCIM"
+        ]
+      },
+      "put": {
+        "description": "Replace what is known of a person; `active` changes their access as `PATCH` does, and\nleaves it alone when it is not sent.",
+        "operationId": "put_scim_user_v1_scim_v2_Users__user_id__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "user_id",
+            "required": true,
+            "schema": {
+              "title": "User Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/scim+json": {
+              "schema": {
+                "description": "A SCIM User: `userName`, and optionally `externalId`, `name`, `displayName`, `emails`, `active`. Other attributes are ignored.",
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScimUserResource"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Put Scim User",
+        "tags": [
+          "SCIM"
         ]
       }
     },

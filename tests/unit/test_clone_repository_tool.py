@@ -16,11 +16,13 @@ from sandbox_driver.fake_driver import FakeSandboxDriver
 
 from specifications.interfaces.agent import TurnCallbacks
 from specifications.interfaces.sandbox import ExecResult
+from tests.support.sandbox import running
 
 
 class _Driver(FakeSandboxDriver):
     def __init__(self, *, git_installed: bool = True, clone: ExecResult | None = None) -> None:
         super().__init__()
+        running(self, "s", "s1")
         self.commands: list[str] = []
         self.git_installed = git_installed
         self.clone = clone or ExecResult(

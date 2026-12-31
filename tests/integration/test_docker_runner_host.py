@@ -97,6 +97,33 @@ async def test_a_sessions_container_follows_what_it_is_made_of(
     assert isinstance(second["HostConfig"], dict) and second["HostConfig"]["Memory"] == 1024**3
 
 
+async def test_a_container_reaches_only_its_own_sessions_folder(
+    machine: tuple[hosts.ContainerHost, str], tmp_path: Path
+) -> None:
+    host, session = machine
+    private = tmp_path / "private"
+    private.write_text("the member's file")
+    await host.write_file("another", "/workspace/secret", "of another session", False)
+    await host.prepare(session)
+
+    workspace = hosts.session_dir(session) / "workspace"
+    mounts = _inspect(host.name(session))["Mounts"]
+    assert isinstance(mounts, list)
+    assert {m["Destination"] for m in mounts} == {hosts.SANDBOX_WORKSPACE, hosts.SANDBOX_TOOLS}
+    assert [m["Source"] for m in mounts if m["Type"] == "bind"] == [str(workspace)]
+
+    # The agent plants a link in its folder; what the platform writes next replaces it.
+    planted = await host.exec(session, f"ln -s {private} /workspace/note", "/workspace", 30)
+    assert planted["exit_code"] == 0, planted["stderr"]
+    seen = await host.exec(
+        session, "cat /workspace/note /workspace/../another/workspace/secret", "/workspace", 30
+    )
+    assert seen["exit_code"] != 0 and seen["stdout"] == ""
+    await host.write_file(session, "/workspace/note", "from the platform", False)
+    assert private.read_text() == "the member's file"
+    assert (workspace / "note").read_text() == "from the platform"
+
+
 async def test_codex_in_a_container_signs_in_with_the_members_login(
     machine: tuple[hosts.ContainerHost, str],
 ) -> None:
