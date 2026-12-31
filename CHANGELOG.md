@@ -10,198 +10,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- `orchestrator`:
-- `sandboxes`:
-- `api`:
-- `web`:
-- `settings`:
-- `git`:
-- `helm`: `MAJORDOME_DB_POOL_SIZE`, `MAJORDOME_DB_MAX_OVERFLOW` and `MAJORDOME_DB_COMMAND_TIMEOUT_SECONDS` size the API's database pools and end a query the server never answers (after two minutes by default; `0`: never). The production guide says how many connections a replica uses.
-- Code in a conversation is coloured by its language, and clicking a line number in the Changes tab starts a review comment on that line.
-- `web`: workspace snapshots can be saved, listed, restored and deleted from a session's Turn history panel (they were reachable through the API only).
-- Helm: `global.imagePullSecrets`, and node selectors, tolerations, affinity, topology spread and extra volumes for the backend, frontend, MCP runner and PostgreSQL pods; `sandbox.createNamespace` to use an existing namespace.
-- `migrations`: the release after this one can be rolled back to it without touching the database, as long as it only added to the schema: the older release then starts on the newer schema. When it cannot, it says so at once instead of retrying for a minute. Going back to 0.20 or earlier still needs the migrations reversed first.
-- Compose installs: `install.sh backup` saves the database and `install.sh restore <file>` goes back to one. A restore is made and checked beside the current database, which is kept.
-- `scripts/finish_restore.py`, in the backend image, makes a database restored with `pg_restore` usable: it gives the API its rights, migrates it, and checks as the API that sessions are readable, organizations stay apart and stored secrets open.
-- **Metrics and alerts for what fails**: `majordome_turns_total` says how each turn ended (new label `outcome`; the total of completed turns is now `outcome="completed"`), and model calls, sandboxes that cannot start and HTTP answers have counters. Each has an alert and a panel. The alert rules moved to `deploy/helm/platform/files/alerts.yaml`, and the chart installs them with `monitoring.prometheusRule.enabled` (off by default).
-- `api`, `web`: the groups of an OpenID Connect provider (Okta, Entra ID) can give people their role and teams, by a table administrators edit in **Members & teams → Identity provider**. Members you already have, and those you invite, keep what they were given by hand until you let their groups decide. `OIDC_GROUPS_CLAIM` (Helm: `auth.oidc.groupsClaim`) names the claim.
-- `api`, `web`: an identity provider can add people, push groups and deactivate people itself (SCIM 2.0). Someone it deactivates loses all access within 15 seconds, as when an administrator removes them. An owner creates the token, shown once. **Members & teams** shows whom the provider manages.
-- `api`, `slack`: when a turn waits for your approval or answer and you have had no page open for a minute, the request comes to your linked Slack account, once, with its buttons. Answering anywhere closes it everywhere. It is on for everyone with a linked account; **Settings → Preferences → Slack message while away** switches it off.
-- `api`: outbound webhooks can report `turn.needs_input`, a turn that waits for a person.
-- `api`, `web`: **Settings → Spend & usage → Pull request results** shows administrators how many of the pull requests the agent opened were merged, how long that took and what a merged one cost, by mission, agent and team, with a CSV. It counts from this version on, on GitHub, GitLab and Bitbucket, as their webhooks report merges; earlier pull requests are unknown, not zero. Members' own missions and agents are counted together and nobody is ranked.
+- Roles and teams from your identity provider, by OpenID Connect groups and SCIM 2.0 (Okta, Entra ID).
+- Approvals and questions reach their person in Slack once no cockpit page is open; `turn.needs_input` webhook event.
+- **Settings → Spend & usage → Pull request results**: merge rate, time and cost per merged pull request, with a CSV.
+- Member removal, **Sign out everywhere**, invitations that create a password account, and a searchable audit log.
+- Workspace snapshots in the cockpit, coloured code, and review comments from a line of the Changes tab.
+- `install.sh backup` and `restore`, a database that can be rolled back one release, and alerts for failing turns, model keys, sandboxes and sign-ins.
+- Helm: image pull secrets, node placement, extra volumes and database pool sizes.
 
 ### Changed
-- **Session retention days** keeps shared sessions, chat threads and the runs of team missions included, until someone deletes them. To delete them too, as before, turn on **Session retention includes shared** in the governance settings.
-- `POST /v1/sessions/cleanup` deletes sessions unused for the `idle_days` it is given (now required), at most 200 per call, and shared ones only with `include_shared`. It used to delete every session of the organization.
-- Knowledge bases no longer have a `vector_index` field in the API: it was a name that selected nothing.
-- Settings stored under the keys retired in 0.8.0 are moved to their new keys by the upgrade and no longer read where they were.
-- The sandbox settings page shows the two superseded image settings while the organization stores a value, so that it can be removed.
-- Helm: the web app no longer receives the sign-in secrets and `AUTH_TRUST_HOST`, which it never read.
-- Deprecated, to be removed after one release (the API reference marks them): `POST /v1/skills/import` (use `/v1/skills/parse` then `/v1/skills`), `POST /v1/sessions/{id}/share` and the WebSocket `share` message (use `PUT /v1/sessions/{id}/sharing`), `GET /v1/sessions/{id}/compactions`, `POST /v1/user/credentials/github/link` and `/test` (use `/github/pat`), and the `/api/v1/webhooks/…` and `/api/v1/admin/webhook-secret` addresses (point forges at `/v1/webhooks/…`).
-- Helm: with `postgresql.enabled: false`, `backend.database.adminUrl` is required (the same as `url` if one role does both); a release that already uses `url` for both keeps working, as does a URL given by `backend.extraEnv` or `backend.extraSecretRefs`.
-- Helm: uninstalling keeps the sandbox namespace and its workspaces, and the namespace enforces the Pod Security `baseline` level (`sandbox.podSecurity.enforce: ""` to set none).
-- **Compose installs: every setting of `.env` now reaches the API.** Up to 0.20 the Compose files passed a fixed list and silently dropped the rest, among them `GOOGLE_ALLOWED_DOMAIN`, `GITLAB_TOKEN`, `MATTERMOST_URL`, `MAJORDOME_SEARCH_PROVIDER` and the timeouts and limits. If your `.env` holds such a setting, it takes effect with this upgrade: the installer names them before it starts the new version, and the API names them in its log. Remove the ones you do not want. A line without a value is the default, and developer sign-in stays off on a server. Values the files compute (database addresses, `ENVIRONMENT=production`, the public address) still win, and the PostgreSQL passwords are not passed on.
-- Upgrading from 0.14 or earlier: 0.15 renamed the product, and nothing of the old names is read. Variables are `MAJORDOME_*` instead of `ROCKET_*`; the Compose project is `majordome` instead of `rocket-chat`, so it starts with new, empty volumes while the old data stays in `rocket-chat_postgres_data`; the database is `majordome` instead of `rocket_chat`; a repository keeps its files in `.majordome/` instead of `.rocket/`. The API now warns at start when it finds a `ROCKET_*` variable.
-- `install.sh` installs and updates to the latest published release, or to the one `MAJORDOME_VERSION` names in `.env`, instead of following the development branch, whose images may not be published yet. It saves the database before an update and stops if it cannot (`MAJORDOME_SKIP_BACKUP=true` updates without).
-- `scripts/dr_drill.py` needs `--admin-url`, works on databases with names of their own and drops only those. It needs a superuser, to install the `vector` extension.
-- `web`: `DISABLE_AUTH` is gone. It only hid the sign-in page, and the API refused everything behind it.
-- Compose installs: a container keeps at most 100 MB of logs (`MAJORDOME_LOG_MAX_SIZE`; a machine whose Docker sends logs elsewhere, such as `journald` or `fluentd`, goes on doing so: the installer leaves the limit out of the Compose file, and if you copy that file yourself, delete its `logging: *logging` lines), the API may take 4 GB of memory and the MCP runner 2 GB (`MAJORDOME_BACKEND_MEMORY_LIMIT`, `MCP_RUNNER_MEMORY_LIMIT`; `0` lifts them), and Docker gives the API 60 seconds to stop instead of 10 (`MAJORDOME_STOP_GRACE_PERIOD`).
+- Messages, answers, unsaved text and settings survive reconnections, reloads and refusals in the cockpit; keyboard, screen reader and touch use improved.
+- Session lists, streaming, usage and background jobs stay fast as data grows; old usage is summed up per day.
+- Sandboxes are paused, replaced and cleaned up without ending what runs in them or touching another installation's.
+- Deleting a session also deletes its volumes, snapshots and files; retention spares shared sessions unless you include them.
+- Older duplicate API routes are deprecated and go after one release (see the API reference).
 
 ### Fixed
-- `web`: lists in the mission, access, Slack and agent forms can be typed with commas and new lines as they are written, and no longer join words together.
-- `web`: a mission secret that was renewed is shown even when renewing the next one fails, and editing a mission far down the list brings its form into view.
-- `web`: a settings page that cannot read a list says so, with a retry, instead of showing it as empty.
-- `web`, `settings`: saving a settings page stores only what was changed, so the other settings keep following the platform's defaults, and **Back to default** removes a value instead of copying the default. An upgrade removes the copies of the default that organizations had stored.
-- `web`: retrying a failed turn from the turn history sends that turn's own message, a cost above 100 dollars is no longer shown as a fraction of a cent, and turns past the fiftieth can be listed.
-- `web`: a provider key can be stored for any provider a model can be routed to, not only six.
-- `web`: a file edited in the workspace, commit and pull request text and unsent review comments survive moving to another tab or reloading; settings, agents, skills, missions and MCP servers ask before unsaved changes are dropped.
-- `web`, `api`: saving a workspace file no longer overwrites what changed since it was opened (`PUT /v1/sessions/{id}/workspace/file` takes `base_version` and answers 409).
-- `web`, `settings`: the memory half-life shows the 30 days memories are ranked with (it showed 90), so choosing 90 now takes effect, and the context gauge shows the working size turns use when the organization stores none.
-- `web`, `api`: choosing the open workspace file reads it again, text typed while it is saved stays, and settings search and the team switches ask before dropping changes. A rating no longer shows on an answer that replaced the rated one, and the missing-key notice stays away when the chosen model needs no key.
-- `web`: a shared link that cannot be read says so and offers to retry instead of calling itself expired, and shared pages ask search engines not to index them. Earlier messages that were loaded stay when the connection drops, a checkpoint call that fails says so, Share is offered only once a conversation exists, and a member is told whom to ask instead of being sent to an administrator's page.
-- `web`: a notice above the message field says when no model provider key is set up (`GET /v1/me/model-access`).
-- `web`: administrators can reset a member's password and export answer ratings from the cockpit, and people see their own ratings again after a reload.
-- `api`: turns that wait for a person no longer hold a database connection each. A replica keeps all its session locks on one connection, so many open questions or approvals cannot stop new turns from starting; a turn that finds the database full or away starts once it answers.
-- `api`: the first requests after a database restart or failover no longer fail.
-- `api`: with several replicas, streamed text no longer slows down as more turns stream at once: a replica announces the events of all its turns together instead of with a database commit each.
-- `api`: the memory a server keeps for reconnecting pages is bounded and is given back once a conversation is over, instead of growing until the next restart.
-- `api`: the jobs that run every few seconds or every hour read only what they use, with indexes for them and for the session list, so their cost no longer grows with everything ever stored. The hourly search for unused workspaces no longer loads every conversation of the week, which could exhaust the server's memory. The upgrade adds the indexes while turns go on.
-- `api`: recording a tool call costs the same at the end of a long turn as at its start; it rewrote all the turn's calls each time.
-- `web`: a page that follows a running turn asks for the session's cost once every eight seconds instead of twice, and the answer no longer reads the whole conversation. An update of a session is read once per server for all the open session lists.
-- `api`: checking who may use a session (each file of a preview, each panel, each incoming event) and changing its title, mode or sharing no longer read and write its whole conversation. The answers of `PATCH /v1/sessions/{id}`, `PATCH /v1/sessions/{id}/flags` and `POST /v1/sessions/{id}/share` leave the conversation out; read it with `GET /v1/sessions/{id}`.
-- `api`: the session list no longer sends the agent's plan and progress files with each session, only what a list shows; no answer of the API holds those two files.
-- A conversation created twice by a slow or lost answer is made once: `POST /v1/sessions` takes a `message_id`, and sending the request again returns the same conversation.
-- Sending the same words again after an interrupted turn counts as a turn of its own, so Edit and Rewind no longer refuse until the page is reloaded.
-- A message made only of files is taken by the API and the live connection, instead of being dropped.
-- When several approvals or questions wait at once, all of them are kept: answering one no longer hides the others and leaves the turn hanging.
-- A message or an answer sent as the connection drops is kept by the page, across a reload too, and sent again until the server has it, once. The page notices within seconds that a connection went silent.
-- Stop pressed while disconnected puts a message that was not sent back in the composer; queued messages are still sent.
-- The composer shows the supervision mode a plan was approved in.
-- A message that was refused goes back in the composer with its files and the reason; one sent without a live connection goes out as an ordinary request.
-- Someone who can only read a conversation sees why beside a disabled composer, and a page whose sign-in ended or whose access was withdrawn says so, with a way back, instead of "Reconnecting…".
-- A question chooses only what the agent recommends in advance, and your own answer no longer carries an option you did not choose.
-- A refused change of agent, model, supervision mode or reasoning effort is taken back with the reason. A collaborator can change the agent and model of a shared conversation.
-- The reasoning effort chosen before the first message applies to it.
-- A message sent before the page has listed the agents goes to the conversation's own agent (or to the default one), no longer to the agent of the conversation open before.
-- A first message with files whose answer was lost keeps its conversation: the page could delete it while the agent was working in it.
-- Reloading during an answer keeps the order of what came before it, and a conversation whose server restarted says that the work goes on.
-- An approval answered in Slack, in another tab or through the API leaves every other screen at once (`approval_decided` event), and does not come back after a reload.
-- `web`, `api`: a person invited to an installation with password accounts chooses a name and a password on the invitation's page. Before, only an administrator could make their account (`POST /api/auth/invitations/lookup` and `/accept`).
-- `api`: a bearer token of your OpenID Connect provider is accepted with an issuer and an audience alone, as documented: the signing keys are found through the provider's discovery document.
-- `api`: when the database cannot say who signs in, the sign-in is refused with a message instead of opening a session with a guessed role.
-- `web`: signing in with a password or as a trial leads back to the page that asked for it, such as an invitation, as single sign-on did; a link to another site leads to the start page.
-- `web`: when the server does not answer, the sign-in page says so and offers to try again, instead of showing a form that cannot work.
-- `web`: the home link has a name for screen readers on a phone, and the text of buttons that delete is easier to read in the light theme.
-- `docs`: the callback addresses to register at Google and GitHub were wrong in the single sign-on guide.
-- Testing or linking a GitHub token when GitHub cannot be reached now says so; the token is no longer reported valid or saved unchecked.
-- The skill test endpoint, which reported success for any id without checking anything, is removed.
-- A session can go back to the organization's supervision mode: choosing *Org default* now takes effect.
-- What was allowed for a session is listed beside its permission mode, where each approval can be revoked.
-- The audit log can be filtered by kind of event, person, session and date across its whole history, not only the rows already loaded, and each row shows what it is about.
-- `api`: a server no longer keeps every model call in memory for its `/metrics` page; it keeps running sums per model.
-- `api`: Settings > Usage adds up the month in the database in one pass; it read every model call of the month four times and could stop the server for seconds.
-- `api`: a semantic code search no longer holds up the other conversations of the server while it compares vectors.
-- Deleting a session, whichever way (by hand, by retention, by an administrator's clean-up), also deletes its sandbox volume, those its subagents left, its workspace snapshots and its files. What could not be deleted because the cluster or the bucket did not answer is tried again until it is gone; before, it stayed forever.
-- Retention no longer deletes a session that is working, waiting for something or has a running sandbox.
-- The usage ledger, code embeddings and spend counters no longer grow without end: model calls older than 13 months are summed up per day with the same totals (**Usage detail months**), embeddings no search has used for 60 days are deleted (**Code embedding retention days**), and counters go with their window or session.
-- On Kubernetes, starting a sandbox no longer makes every file of the workspace group-writable: the volume's group is set once, when the volume is new, so files keep their modes (a private key stays `0600`) and large workspaces start faster. `sandbox.fsGroupChangePolicy: Always` restores the previous behaviour.
-- Knowledge base searches use a vector index, on PostgreSQL with pgvector 0.8 or later, instead of comparing the question with every stored chunk, and importing or searching documents holds no database connection while the embedding model answers.
-- A conversation that could not be deleted (network down, not allowed) stays in the list and the list says why, instead of disappearing until the next reload. Conversations deleted elsewhere leave the list at its next refresh.
-- Typing Japanese, Chinese or Korean: the Enter that accepts a word no longer sends the message or saves the field.
-- The copy buttons work on a cockpit served over plain HTTP, and say so when the browser refuses to copy, showing the text to copy by hand.
-- The agent's terminal fits its panel again after the panel is resized.
-- A closed conversation list and the chosen inspector tab are still so after a reload.
-- A conversation that cannot be opened says so and offers to retry, instead of loading for ever; a live connection that never opens is announced too.
-- An open Git tab follows the agent's changes and what other participants publish from theirs, and the conversation shows each publication. While a turn edits, it is read again at most every 15 seconds.
-- Turn notifications cover every conversation of yours, not only the open one. The browser is asked for permission when you switch them on (not when a page loads), and Settings shows whether it allows them. Several open tabs tell you once, and not about a conversation one of them shows.
-- Messages, steps, checkpoints and runs of another day show their date, not only the time.
-- Files sent with a message can be downloaded from the conversation, also after a reload and in a fork, which now keeps its own copy of them (binary documents included, also those sent before this change).
-- Keyboard use: a new conversation is ready to type in, a skip link reaches the message field, each conversation of the list is one tab stop, dialogs keep the focus inside and give it back, and the model list follows the arrow keys.
-- On a touch screen the conversation list shows its buttons instead of hiding them, and several texts and buttons that were unreadable or unnamed in the light theme or to a screen reader are fixed.
-- A long answer no longer makes the page stutter while it streams.
-- Scrolled up in a conversation, what you are reading stays where it is while an answer grows below it.
-- A `/compact` whose summary had to be rebuilt from the tool history says so on its card, as a turn's own compaction does.
-- The comment a run posts on a Jira or Linear ticket ends with a link to its session.
-- Conversations from Discord, and those a GitLab, Bitbucket, Jira or Linear event started, show where they come from with a link back, and Discord ones are listed with the other chat threads by the sidebar's Slack filter.
-- Slack, Teams, Mattermost and Discord answers link to their session on a Compose install too, and the Slack app manifest returns to the public address instead of the server's internal one.
-- Every long task has budgets of its own: a second one in the same conversation no longer stops at the first step limit, or continues on what the first one left.
-- A long task that continues by itself now shows its use of turns, tokens and time above the message field, warns at 80%, survives a reload, and can be stopped from continuing. Stopping it also works on a server without a database. The bar goes away once nothing will carry the task on by itself (the turn ended, failed or was stopped), long tasks left open by earlier releases are closed at upgrade, and someone who can only read a session is offered neither that button nor its snapshot actions.
-- The web app no longer offers made-up agents and models when it cannot read the server's lists, or a session that exists only in the page when it cannot create one.
-- An agent whose stored default permission mode is not a known one no longer replaces your own preference with the platform default.
-- A kept plan that cannot be written back into a new sandbox is no longer lost silently: the agent is told and given the copy, which stays with the session. A repository skill the sandbox cannot read is no longer reported as missing, and editing an MCP server whose stored secret cannot be opened says so instead of erasing it. An empty API key or client secret, or another way to sign in, drops the stored one.
-- In production the API and the migration step no longer start without a database: they kept everything in memory and lost it at the next restart. `MAJORDOME_ALLOW_IN_MEMORY_STORE=true` starts them anyway.
-- Helm: with `postgresql.existingSecret` the API now connects to the bundled database (it ran in memory), and with `integrations.existingSecret` the API now receives the credentials.
-- Helm: the chart reference named values the chart does not read. Naming an identity provider (`auth.oidc.issuer`, a Google or GitHub client id) is now enough to offer it; `auth.enabled: false` keeps it off.
-- Helm: every key of `backend.env` reaches the API (most unknown ones were silently dropped; check yours before upgrading, as they now take effect). Credential-looking ones go to the chart Secret.
-- Helm: the ingress body size follows `MAJORDOME_ATTACHMENT_MAX_BYTES`, and `global.airGapped` also stops the model catalogue fetch at start-up.
-- Helm: the backend disruption budget is no longer made for a single replica, where it blocked node drains (`backend.podDisruptionBudget.blockDrains: true` keeps it).
-- Helm: the workspace backup job named an image that no longer exists (now `alpine/kubectl`), reports a failure when it cannot list volumes, and can delete the backups of sessions without a workspace after `sandbox.snapshots.backup.orphanDays` (off by default: that includes idle sessions whose workspace was released).
-- `migrations`: an upgrade no longer blocks a running platform behind a table that is in use. A migration waits at most 5 seconds for a table, lets the application go on and tries again (`MAJORDOME_MIGRATION_LOCK_TIMEOUT_SECONDS`; `0` waits as before), and each migration is saved on its own, so an interrupted upgrade goes on where it stopped.
-- The restore runbook left a database on which the API could not start, for lack of rights, and could not be followed by a schema owner without superuser rights. `/v1/ready` now checks that the API can read its tables.
-- The recovery drill dropped `majordome_restore`, the database the restore runbook puts in service.
-- `web`: a deployment that sets `PLAYWRIGHT_TEST` no longer skips the sign-in page.
-- `docs`: the operations pages no longer describe removed settings, a migration job the chart makes unnecessary, or Slack token variables; sandboxes are said to pause after 30 minutes, as they do. The documentation check now compares stated defaults with the code and the chart.
-- **The cost alert** never fired at the $5 an hour it names: it compared dollars per second. It now adds up the last hour. Turn durations are measured up to 8 hours instead of one minute, and the duration alert waits for one hour, since turns of 20 minutes are ordinary.
-- Linking an account right after a clone failed for lack of one takes effect with the next clone; the git gateway used to remember the missing, removed or refused credential for 50 minutes.
-- A member of several organizations can link the same kind of account in each of them (migration `115_credentials_per_org`).
-- A clone that was interrupted no longer keeps one of the git gateway's slots, which in the end left every clone waiting.
-- An open terminal keeps its sandbox from being paused for inactivity, and one opened after the API restarted has the sandbox type's and the agent's variables.
-- The app preview serves paths with brackets (Next.js dynamic routes), spaces and accents, and says that live reload is not available.
-- Redaction patterns may contain commas (`EMP\d{1,3}`): one pattern per line. A pattern an earlier version cut at its comma has to be entered again.
-- An egress allowlist entry that would allow nothing (a URL, a `*.suffix` pattern on Kubernetes) is refused with the reason when it is saved.
-- A linked PDF over 2 MB is imported into a knowledge base (up to 30 MB), and the page says when only part of a source was imported.
-- Helm: sleeping workspaces no longer fill the sandbox quota after 16 sessions. Volumes have their own limit (`sandbox.quota.volumes`, 4 per pod), the storage quota is 6000Gi, and a full quota is explained instead of shown as a raw cluster error.
-- A Kubernetes API that stops answering no longer holds a session: every call ends after 30 seconds.
-- A sandbox is not paused for inactivity when its session came back while its workspace was being saved, or when a command or a terminal of another server uses it.
-- Several installations can share a Docker host: each pauses, cleans up and removes only its own sandboxes, workspaces and egress proxies. Those made by an earlier version are taken up when their session is in this installation's database, and otherwise left alone.
-- Changing a sandbox type, limits, image or network rules no longer ends what runs in a session's sandbox: it is replaced, its workspace kept, once nothing runs in it. Stricter network rules still apply at once in a running sandbox, and the agent is told what is waiting. A coding CLI agent chosen while something runs in a sandbox without its tools is refused until that ends.
-- `deploy`: both Compose files pass `OIDC_SCOPES` to the API, which was documented but never reached it.
-- Delegating to a subagent no longer fails when nothing had yet woken the sandbox in that turn.
-- Without a database, only a saved change is kept, a wait taken by a turn ends, and one organization can no longer move or erase the values given to another's mission run.
-- `majordome-runner login`: the stored Claude token is never readable by other accounts of the machine, not even while it is written.
-- A long task cancelled at the moment its turn ends stays cancelled, and everything its turns used is counted: the end of the turn wrote back what it had read before, so the next turn could start anyway.
-- The [comparison with other agents](https://github.com/Misfits09/majordome/blob/master/doc/compare.md) is dated row by row and rests on each maker's own pages: Devin, Copilot, Codex, Claude Code in Slack, OpenHands, Coder and Centaur are corrected, and what only third parties said is gone.
-- `web`: reloading or reconnecting while a command runs shows what the agent thought and said before it, and a command whose start was no longer kept shows when it ends. The first event of a new conversation is asked for again when it is lost on the way.
-- `docs`: the warm pool of Kubernetes sandboxes is described as what it is: it keeps the sandbox image on some nodes. Sessions do not take its pods over, and the Docker driver has none.
-- A release is no longer published from a commit whose checks did not pass: it waits for the CI run of the tagged commit, and the image, quickstart and cluster checks now block a pull request when they fail.
+- Long tasks keep budgets of their own, stay cancelled, and show their use above the message field.
+- Upgrades no longer block a running platform, and work for a database owner without superuser rights.
+- Helm: documented values that did nothing now work, and installing, upgrading and uninstalling lose no data.
+- Turns that wait for a person no longer hold a database connection, and the first requests after a failover succeed.
+- The cost alert, the restore runbook and the recovery drill work as documented.
 
 ### Security
-- `web`: removing a key, token, webhook, limit, invitation or other item in Settings asks first, and a refusal is shown.
-- `web`: signing out, or signing in as someone else or in another organization, removes the previous person's conversation titles, unsent text and last conversation from the browser.
-- `api`: administrators can remove a member (**Settings → Members & teams**, `DELETE /v1/admin/users/{id}`). Their sign-ins, API tokens, keys, connected accounts and runners stop working at once, their personal missions are paused and what works for them stops; only an invitation brings them back, whichever account of that address they sign in with. Their sessions, agents and other objects are kept, readable by administrators and transferable to a member (`/v1/admin/former-members`).
-- `api`: two owners removing or demoting each other at the same moment can no longer leave an organization without an owner.
-- `api`: changing a password, having it reset by an administrator and the new **Sign out everywhere** end every other sign-in of the person, on every device, within 15 seconds; the other tabs of the browser that changed it stay live. Sign-ins made before the upgrade keep working until then.
-- `api`: a person with a temporary password can do nothing but choose their own.
-- `api`: an open session list follows a change of role or team, and closes when the person's access ends.
-- `api`: guesses of the current password when changing it are counted, and lock the account, as at sign-in. Guesses sent at the same moment each count.
-- `api`: somebody who is not a member of an organization any more is refused everywhere; they could still read what was shared with the whole organization.
-- `api`: while the database does not answer, nobody has more rights than the role last read for them, or reading only.
-- `api`: **on upgrade**, bearer tokens of your OpenID Connect provider need `OIDC_AUDIENCE`, must belong to a person who signed in here, and give the role that person holds now, not the one the token claims. `OIDC_BEARER_TRUST_CLAIMS=true` (Helm: `auth.oidc.trustBearerClaims`) restores the earlier behaviour.
-- `api`: **on upgrade**, a sign-in through a provider that does not say the e-mail address is verified is refused. For a provider that never says it and assigns the addresses itself, such as Microsoft Entra ID, set `OIDC_ASSUME_EMAIL_VERIFIED=true` (Helm: `auth.oidc.assumeEmailVerified`).
-- `api`: someone invited to one organization no longer also becomes a member of the default one by signing in through single sign-on.
-- A read-only member can no longer save or remove their stored tokens and keys (GitLab, Bitbucket, signing key, Slack connection, model keys, MCP values and sign-ins), unlink a chat account, or reset their sessions.
-- Only a session's owner or an administrator can clear its permission mode; before, anyone working in it could remove the mode the owner had chosen.
-- The organization's spend by member and by credential is shown to owners and administrators only; everyone else sees totals, agents and models.
-- Opening a preview takes write access to the session, and a preview link stops working as soon as its person loses that access; before, readers could send requests into the sandbox for an hour.
-- The turn rate limit now covers every way to ask for a turn (the cockpit's live connection, a session opened with a first message and templates, besides the API route); a refused message goes back in the box.
-- Wrong passwords lock an account for the address that sent them, and for everybody only after 50 failures, so knowing an e-mail no longer keeps its owner out. The Compose files and the Helm chart now trust their gateway or ingress (private ranges) to say who is calling, so sign-in limits and the audit log see each person's address; set MAJORDOME_TRUSTED_PROXIES to nothing to ignore that header as before. In Helm the setting now reaches the API. Setup health warns about an unlisted proxy.
-- The web app no longer passes a caller's `X-Forwarded-For` on to the API, which would have believed it: reached directly, a caller could choose the address that sign-in limits, mission IP ranges and the audit log see. If a proxy of yours sends the API's paths through the web app, set `MAJORDOME_WEB_TRUST_FORWARDED_FOR=true` (Helm: `frontend.trustForwardedFor`).
-- Only its author or an administrator can remove an organization memory, and the audit log records who approved, replaced or removed one. The memory inspector is also readable in the light theme.
-- The audit log now records every change a person makes to what the organization holds, including deleting or sharing a session, agents, skills, missions and runs started by hand, tool servers, Slack bots, forge tokens and connected accounts: who, what and which fields, never a value. That covers a session shared as it is created, and a request of any size. Team and webhook changes, which were silently not recorded, are recorded again.
-- Helm: the bundled PostgreSQL no longer has a published default password. New installs get two generated ones, upgrades keep the password in use (set `postgresql.password` to replace the former default; under Argo CD, which cannot see it, see the chart page), and only the backend may connect (`postgresql.networkPolicy`). The server takes the configured passwords at each start (`postgresql.syncPasswords`). Tools that render without reading the cluster (Argo CD, `helm template`) should be given the passwords.
-- Helm: identity-provider client secrets and `NEXTAUTH_SECRET` are kept in the chart Secret instead of in clear in the backend Deployment.
-- The API image runs as an unprivileged user (10001); on Compose it first takes over the files earlier releases wrote as root (`MAJORDOME_RUN_AS_ROOT=true` keeps it root). Every pod of the Helm chart meets the Kubernetes `restricted` standard: no root, no capabilities, seccomp, read-only root filesystem, and no service account token where none is used.
-- Compose installs: PostgreSQL is on a network that only the API joins, so programs started by the MCP runner cannot reach it any more. A container of your own that uses the database joins the network `database`.
-- A linked account that was removed (GitHub, a forge, Slack, a signing key) stops being used at once on every replica: nothing falls back to a copy in a server's memory. A link or removal that could not be stored now says so.
-- An organization's redaction pattern can no longer freeze the API: patterns run in a time proportional to the text, and one that cannot (look-around, back-references) is refused when it is saved. The API takes several patterns as a list or one per line: a single text with a comma is refused.
-- A PDF imported into a knowledge base is read in a process of its own, with a time and memory limit: one made to be slow no longer freezes the API.
-- Kubernetes: a sandbox may write at most 10Gi outside its workspace, so that one build cannot fill the disk of its node (`sandbox.ephemeralStorage`; `0` sets no limit, as before).
-- On Docker, a sandbox that fills its host's disk (more than `SANDBOX_DOCKER_DISK_LIMIT`, 50Gi by default, `0` for no limit) is stopped, alone. Its workspace is kept and the agent is told why. Sandboxes already over the limit when you upgrade are stopped only if they go on growing.
-- One sandbox can no longer take every connection of the egress proxy it shares with the sandboxes that have the same allowlist (Docker): each has 256 of its own.
-- **Always for this command in this repository** now answers only the command that was shown, for the test, build, lint and type-check tools too: remembering one of theirs used to allow any command the agent gave that tool there, and a command split over several lines counted as the same one on a single line. Some approvals remembered earlier are asked once more.
-- Review missions follow the repository's instructions (`AGENTS.md`, `CLAUDE.md`, folder files, repository skills and roles) as the base branch has them, with the built-in agent, Claude Code and Codex, and the reviewer is told when the pull request changes them. Before, a pull request could rewrite the rules it was reviewed by. A `.majordome/PLAN.md` or `PROGRESS.md` the pull request commits is no longer given to the reviewer as its own; a review under way at the upgrade starts its plan again.
-- Releases are signed: every image, the Helm chart and the release files carry a signature and provenance that `gh attestation verify` checks. Images are built from base images named by digest and check each tool they download, and the bill of materials lists those tools.
-- The release pipeline runs only pinned code: actions by commit, downloaded tools by checksum, and write access only in the jobs that publish. A development build can no longer take the name of a release.
+- Sign-in, tokens and memberships end within 15 seconds of a removal, password change or deactivation.
+- Reviews follow the base branch's instructions, never those the reviewed pull request writes.
+- **Always for this command** allows only the command shown, for test and build tools too.
+- API, web and runner containers run without root; the bundled PostgreSQL has no published password and accepts only the API.
+- Sandboxes have disk and connection limits, and PDFs and redaction patterns can no longer freeze the API.
+- Images, chart and release files are signed (`gh attestation verify`), and built from pinned tools and base images.
+
+### Upgrade notes
+- Compose: every setting of `.env` now reaches the API, where a fixed list did; the installer and the API's log name those that newly take effect.
+- `install.sh` follows published releases (`MAJORDOME_VERSION` chooses one) and saves the database before an update.
+- OpenID Connect bearer tokens need `OIDC_AUDIENCE` and a person who signed in before (`OIDC_BEARER_TRUST_CLAIMS=true` restores the earlier behaviour).
+- A sign-in whose provider does not say the e-mail is verified is refused: with Entra ID, set `OIDC_ASSUME_EMAIL_VERIFIED=true`.
+- Set `MAJORDOME_TRUSTED_PROXIES` to your proxies; if one sends API paths through the web app, also set `MAJORDOME_WEB_TRUST_FORWARDED_FOR=true`.
+- Production no longer starts without a database (`MAJORDOME_ALLOW_IN_MEMORY_STORE=true` allows it).
+- Helm: `backend.database.adminUrl` is required with an external database, all of `backend.env` takes effect, and Argo CD should be given the PostgreSQL passwords.
+- The API container takes over files earlier releases wrote as root (`MAJORDOME_RUN_AS_ROOT=true` keeps root); on Compose only the API reaches PostgreSQL.
+- `POST /v1/sessions/cleanup` requires `idle_days`; a redaction pattern with look-around or back-references is refused.
+- From 0.14 or earlier: names of the former product (`ROCKET_*`, its database, Compose project and `.rocket` folders) are not read; rename them first.
 
 ## [0.20.0] - 2026-12-29
 
