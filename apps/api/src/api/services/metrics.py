@@ -602,8 +602,8 @@ def _render_concurrency(app_state: object | None) -> list[str]:
     TURN_QUEUE_DEPTH.set(None, float(getattr(gate, "queued", 0)) if gate is not None else 0.0)
     TURN_CONCURRENCY_LIMIT.set(None, float(getattr(gate, "limit", 0)) if gate is not None else 0.0)
     DOCKER_CALLS_IN_FLIGHT.set(None, float(blocking_calls_in_flight()))
-    locks = getattr(app_state, "session_write_locks", None)
-    SESSION_LOCKS.set(None, float(getattr(locks, "size", 0)) if locks is not None else 0.0)
+    locks = session_locks_of(app_state)
+    SESSION_LOCKS.set(None, float(locks.size) if locks is not None else 0.0)
     return []
 
 
@@ -894,6 +894,13 @@ class SessionWriteLocks:
             yield True
         finally:
             lock.release()
+
+
+def session_locks_of(state: object) -> SessionWriteLocks | None:
+    """The application's session locks (``app.state``), typed: a method they lack is an error of
+    ``mypy``, not of the request that needed it."""
+    locks: SessionWriteLocks | None = getattr(state, "session_write_locks", None)
+    return locks
 
 
 async def _acquired_soon(lock: asyncio.Lock) -> bool:

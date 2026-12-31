@@ -15,7 +15,7 @@ from api.routers.sessions_list import (
     _publish_session_updated,
     session_list_item,
 )
-from api.services.metrics import SessionWriteLocks
+from api.services.metrics import session_locks_of
 from api.services.session_rewind import SandboxNotRunning, restore_files, rewind_conversation
 from api.services.session_support import user_turns_in
 
@@ -67,7 +67,7 @@ class RewoundSession(SessionListItem):
 @asynccontextmanager
 async def between_turns(state: Any, session_id: str) -> AsyncIterator[None]:
     """Keep every replica from starting a turn meanwhile; 409 while one runs."""
-    locks: SessionWriteLocks | None = getattr(state, "session_write_locks", None)
+    locks = session_locks_of(state)
     if locks is None:
         yield
         return

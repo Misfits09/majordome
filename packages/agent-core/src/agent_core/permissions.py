@@ -306,19 +306,21 @@ def gated_call(name: str, arguments: dict[str, Any], active_repository: str = ""
 
 
 def _normalised_command(arguments: Mapping[str, Any]) -> str:
-    return " ".join(str(arguments.get("command") or "").split())
+    """The command with its spacing evened out, line by line: a new line starts a new command."""
+    lines = str(arguments.get("command") or "").splitlines()
+    return "\n".join(line for raw in lines if (line := " ".join(raw.split())))
 
 
 def rememberable_command(name: str, arguments: Mapping[str, Any]) -> str | None:
     """What a ``repository`` rule saved from these (approval card) arguments matches.
 
-    ``""`` for a tool that runs no command (every call of the tool), the command for a shell
-    tool, and ``None`` when the card only showed part of the command: a rule saved from a cut
-    command would never match the real one.
+    ``""`` for a call that names no command (every such call of the tool), the command it names
+    otherwise (``run_tests`` takes one too), and ``None`` when the card only showed part of it: a
+    rule saved from a cut command would never match the real one.
     """
-    if name not in _SHELL_TOOLS:
-        return ""
     raw = str(arguments.get("command") or "")
+    if name not in _COMMAND_TOOLS or (name not in _SHELL_TOOLS and not raw.strip()):
+        return ""
     if not raw.strip() or raw.endswith(CUT_NOTICE.format(limit=MAX_APPROVAL_ARGUMENT_CHARS)):
         return None
     return _normalised_command(arguments)
@@ -342,9 +344,11 @@ def covering_rule(
     for rule in remembered.rules:
         if rule.tool != need.action_type:
             continue
-        if rule.command and rule.command != command:
-            continue
-        if rule.scope == "repository" and (not repository or rule.repository != repository):
+        if rule.scope == "repository" and (
+            not repository
+            or rule.repository != repository
+            or (rule.tool in _COMMAND_TOOLS and rule.command != command)
+        ):
             continue
         if rule.scope in APPROVAL_RULE_SCOPES:
             return rule
@@ -368,6 +372,9 @@ def _bounded_arguments(arguments: Mapping[str, Any]) -> dict[str, Any]:
 
 def approval_details(name: str, arguments: Mapping[str, Any], repository: str) -> ApprovalDetails:
     """What an approval card shows for this call: its arguments and, for an edit, the diff."""
+    if name in _COMMAND_TOOLS and arguments.get("command") is None:
+        # Shown as text, a null would read as a command named "null", here and in a saved rule.
+        arguments = {key: value for key, value in arguments.items() if key != "command"}
     return ApprovalDetails(
         tool=name,
         arguments=_bounded_arguments(arguments),

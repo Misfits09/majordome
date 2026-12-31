@@ -59,8 +59,6 @@ from sandbox_driver.exec_stream import (
 )
 from sandbox_driver.idle_pause import IdlePauseMixin, latest_use
 from sandbox_driver.image_policy import pull_policy_for
-from sandbox_driver.liveness import without_live
-from sandbox_driver.patcher import apply_unified_diff
 from sandbox_driver.process import DockerProcess, shell_command
 from sandbox_driver.pty import SHELL_LAUNCHER, DockerPty
 from sandbox_driver.replacement import (
@@ -78,10 +76,8 @@ from sandbox_driver.utils import (
     CLIENT_DEADLINE_MARGIN_SECONDS,
     KILLED_EXIT_CODE,
     SANDBOX_UID_GID,
-    build_list_files_command,
     hit_deadline,
     normalize_workspace_path,
-    parse_list_files_output,
     parse_memory_to_bytes,
     sandbox_dropped_capabilities,
     slice_lines,
@@ -93,13 +89,12 @@ from sandbox_driver.volume_copy import (
     copy_script,
     parse_copy_report,
 )
+from sandbox_driver.workspace_ops import WorkspaceOps
 from specifications.interfaces.sandbox import (
     CopiedWorkspace,
     ExecResult,
-    FileStat,
     ProcessChannel,
     PtyChannel,
-    SandboxDriverProtocol,
     SandboxStatus,
     SessionLivenessCheck,
     WorkspaceSnapshot,
@@ -134,9 +129,7 @@ _STREAM_ERRORS = (
 )
 
 
-class DockerSandboxDriver(
-    SessionEnvMixin, IdlePauseMixin, SandboxDriverProtocol, WorkspaceSnapshotter
-):
+class DockerSandboxDriver(SessionEnvMixin, IdlePauseMixin, WorkspaceOps, WorkspaceSnapshotter):
     """Manages ephemeral Docker containers attached to persistent named volumes."""
 
     def __init__(
@@ -1006,42 +999,6 @@ class DockerSandboxDriver(
                 self._file_runner(session_id), target, data, overwrite=overwrite
             )
 
-    async def list_files(
-        self,
-        session_id: str,
-        directory: str = "/workspace",
-        max_depth: int = 3,
-    ) -> list[FileStat]:
-        target_dir = normalize_workspace_path(directory)
-        cmd = build_list_files_command(target_dir, max_depth)
-        res = await self.exec_command(session_id, cmd)
-        if res.exit_code != 0:
-            raise SandboxExecutionError(f"Failed to list directory {directory}: {res.stderr}")
-
-        try:
-            return parse_list_files_output(res.stdout)
-        except ValueError as err:
-            raise SandboxFilesystemError(f"Failed parsing file listing: {err}") from err
-
-    async def apply_patch(
-        self,
-        session_id: str,
-        path: str,
-        patch_content: str,
-    ) -> bool:
-        target_path = normalize_workspace_path(path)
-        try:
-            current_content = await self.read_file(session_id, target_path)
-        except (FileNotFoundError, SandboxError):
-            return False
-
-        clean, patched_content = apply_unified_diff(current_content, patch_content)
-        if not clean:
-            return False
-
-        await self.write_file(session_id, target_path, patched_content, overwrite=True)
-        return True
-
     async def open_pty(self, session_id: str, cols: int = 80, rows: int = 24) -> PtyChannel:
         """Start a login shell in the container with a real TTY."""
         self.record_activity(session_id)
@@ -1166,44 +1123,6 @@ class DockerSandboxDriver(
                     if await self._pause_if_idle(session_id, last_time):
                         paused.append(session_id)
         return paused
-
-    async def cleanup_inactive_sandboxes(
-        self,
-        threshold_seconds: float | None = None,
-        is_live: SessionLivenessCheck | None = None,
-    ) -> list[str]:
-        """Purge hibernated workspaces of sessions that no longer exist.
-
-        Disabled unless a positive threshold is configured: the workspace is the session's
-        working copy, so it is removed with the session, not on a timer. ``is_live`` guards the
-        timer path against destroying work a user can still resume.
-        """
-        threshold = (
-            threshold_seconds if threshold_seconds is not None else self.inactivity_cleanup_seconds
-        )
-        if threshold <= 0:
-            return []
-        now = time.time()
-        cleaned: list[str] = []
-        idle = {s: t for s, t in self._last_activity.items() if now - t >= threshold}
-
-        for session_id, last_time in (await without_live(idle, is_live)).items():
-            status = await self.get_status(session_id)
-            if status in (SandboxStatus.HIBERNATED, SandboxStatus.ERROR):
-                logger.info(
-                    "Purging orphaned sandbox workspace %s (idle %.1fs, threshold %.1fs)",
-                    session_id,
-                    now - last_time,
-                    threshold,
-                )
-                try:
-                    await self.destroy_workspace(session_id)
-                except Exception as err:
-                    logger.warning("Orphaned workspace %s is still there: %s", session_id, err)
-                    continue
-                cleaned.append(session_id)
-                self._last_activity.pop(session_id, None)
-        return cleaned
 
     async def reconcile_inactivity(
         self,

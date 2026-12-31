@@ -12,11 +12,10 @@ from pydantic import BaseModel
 
 from api.auth.access import session_for_caller
 from api.services.agent_access import AgentAccessDenied
-from api.services.goals import pause_goal, publish_goal
-from api.services.metrics import SessionWriteLocks
+from api.services.goals import cancel_goal, pause_goal
+from api.services.metrics import session_locks_of
 from api.turns.maintenance import session_model
 from specifications.interfaces.events import EventBusProtocol, EventType, SessionEvent
-from specifications.interfaces.session import GoalStatus
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/v1", tags=["Goals & Waits"])
@@ -120,16 +119,10 @@ async def cancel_session_goal(session_id: str, request: Request) -> GoalCancelle
     if not goal_store:
         raise HTTPException(status_code=404, detail="No goal store configured")
 
-    goal = await goal_store.get_goal(session_id, req_org)
+    event_bus: EventBusProtocol | None = getattr(request.app.state, "event_bus", None)
+    goal = await cancel_goal(goal_store, event_bus, session_id, req_org)
     if not goal:
         raise HTTPException(status_code=404, detail="No goal found for this session")
-
-    if goal.status in (GoalStatus.ACTIVE, GoalStatus.PAUSED):
-        goal.status = GoalStatus.CANCELLED
-        await goal_store.update_goal(goal)
-        event_bus: EventBusProtocol | None = getattr(request.app.state, "event_bus", None)
-        if event_bus:
-            await publish_goal(event_bus, goal)
     return GoalCancelled(status=goal.status.value, session_id=session_id)
 
 
@@ -209,7 +202,7 @@ async def trigger_session_compaction(session_id: str, request: Request) -> Compa
     if not orchestrator:
         raise HTTPException(status_code=500, detail="Orchestrator not available")
 
-    locks: SessionWriteLocks | None = getattr(request.app.state, "session_write_locks", None)
+    locks = session_locks_of(request.app.state)
     async with locks.lock_if_free(session_id) if locks else nullcontext(True) as free:
         if not free:
             return CompactSessionResponse(

@@ -155,6 +155,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `deploy`: both Compose files pass `OIDC_SCOPES` to the API, which was documented but never reached it.
 - Delegating to a subagent no longer fails when nothing had yet woken the sandbox in that turn.
 - Without a database, only a saved change is kept, a wait taken by a turn ends, and one organization can no longer move or erase the values given to another's mission run.
+- `majordome-runner login`: the stored Claude token is never readable by other accounts of the machine, not even while it is written.
+- A long task cancelled at the moment its turn ends stays cancelled, and everything its turns used is counted: the end of the turn wrote back what it had read before, so the next turn could start anyway.
 
 ### Security
 - `web`: removing a key, token, webhook, limit, invitation or other item in Settings asks first, and a refusal is shown.
@@ -189,6 +191,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Kubernetes: a sandbox may write at most 10Gi outside its workspace, so that one build cannot fill the disk of its node (`sandbox.ephemeralStorage`; `0` sets no limit, as before).
 - On Docker, a sandbox that fills its host's disk (more than `SANDBOX_DOCKER_DISK_LIMIT`, 50Gi by default, `0` for no limit) is stopped, alone. Its workspace is kept and the agent is told why. Sandboxes already over the limit when you upgrade are stopped only if they go on growing.
 - One sandbox can no longer take every connection of the egress proxy it shares with the sandboxes that have the same allowlist (Docker): each has 256 of its own.
+- **Always for this command in this repository** now answers only the command that was shown, for the test, build, lint and type-check tools too: remembering one of theirs used to allow any command the agent gave that tool there, and a command split over several lines counted as the same one on a single line. Some approvals remembered earlier are asked once more.
 
 ## [0.20.0] - 2026-12-29
 

@@ -4,6 +4,7 @@ import React from "react";
 import { Trash2 } from "lucide-react";
 import { useDelete } from "../../lib/useDelete";
 import { LoadError } from "../ui/LoadError";
+import { CHECK_TOOLS } from "../../lib/turn-summary";
 import { getJson, useLoad } from "../../lib/useLoad";
 
 interface Rule {
@@ -16,6 +17,9 @@ interface Rule {
 }
 
 const readRules = () => getJson<{ allowed_scopes: string[]; rules: Rule[] }>("/v1/approval-rules");
+
+const coveredCalls = (rule: Rule) =>
+  rule.command || (CHECK_TOOLS.has(rule.tool) ? `${rule.tool} with the project's own command` : `every ${rule.tool} call`);
 
 /** The approvals you chose to remember for a repository, each revocable. */
 export const RememberedApprovalsPanel: React.FC = () => {
@@ -51,7 +55,7 @@ export const RememberedApprovalsPanel: React.FC = () => {
         <ul className="divide-y divide-border rounded-lg border border-border text-xs">
           {rules.map((rule) => (
             <li key={rule.id} className="flex items-center gap-3 px-3 py-2">
-              <span className="font-mono text-foreground">{rule.command || `every ${rule.tool} call`}</span>
+              <span className="font-mono text-foreground">{coveredCalls(rule)}</span>
               <span className="text-neutral-600 dark:text-neutral-400">{rule.repository}</span>
               <button
                 type="button"

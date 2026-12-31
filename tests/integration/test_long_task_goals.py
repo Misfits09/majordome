@@ -5,6 +5,7 @@ Runs against the in-memory stores, and against PostgreSQL when ``TEST_DATABASE_U
 
 from __future__ import annotations
 
+import asyncio
 import os
 import time
 import uuid
@@ -17,6 +18,7 @@ from agent_core.turn_stop import TurnStops
 from api.db.session import DatabaseSessionManager
 from api.db.store import PostgresSessionStore
 from api.main import app
+from api.services.goals import cancel_goal, pause_goal
 from api.services.settings import save_org_config
 from api.services.waits import SessionWait
 from api.store import InMemorySessionStore
@@ -152,8 +154,7 @@ async def test_a_stopped_long_task_stays_stopped_until_someone_asks_again(task: 
     store = get_goal_store(task.db)
     goal = await task.goal()
     assert goal is not None
-    goal.status = GoalStatus.CANCELLED
-    await store.update_goal(goal)
+    await cancel_goal(store, task.bus, task.session_id, ORG)
 
     assert not await task.turn_ends(Outcome.STEP_LIMIT, work_left=True)
     await task.asked()
@@ -174,8 +175,7 @@ async def test_a_task_the_platform_wakes_again_keeps_its_budgets(task: Task) -> 
     assert await task.turn_ends(Outcome.STEP_LIMIT, work_left=True)
     first = await task.goal()
     assert first is not None
-    first.status = GoalStatus.PAUSED
-    await get_goal_store(task.db).update_goal(first)
+    await pause_goal(get_goal_store(task.db), task.bus, task.session_id, ORG)
 
     assert await task.turn_ends(Outcome.STEP_LIMIT, work_left=True)
 
@@ -342,3 +342,52 @@ def test_a_tab_that_connects_is_given_the_long_task_that_is_running() -> None:
         }
         with client.websocket_connect(f"/v1/sessions/{session_id}/ws?token=dev_token") as ws:
             assert ws.receive_json()["goal"] is None
+
+
+async def _racing(task: Task, monkeypatch: pytest.MonkeyPatch, method: str) -> None:
+    """Someone cancels the long task right after ``method`` of the ending turn's store returns:
+    from another connection, as another replica would."""
+    store = get_goal_store(task.db)
+    before = getattr(type(store), method)
+    done = False
+
+    async def then_cancelled(self: Any, *args: Any, **kwargs: Any) -> Any:
+        nonlocal done
+        result = await before(self, *args, **kwargs)
+        if not done:
+            done = True
+            await cancel_goal(store, task.bus, task.session_id, ORG)
+        return result
+
+    monkeypatch.setattr(type(store), method, then_cancelled)
+
+
+@pytest.mark.parametrize("status", [GoalStatus.ACTIVE, GoalStatus.PAUSED])
+@pytest.mark.parametrize("after", ["get_goal", "record_consumption"])
+async def test_a_long_task_cancelled_as_its_turn_ends_stays_cancelled(
+    task: Task, monkeypatch: pytest.MonkeyPatch, after: str, status: GoalStatus
+) -> None:
+    assert await task.turn_ends(Outcome.STEP_LIMIT, work_left=True)
+    if status is GoalStatus.PAUSED:
+        await pause_goal(get_goal_store(task.db), task.bus, task.session_id, ORG)
+    with monkeypatch.context() as racing:
+        await _racing(task, racing, after)
+        assert not await task.turn_ends(Outcome.STEP_LIMIT, work_left=True)
+
+    goal = await task.goal()
+    assert goal is not None
+    assert (goal.status, goal.continuation_count) == (GoalStatus.CANCELLED, 1)
+    assert task.published()[-1]["status"] == "cancelled"
+
+
+async def test_consumption_recorded_at_the_same_moment_is_all_counted(task: Task) -> None:
+    assert await task.turn_ends(Outcome.STEP_LIMIT, work_left=True)
+    store = get_goal_store(task.db)
+
+    await asyncio.gather(
+        *(store.record_consumption(task.session_id, ORG, 1_000, 0.5) for _ in range(10))
+    )
+
+    goal = await task.goal()
+    assert goal is not None
+    assert (goal.consumed_tokens, goal.consumed_cost_usd) == (10_015, pytest.approx(5.01))

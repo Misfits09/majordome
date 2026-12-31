@@ -27,10 +27,14 @@ LOOPBACK = "127.0.0.0/8"  # opened by the "operator" where a test's upstream is 
         ("", "", "loopback", ["127.0.0.1"], False),
         ("", "", "mapped", ["::ffff:10.0.0.1"], False),
         ("", "", "nat64-of-metadata", ["64:ff9b::a9fe:a9fe"], False),
+        ("", "", "6to4-of-private", ["2002:a01:203::1"], False),
+        ("", "", "public-v6", ["2606:4700::1111"], True),
+        ("", "", "private-v6", ["fd00::1"], False),
         ("", "", "shared-range", ["100.100.100.200"], False),
         # Any internal record taints the whole name.
         ("", "", "mixed", ["93.184.216.34", "192.168.1.5"], False),
         ("", "10.1.0.0/16", "internal.corp", ["10.1.2.3"], True),
+        ("", "10.1.2.3/16", "internal.corp", ["10.1.9.9"], True),  # a host's address and its mask
         ("", "10.1.0.0/16", "other.corp", ["10.2.2.3"], False),
         ("github.com", "", "github.com", ["140.82.112.3"], True),
         ("github.com", "", "GitHub.com.", ["140.82.112.3"], True),
@@ -39,6 +43,7 @@ LOOPBACK = "127.0.0.0/8"  # opened by the "operator" where a test's upstream is 
         ("*.pypi.org", "", "pypi.org", ["151.101.0.223"], False),
         ("*.pypi.org", "", "pypi.org.evil.example", ["93.184.216.34"], False),
         ("140.82.112.0/20", "", "any-name", ["140.82.112.3"], True),
+        ("140.82.112.3/20", "", "any-name", ["140.82.113.9"], True),
         ("140.82.112.0/20", "", "any-name", ["93.184.216.34"], False),
         ("github.com", "", "github.com", ["10.0.0.9"], False),  # allow-listed name, internal IP
         ("10.0.0.0/8", "", "any-name", ["10.0.0.9"], False),  # a list never opens an internal range
@@ -58,6 +63,10 @@ def test_ranges_blocked_on_top_of_the_private_ones_stay_closed() -> None:
 
     assert not policy.decide("the-host", _addr("93.184.216.34"))[0]
     assert policy.decide("elsewhere", _addr("93.184.216.35"))[0]
+    # Nor through an IPv6 address that only wraps it, even where the wrapping range is opened.
+    opened = Policy.build("", opened="2002::/16,64:ff9b::/96", blocked="93.184.216.34/32")
+    for wrapped in ("2002:5db8:d822::1", "64:ff9b::5db8:d822", "::ffff:93.184.216.34"):
+        assert not opened.decide("the-host", _addr(wrapped))[0], wrapped
 
 
 class _Upstream:
@@ -224,6 +233,9 @@ async def test_garbage_requests_are_rejected_without_crashing_the_proxy() -> Non
     async with server:
         assert (await _request(port, b"NOT A REQUEST\r\n\r\n")).startswith(b"HTTP/1.1 400")
         assert (await _request(port, b"GET /relative HTTP/1.1\r\n\r\n")).startswith(b"HTTP/1.1 400")
+        for elsewhere in (b"ftp://x.example/", b"https://x.example/", b"http:///no-host"):
+            refused = await _request(port, b"GET " + elsewhere + b" HTTP/1.1\r\n\r\n")
+            assert refused.startswith(b"HTTP/1.1 400"), elsewhere
         assert (await _request(port, b"GET http://x.example/ HTTP/1.1\r\n\r\n")).startswith(
             b"HTTP/1.1 403"
         ), "an unresolvable name is refused"
@@ -239,6 +251,21 @@ def test_the_platform_gateway_is_reachable_whatever_the_policy() -> None:
         "only the gateway's port, not the host"
     )
     assert not policy.decide("host.docker.internal", gateway)[0]
+
+
+@pytest.mark.parametrize(
+    "incomplete", ["gateway", "gateway:", ":8000", "gateway:http", "gateway:-1", "", " , ,"]
+)
+def test_an_incomplete_pinned_address_opens_nothing_and_spares_the_ones_beside_it(
+    incomplete: str,
+) -> None:
+    policy = Policy.build("github.com", f"{incomplete}, Api:8000 ")
+
+    assert policy.pinned == (("api", 8000),)
+    assert policy.decide("api", _addr("10.0.0.5"), 8000) == (_addr("10.0.0.5"), "")
+    for port in (None, 0, 80, 8000):
+        assert not policy.decide("gateway", _addr("10.0.0.6"), port)[0]
+        assert not policy.decide("", _addr("10.0.0.6"), port)[0]
 
 
 async def test_a_sandbox_that_takes_every_connection_it_can_leaves_the_others_theirs(

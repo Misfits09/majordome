@@ -1,5 +1,6 @@
 """Integration test for DockerSandboxDriver verifying container lifecycle and volume persistence."""
 
+import time
 import uuid
 
 import pytest
@@ -154,3 +155,46 @@ async def test_an_edit_through_a_link_changes_the_file_it_names() -> None:
         assert state.stdout == "AGENTS.md\n640\nthree\nkept\n"
     finally:
         await driver.destroy_workspace(session_id)
+
+
+async def test_an_idle_sandbox_is_paused_unless_someone_still_uses_it() -> None:
+    idle, held, working = (f"test_{uuid.uuid4().hex[:8]}" for _ in range(3))
+    driver = DockerSandboxDriver(default_image="python:3.12-slim")
+    sessions = (idle, held, working)
+    try:
+        for session_id in sessions:
+            await driver.ensure_workspace(
+                WorkspaceSpec(
+                    session_id=session_id,
+                    tenant_org_id="org_test",
+                    tenant_user_id="user_test",
+                    container_image="python:3.12-slim",
+                    resources=ResourceLimits(cpu_cores=0.5, memory_limit="256Mi"),
+                )
+            )
+            await driver.start_sandbox(session_id)
+            await driver.write_file(session_id, "kept.txt", session_id)
+
+        assert await driver.pause_inactive_sandboxes(3600) == []
+        # Used on another replica a moment ago, which this one only knows from the database.
+        now = time.time()
+        for session_id in sessions:
+            driver._last_activity[session_id] = now - 7200
+        elsewhere = dict.fromkeys(sessions, now)
+        assert await driver.pause_inactive_sandboxes(3600, session_idleness=elsewhere) == []
+
+        driver.hold_awake(held, 600)
+        paused = await driver.pause_inactive_sandboxes(3600, active_sessions={working})
+
+        assert paused == [idle]
+        states = {s: await driver.get_status(s) for s in sessions}
+        assert states == {
+            idle: SandboxStatus.HIBERNATED,
+            held: SandboxStatus.RUNNING,
+            working: SandboxStatus.RUNNING,
+        }
+        await driver.start_sandbox(idle)
+        assert await driver.read_file(idle, "kept.txt") == idle
+    finally:
+        for session_id in sessions:
+            await driver.destroy_workspace(session_id)

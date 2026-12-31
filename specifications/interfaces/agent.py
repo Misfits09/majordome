@@ -330,8 +330,9 @@ class ApprovalDetails:
 class ApprovalRule:
     """A remembered approval: the gate it answers is not raised again.
 
-    ``command`` empty matches every call of ``tool``; otherwise the call's ``command`` must be
-    the same text (whitespace-normalised). ``repository`` is set for the ``repository`` scope.
+    A ``session`` rule matches every call of ``tool``. A ``repository`` one matches there only:
+    for a tool that runs a command, the call's ``command`` must be the same text (spacing evened
+    out), and an empty one matches calls that name none.
     """
 
     id: str

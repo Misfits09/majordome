@@ -20,13 +20,12 @@ from sandbox_driver.workspace import WORKSPACE, list_repositories
 from sqlalchemy import delete
 
 from api.db.models import TurnTraceModel
-from api.services.goals import publish_goal
+from api.services.goals import cancel_goal
 from api.services.harness.launch import THREADS_KEY
 from api.services.subagent_transcripts import get_subagent_transcript_store
 from specifications.interfaces.sandbox import SandboxDriverProtocol, SandboxStatus
 from specifications.interfaces.session import (
     REWOUND_TO_KEY,
-    GoalStatus,
     SessionRecord,
     SessionStoreProtocol,
     rewinds_of,
@@ -261,12 +260,8 @@ async def _cancel_goal(state: Any, record: SessionRecord, since: int) -> None:
     goal = await goals.get_goal(record.session_id, record.tenant_org_id)
     if goal is None or goal.created_at < since:
         return
-    if goal.status in (GoalStatus.ACTIVE, GoalStatus.PAUSED):
-        goal.status = GoalStatus.CANCELLED
-        await goals.update_goal(goal)
-        bus = getattr(state, "event_bus", None)
-        if bus is not None:
-            await publish_goal(bus, goal)
+    bus = getattr(state, "event_bus", None)
+    await cancel_goal(goals, bus, record.session_id, record.tenant_org_id)
 
 
 async def _delete_traces(db_mgr: Any, record: SessionRecord, kept_turns: int) -> None:

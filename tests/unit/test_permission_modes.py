@@ -12,7 +12,7 @@ from uuid import uuid4
 
 import pytest
 from agent_core.orchestrator import AsyncReActOrchestrator
-from agent_core.permissions import approval_needed
+from agent_core.permissions import approval_needed, asked_every_time
 from agent_core.tools.registry import ToolRegistry
 from api.services.settings import save_org_config, save_user_config
 from api.services.turn_service import permission_mode_for
@@ -36,6 +36,9 @@ from specifications.interfaces.sandbox import WorkspaceSpec
         ("ask", "some_server__tool", {}, "medium"),
         ("auto_edit", "bash_exec", {"command": "make"}, "medium"),
         ("auto_edit", "git_commit", {"message": "m"}, "high"),
+        ("ask", "git_revert", {"reference": "HEAD~1"}, "high"),
+        ("ask", "bash_exec", {"command": "make", "mode": "hard"}, "medium"),
+        ("ask", "github_issues", {"action": "create"}, "high"),
     ],
 )
 def test_gated_calls_carry_their_risk(
@@ -57,11 +60,24 @@ def test_gated_calls_carry_their_risk(
         ("auto", "bash_exec"),
         ("auto", "git_open_pr"),
         ("bypass", "bash_exec"),
+        ("ask", "merge_subagent_branch"),  # it asks by itself, with the branch's whole diff
+        ("ask", "github_issues"),  # without an action it lists them
         ("plan", "file_write"),  # plan mode blocks by its own mechanism, not by a prompt
     ],
 )
 def test_ungated_calls_run_without_a_prompt(mode: str, tool: str) -> None:
     assert approval_needed(mode, tool, {}) is None
+
+
+def test_gating_publications_gates_every_way_to_speak_on_the_forge_and_nothing_else() -> None:
+    gated = {"git_push"}
+    assert asked_every_time(gated, "git_push", {})
+    assert asked_every_time(gated, "git_open_pr", {})
+    assert asked_every_time(gated, "github_pull_request", {"actions": ["view", "comment"]})
+    assert not asked_every_time(gated, "github_pull_request", {"actions": ["view"]})
+    assert not asked_every_time(gated, "bash_exec", {"command": "make"})
+    assert asked_every_time({"bash_exec"}, "bash_exec", {"command": "make"})
+    assert not asked_every_time({"bash_exec"}, "git_push", {})
 
 
 def test_the_prompt_describes_the_call_and_is_bounded() -> None:

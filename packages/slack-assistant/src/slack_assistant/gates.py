@@ -164,7 +164,7 @@ class SlackGatesMixin(SlackAssistantState):
             return
         try:
             if self._answer_approval_fn is not None:
-                team = _team_of(body) or self.team_id or ""
+                team = team_of(body) or self.team_id or ""
                 org_id = await self._workspace_org(team)
                 member = await self._linked_member(
                     clicker, org_id, await self._load_org_policy(org_id)
@@ -298,7 +298,7 @@ class SlackGatesMixin(SlackAssistantState):
                 )
             )
         if self._clear_stored_question_fn is not None:
-            org_id = await self._workspace_org(_team_of(body) or self.team_id or "")
+            org_id = await self._workspace_org(team_of(body) or self.team_id or "")
             await self._clear_stored_question_fn(session_id, org_id or "default_org")
         return True
 
@@ -321,7 +321,7 @@ class SlackGatesMixin(SlackAssistantState):
                 "channel_id": str((body.get("channel") or {}).get("id", "")),
                 "thread_ts": thread_ts,
                 "message_ts": str(message.get("ts") or ""),
-                "team_id": _team_of(body),
+                "team_id": team_of(body),
             }
         )
         try:
@@ -612,7 +612,7 @@ def _checked_options(body: dict[str, Any]) -> list[tuple[str, str]]:
     ]
 
 
-def _team_of(body: dict[str, Any]) -> str:
+def team_of(body: dict[str, Any]) -> str:
     return str(
         (body.get("team") or {}).get("id")
         or (body.get("user") or {}).get("team_id")

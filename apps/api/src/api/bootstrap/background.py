@@ -28,6 +28,7 @@ from api.services.live import lifecycle as live_runs
 from api.services.mcp_engine import probe_and_fetch_tools
 from api.services.mcp_runtime import REMOTE_TRANSPORTS, auth_headers, canonical_transport
 from api.services.mcp_turn import AWAITS_CALLER
+from api.services.metrics import session_locks_of
 from api.services.mission_delays import start_due_runs
 from api.services.mission_settling import settle_ended_runs
 from api.services.missions import MissionStore
@@ -464,7 +465,7 @@ class BackgroundServices:
         """
 
         async def _sweep() -> None:
-            locks = getattr(self._app.state, "session_write_locks", None)
+            locks = session_locks_of(self._app.state)
             store = getattr(self._app.state, "session_store", None)
             if admin_manager is not None and store is not None:
                 # Without this a session whose process died stays "busy" and queues for nothing.

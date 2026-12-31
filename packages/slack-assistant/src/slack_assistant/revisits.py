@@ -12,6 +12,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any
 
+from slack_assistant.gates import team_of
 from slack_assistant.private_threads import PrivateThread
 from slack_assistant.state import SlackAssistantState
 from specifications.interfaces.session import SessionRecord
@@ -69,7 +70,7 @@ class SlackRevisitsMixin(SlackAssistantState):
         action = (body.get("actions") or [{}])[0]
         session_id = str(action.get("value") or "")
         clicker = str((body.get("user") or {}).get("id", ""))
-        self._bind_tenant(await self._workspace_org(_team_of(body) or self.team_id or ""))
+        self._bind_tenant(await self._workspace_org(team_of(body) or self.team_id or ""))
         record = await self._session_record(session_id)
         metadata = _metadata(record)
         request = metadata.get(LAST_REQUEST_KEY)
@@ -84,7 +85,7 @@ class SlackRevisitsMixin(SlackAssistantState):
             thread_ts=str(metadata.get("slack_thread_ts") or ""),
             prompt=str(request["text"]),
             user_id=clicker,
-            team_id=_team_of(body) or None,
+            team_id=team_of(body) or None,
             delivery=str(body.get("trigger_id") or action.get("action_ts") or ""),
         )
 
@@ -236,12 +237,3 @@ def remember_request(text: str, ts: str) -> dict[str, str]:
 
 def _metadata(record: SessionRecord | None) -> dict[str, Any]:
     return record.metadata if record is not None and isinstance(record.metadata, dict) else {}
-
-
-def _team_of(body: dict[str, Any]) -> str:
-    return str(
-        (body.get("team") or {}).get("id")
-        or (body.get("user") or {}).get("team_id")
-        or body.get("team_id")
-        or ""
-    )

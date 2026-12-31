@@ -29,10 +29,9 @@ from api.services.model_credentials import (
     NewCredential,
     StoredCredential,
 )
-from api.services.ownership import owner_of, request_viewer
+from api.services.ownership import owner_of, request_viewer, team_manager
 from api.services.personas import RESERVED_IDS, get_persona
 from api.services.settings import effective_settings
-from api.services.teams import get_team
 from specifications.interfaces.ownership import Owner, Viewer, can_manage
 
 logger = logging.getLogger(__name__)
@@ -421,16 +420,6 @@ async def delete_org_credential(credential_id: str, request: Request) -> dict[st
 # -- a team's credentials -----------------------------------------------------------------
 
 
-async def _team_manager(request: Request, team_id: str) -> tuple[str, Viewer]:
-    """The organization and caller, when the caller manages ``team_id`` (403/404 otherwise)."""
-    org_id, viewer = await request_viewer(request)
-    if await get_team(getattr(request.app.state, "db_manager", None), org_id, team_id) is None:
-        raise HTTPException(status_code=404, detail="Team not found.")
-    if not can_manage(viewer, Owner("team", team_id=team_id)):
-        raise HTTPException(status_code=403, detail="Only the team's administrators can do this.")
-    return org_id, viewer
-
-
 async def _team_key(
     request: Request, org_id: str, team_id: str, credential_id: str
 ) -> StoredCredential:
@@ -443,7 +432,7 @@ async def _team_key(
 @router.get("/teams/{team_id}/credentials", response_model=list[CredentialView])
 async def list_team_credentials(team_id: str, request: Request) -> list[CredentialView]:
     """The team's provider keys (fingerprints only; its administrators)."""
-    org_id, _ = await _team_manager(request, team_id)
+    org_id, _ = await team_manager(request, team_id)
     found = await credential_store(request).list(org_id, owner_kind="team", team_id=team_id)
     return [_view(c) for c in found]
 
@@ -453,7 +442,7 @@ async def create_team_credential(
     team_id: str, body: CreateCredentialRequest, request: Request
 ) -> CredentialView:
     """Add a team key: the team's agents use it before the organization's."""
-    org_id, viewer = await _team_manager(request, team_id)
+    org_id, viewer = await team_manager(request, team_id)
     await _validate_api_base(body.api_base, _endpoint_author(viewer))
     created = await credential_store(request).create(
         org_id,
@@ -478,7 +467,7 @@ async def create_team_credential(
 async def update_team_credential(
     team_id: str, credential_id: str, body: UpdateCredentialRequest, request: Request
 ) -> CredentialView:
-    org_id, viewer = await _team_manager(request, team_id)
+    org_id, viewer = await team_manager(request, team_id)
     await _team_key(request, org_id, team_id, credential_id)
     if body.shared_with_org_agents is not None:
         raise HTTPException(
@@ -507,7 +496,7 @@ async def update_team_credential(
 async def rotate_team_credential(
     team_id: str, credential_id: str, body: RotateCredentialRequest, request: Request
 ) -> CredentialView:
-    org_id, viewer = await _team_manager(request, team_id)
+    org_id, viewer = await team_manager(request, team_id)
     await _team_key(request, org_id, team_id, credential_id)
     rotated = await credential_store(request).rotate(org_id, credential_id, body.api_key)
     if rotated is None:
@@ -521,7 +510,7 @@ async def delete_team_credential(
     team_id: str, credential_id: str, request: Request
 ) -> dict[str, bool]:
     """Remove a team key; agents bound to it fail with "credential withdrawn"."""
-    org_id, viewer = await _team_manager(request, team_id)
+    org_id, viewer = await team_manager(request, team_id)
     await _team_key(request, org_id, team_id, credential_id)
     removed = await credential_store(request).delete(org_id, credential_id)
     if removed is not None:

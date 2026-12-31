@@ -28,6 +28,7 @@ from api.services.github_watches import (
     next_step_hint,
     pushed_head,
 )
+from api.services.metrics import session_locks_of
 from api.services.mission_owner import member_may_write
 from api.services.outside_text import outside_block
 from api.services.queued_messages import turn_running
@@ -298,7 +299,7 @@ def _overall(verdict: CiVerdict, sha: str) -> str:
 
 async def _is_busy(state: Any, watch: GithubWatch) -> bool:
     """Whether a turn of the session runs, on this replica or another."""
-    locks = getattr(state, "session_write_locks", None)
+    locks = session_locks_of(state)
     if locks is not None and locks.is_locked(watch.session_id):
         return True
     return await turn_running(

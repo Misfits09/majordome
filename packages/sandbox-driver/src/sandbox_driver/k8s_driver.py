@@ -66,8 +66,6 @@ from sandbox_driver.k8s_names import (
     object_name,
     shortened_name,
 )
-from sandbox_driver.liveness import without_live
-from sandbox_driver.patcher import apply_unified_diff
 from sandbox_driver.process import K8sProcess, shell_command
 from sandbox_driver.profiles import PROFILES_ENV, PlacementProfile, configured_profiles
 from sandbox_driver.pty import SHELL_LAUNCHER, K8sPty
@@ -86,23 +84,20 @@ from sandbox_driver.utils import (
     CLIENT_DEADLINE_MARGIN_SECONDS,
     KILLED_EXIT_CODE,
     SANDBOX_UID,
-    build_list_files_command,
     hit_deadline,
     normalize_workspace_path,
-    parse_list_files_output,
     parse_storage_bytes,
     sandbox_dropped_capabilities,
     slice_lines,
     wrap_with_deadline,
 )
 from sandbox_driver.volume_copy import VOLUME_COPY_TIMEOUT_SECONDS, copy_script, parse_copy_report
+from sandbox_driver.workspace_ops import WorkspaceOps
 from specifications.interfaces.sandbox import (
     CopiedWorkspace,
     ExecResult,
-    FileStat,
     ProcessChannel,
     PtyChannel,
-    SandboxDriverProtocol,
     SandboxStatus,
     SessionLivenessCheck,
     WorkspaceSnapshot,
@@ -348,9 +343,7 @@ def _death_in(pod: Any) -> str | None:
     return "stopped" if status.phase in ("Failed", "Succeeded") else None
 
 
-class K8sSandboxDriver(
-    SessionEnvMixin, IdlePauseMixin, SandboxDriverProtocol, WorkspaceSnapshotter
-):
+class K8sSandboxDriver(SessionEnvMixin, IdlePauseMixin, WorkspaceOps, WorkspaceSnapshotter):
     """Manages ephemeral Kubernetes Pods bound to PersistentVolumeClaims."""
 
     supports_host_patterns = False
@@ -1937,44 +1930,6 @@ class K8sSandboxDriver(
             overwrite=overwrite,
         )
 
-    async def list_files(
-        self,
-        session_id: str,
-        directory: str = "/workspace",
-        max_depth: int = 3,
-    ) -> list[FileStat]:
-        """List files and directories recursively up to max_depth."""
-        target_dir = normalize_workspace_path(directory)
-        cmd = build_list_files_command(target_dir, max_depth)
-        res = await self.exec_command(session_id, cmd)
-        if res.exit_code != 0:
-            raise SandboxExecutionError(f"Failed to list directory {directory}: {res.stderr}")
-
-        try:
-            return parse_list_files_output(res.stdout)
-        except ValueError as err:
-            raise SandboxFilesystemError(f"Failed parsing file listing: {err}") from err
-
-    async def apply_patch(
-        self,
-        session_id: str,
-        path: str,
-        patch_content: str,
-    ) -> bool:
-        """Apply unified diff patch directly to a file in the workspace."""
-        target_path = normalize_workspace_path(path)
-        try:
-            current_content = await self.read_file(session_id, target_path)
-        except (FileNotFoundError, SandboxError):
-            return False
-
-        clean, patched_content = apply_unified_diff(current_content, patch_content)
-        if not clean:
-            return False
-
-        await self.write_file(session_id, target_path, patched_content, overwrite=True)
-        return True
-
     def _dynamic_env(self, session_id: str, env: dict[str, str] | None) -> dict[str, str]:
         """The session's variables the pod spec does not already hold (the cache defaults)."""
         merged = self.merged_env(session_id, env)
@@ -2224,6 +2179,9 @@ class K8sSandboxDriver(
     async def _is_used_elsewhere(self, session_id: str) -> bool:
         return await self._pod_is_cluster_protected(session_id, time.time())
 
+    def _not_sessions(self, known: Collection[str]) -> set[str]:
+        return _cut_ids(known)
+
     async def pause_inactive_sandboxes(
         self,
         threshold_seconds: float | None = None,
@@ -2263,49 +2221,6 @@ class K8sSandboxDriver(
                     if await self._pause_if_idle(session_id, last_time):
                         paused.append(session_id)
         return paused
-
-    async def cleanup_inactive_sandboxes(
-        self,
-        threshold_seconds: float | None = None,
-        is_live: SessionLivenessCheck | None = None,
-    ) -> list[str]:
-        """Purge hibernated workspaces of sessions that no longer exist.
-
-        Disabled unless a positive threshold is configured: the workspace is the session's
-        working copy, so it is removed with the session, not on a timer. ``is_live`` guards the
-        timer path against destroying work a user can still resume.
-        """
-        threshold = (
-            threshold_seconds if threshold_seconds is not None else self.inactivity_cleanup_seconds
-        )
-        if threshold <= 0:
-            return []
-        now = time.time()
-        cleaned: list[str] = []
-        cut = _cut_ids(self._last_activity)
-        idle = {
-            session_id: since
-            for session_id, since in self._last_activity.items()
-            if now - since >= threshold and session_id not in cut
-        }
-
-        for session_id, last_time in (await without_live(idle, is_live)).items():
-            status = await self.get_status(session_id)
-            if status in (SandboxStatus.HIBERNATED, SandboxStatus.ERROR):
-                logger.info(
-                    "Purging orphaned sandbox workspace %s (idle %.1fs, threshold %.1fs)",
-                    session_id,
-                    now - last_time,
-                    threshold,
-                )
-                try:
-                    await self.destroy_workspace(session_id)
-                except Exception as err:
-                    logger.warning("Orphaned workspace %s is still there: %s", session_id, err)
-                    continue
-                cleaned.append(session_id)
-                self._last_activity.pop(session_id, None)
-        return cleaned
 
     async def reconcile_inactivity(
         self,
