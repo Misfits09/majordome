@@ -6,7 +6,7 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
     "config-engine",
-    "litellm>=1.114.2",
+    "litellm>=1.115.0",
     "opentelemetry-api>=1.45.0",
     "pydantic>=2.7.0",
 ]

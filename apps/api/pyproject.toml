@@ -51,5 +51,5 @@ packages = ["src/api"]
 [dependency-groups]
 dev = [
     "types-croniter>=6.2.4.20261006",
-    "types-pyyaml>=6.0.12.20261220",
+    "types-pyyaml>=6.0.12.20261223",
 ]

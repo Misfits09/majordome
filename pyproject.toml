@@ -49,11 +49,11 @@ dev = [
     "alembic>=1.20.1",
     "cryptography>=43.0.0",
     "pyjwt[crypto]>=2.15.1",
-    "types-authlib>=1.9.12.20261218",
-    "types-pyyaml>=6.0.12.20261220",
+    "types-authlib>=1.9.12.20261223",
+    "types-pyyaml>=6.0.12.20261223",
     "types-croniter>=6.0",
     "asyncpg-stubs>=0.31.3",
-    "types-jsonschema>=4.23",
+    "types-jsonschema>=4.26.0.20261223",
     "coverage>=7.10",
 ]
 
