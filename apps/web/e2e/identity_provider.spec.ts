@@ -25,8 +25,8 @@ for (const scheme of ["light", "dark"] as const) {
     const email = `ida-${run}@corp.test`;
     const [group, teamName] = [`Platform ${run}`, `Team ${run}`];
     expect((await page.request.post("/v1/admin/users", { data: { email, name: "Ida", role: "admin" } })).status()).toBe(200);
-    // Somebody stays an administrator: an organization's last one is never demoted.
-    const colleague = { email: `ned-${run}@corp.test`, name: "Ned", role: "admin" };
+    // Somebody stays an owner: an organization's last one is never demoted or removed.
+    const colleague = { email: `ned-${run}@corp.test`, name: "Ned", role: "owner" };
     expect((await page.request.post("/v1/admin/users", { data: colleague })).status()).toBe(200);
     expect((await page.request.post("/v1/teams", { data: { name: teamName } })).status()).toBe(201);
 

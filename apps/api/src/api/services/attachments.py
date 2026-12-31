@@ -554,7 +554,20 @@ class AttachmentService:
         pasted an id from another session, and the rest of the turn is still answerable.
         Tenant scoping is enforced by ``get`` so another org's id resolves to nothing.
         """
-        refs: list[AttachmentRef] = []
+        records = await self._of_session(session_id, org_id, attachment_ids)
+        return [await self.build_ref(record) for record in records]
+
+    async def message_files(
+        self, session_id: str, org_id: str, attachment_ids: list[str]
+    ) -> list[dict[str, Any]]:
+        """What a stored message keeps of its files: which they are, never their content."""
+        records = await self._of_session(session_id, org_id, attachment_ids)
+        return [{"id": r.id, "name": r.name, "mime": r.mime, "size": r.size} for r in records]
+
+    async def _of_session(
+        self, session_id: str, org_id: str, attachment_ids: list[str]
+    ) -> list[AttachmentRecord]:
+        found: list[AttachmentRecord] = []
         for attachment_id in attachment_ids:
             record = await self.get(attachment_id, org_id)
             if record is None or record.session_id != session_id:
@@ -562,8 +575,8 @@ class AttachmentService:
                     "Ignoring unknown attachment id %s for session %s", attachment_id, session_id
                 )
                 continue
-            refs.append(await self.build_ref(record))
-        return refs
+            found.append(record)
+        return found
 
     # -- signed retrieval ------------------------------------------------------
 

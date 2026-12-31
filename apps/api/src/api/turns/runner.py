@@ -622,6 +622,11 @@ class TurnRunner:
         message = ChatMessage(
             role="user", content=req.prompt, author_user_id=author, message_id=message_id
         )
+        if req.attachment_service is not None and req.attachment_ids:
+            # Not left to the sandbox's start: a page loaded meanwhile reads the message here.
+            message.files = await req.attachment_service.message_files(
+                req.session_id, session.tenant_org_id, req.attachment_ids
+            )
         saved = await req.store.mutate_session(
             session.session_id,
             session.tenant_org_id,

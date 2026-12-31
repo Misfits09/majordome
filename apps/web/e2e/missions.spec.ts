@@ -822,6 +822,7 @@ test.describe("Missions something calls", () => {
     await page.getByTestId("mission-step-deliver").click();
     await page.getByTestId("mission-delivery-toggle-session").click();
     await page.getByTestId("mission-save").click();
+    await expect(page.getByTestId("mission-item").filter({ hasText: name })).toBeVisible();
 
     await page.reload();
     await page.getByTestId("mission-item").filter({ hasText: name }).getByRole("button", { name: `Edit ${name}` }).click();
