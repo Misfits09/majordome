@@ -19,7 +19,14 @@ function remove(storage: Storage, matches: (key: string) => boolean): void {
   for (const key of Object.keys(storage)) if (matches(key)) storage.removeItem(key);
 }
 
+/** Every caller then loads another page. */
 export function forgetPersonalData(): void {
+  drop();
+  // Until that page replaces this one, a session update or a keystroke can still be stored.
+  window.addEventListener("pagehide", drop, { once: true });
+}
+
+function drop(): void {
   forgetOutboxes();
   try {
     remove(window.localStorage, (key) => [SESSIONS_CACHE_KEY, LAST_SESSION_KEY, SANDBOX_KEY].includes(key) || key.startsWith(DRAFT_PREFIX));
