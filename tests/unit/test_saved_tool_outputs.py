@@ -16,6 +16,7 @@ from agent_core.tools.registry import ToolRegistry
 from sandbox_driver.fake_driver import FakeSandboxDriver
 
 from specifications.interfaces.sandbox import ExecResult
+from tests.support.sandbox import running
 
 SAVED = re.compile(r"saved to (/workspace/\.majordome/outputs/\S+?\.txt)")
 
@@ -52,8 +53,8 @@ async def test_a_long_command_output_is_saved_whole(lines: int) -> None:
     # 3,000 lines are cut by the shell tool itself; 150 wide ones only by their bytes.
     width = 20 if lines > 400 else 400
     text = "\n".join(f"line {n:05d} {'x' * width}" for n in range(1, lines + 1))
-    driver = PrintingDriver(text)
     session = f"s_whole_{lines}"
+    driver = running(PrintingDriver(text), session)
     registry = ToolRegistry(driver=driver, session_id=session)
 
     shown = await _call(registry, session, "bash_exec", {"command": "make"})
@@ -91,7 +92,8 @@ async def test_what_repo_foreach_leaves_out_of_each_repository_is_saved(
     monkeypatch.setattr(workspace, "list_repositories", five)
     text = "\n".join(f"line {n:05d} {'x' * 200}" for n in range(1, 201))
     session = "s_foreach"
-    registry = ToolRegistry(driver=PrintingDriver(text), session_id=session)
+    driver = running(PrintingDriver(text), session)
+    registry = ToolRegistry(driver=driver, session_id=session)
 
     shown = await _call(registry, session, "repo_foreach", {"command": "make"})
 
@@ -145,7 +147,7 @@ async def test_reading_a_saved_output_stays_within_the_budget(
     shown = await offload_tool_output(content, session, "c1", tool_name="mcp__x__y")
     found = SAVED.search(shown)
     assert found, shown[:500]
-    registry = ToolRegistry(driver=FakeSandboxDriver(), session_id=session)
+    registry = ToolRegistry(driver=running(FakeSandboxDriver(), session), session_id=session)
 
     read = await _call(registry, session, "file_read", {"path": found[1], **window})
 

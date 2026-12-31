@@ -12,6 +12,7 @@ message left pending (its replica restarted) is picked up by the sweeper.
 from __future__ import annotations
 
 import time
+from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
@@ -125,7 +126,7 @@ def _plain(row: SessionQueuedMessageModel) -> QueuedMessage:
         delivery=row.delivery,
         author_user_id=row.author_user_id,
         created_at=row.created_at,
-        limits=row.limits,
+        limits=deepcopy(row.limits),
         choices=TurnChoices.from_stored(row.request),
     )
 

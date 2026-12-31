@@ -274,14 +274,19 @@ def test_websocket_connection_gauge_moves() -> None:
     assert gauge._values[()] == before - 1
 
 
-def test_operational_routes_are_attached_to_the_real_app() -> None:
+def test_operational_routes_are_attached_to_the_real_app(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """The S11 endpoints must be reachable on the application object itself."""
     from api.main import app
 
+    # Without a database to ping: what another test left there is not this one's subject.
+    monkeypatch.setattr(app.state, "db_manager", None, raising=False)
+    monkeypatch.setattr(app.state, "draining", False, raising=False)
     client = TestClient(app)
     try:
         assert client.get("/metrics").status_code == 200
-        assert client.get("/v1/ready").status_code in (200, 503)
+        assert client.get("/v1/ready").status_code == 200
         assert client.post("/v1/drain").status_code == 403
     finally:
         app.state.draining = False

@@ -153,6 +153,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Several installations can share a Docker host: each pauses, cleans up and removes only its own sandboxes, workspaces and egress proxies. Those made by an earlier version are taken up when their session is in this installation's database, and otherwise left alone.
 - Changing a sandbox type, limits, image or network rules no longer ends what runs in a session's sandbox: it is replaced, its workspace kept, once nothing runs in it. Stricter network rules still apply at once in a running sandbox, and the agent is told what is waiting. A coding CLI agent chosen while something runs in a sandbox without its tools is refused until that ends.
 - `deploy`: both Compose files pass `OIDC_SCOPES` to the API, which was documented but never reached it.
+- Delegating to a subagent no longer fails when nothing had yet woken the sandbox in that turn.
+- Without a database, only a saved change is kept, a wait taken by a turn ends, and one organization can no longer move or erase the values given to another's mission run.
 
 ### Security
 - `web`: removing a key, token, webhook, limit, invitation or other item in Settings asks first, and a refusal is shown.

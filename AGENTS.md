@@ -63,7 +63,7 @@ pnpm run docs:check && uv run python scripts/check_docs.py
 
 ### Database tests are opt-in and use a disposable database
 
-Without `TEST_DATABASE_URL` the suite runs on in-memory stores and skips PostgreSQL tests (row-level security, migrations, pgvector). The suite deletes tenant rows and creates tables, so it **refuses to start** unless `MAJORDOME_TEST_DB_IS_DISPOSABLE=1` (or `CI`) is set. **Never point it, migrations or scratch scripts at a developer's working database** (the Compose Postgres on :5432 looks identical). Use a throwaway container on a spare port:
+Without `TEST_DATABASE_URL` the suite runs on in-memory stores and skips PostgreSQL tests (row-level security, migrations, pgvector). The suite deletes tenant rows and creates tables, so it **refuses to start** unless `MAJORDOME_TEST_DB_IS_DISPOSABLE=1` (or `CI`) is set; with `MAJORDOME_TEST_DB_IS_DISPOSABLE` it first **empties every table**, so that a second run passes like the first. **Never point it, migrations or scratch scripts at a developer's working database** (the Compose Postgres on :5432 looks identical). Use a throwaway container on a spare port:
 
 ```bash
 docker run -d --name majordome-test-pg -e POSTGRES_PASSWORD=postgres -p 55432:5432 pgvector/pgvector:pg16

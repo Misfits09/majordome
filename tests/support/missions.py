@@ -129,7 +129,7 @@ class MissionDeployment:
         )
 
     async def run_of(self, mission: Mission) -> Any:
-        [run] = await RunStore(None).of_mission(self.org, mission.id)
+        [run] = await RunStore(self.state.db_manager).of_mission(self.org, mission.id)
         return run
 
     async def quiet(self, seconds: float = 5.0) -> None:

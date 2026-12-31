@@ -2,6 +2,7 @@
 
 import time
 from collections.abc import Callable, Mapping, Sequence
+from copy import deepcopy
 from dataclasses import replace
 
 from specifications.interfaces.session import (
@@ -40,15 +41,24 @@ def _is_visible_to(
     )
 
 
+def _without_history(record: SessionRecord) -> SessionRecord:
+    """A copy of a record as a listing reads it: its own objects, no conversation."""
+    return deepcopy(replace(record, conversation_history=[], history_read=False))
+
+
 class InMemorySessionStore(SessionStoreProtocol):
-    """In-memory repository managing session persistence and state lookup."""
+    """In-memory repository managing session persistence and state lookup.
+
+    As a database, it keeps its own objects and hands out copies: a change that is not saved
+    is not stored.
+    """
 
     def __init__(self) -> None:
         self._sessions: dict[str, SessionRecord] = {}
 
     async def create_session(self, record: SessionRecord) -> None:
         """Persist a new session record."""
-        self._sessions[record.session_id] = record
+        self._sessions[record.session_id] = deepcopy(record)
 
     async def get_session(
         self,
@@ -59,9 +69,9 @@ class InMemorySessionStore(SessionStoreProtocol):
     ) -> SessionRecord | None:
         """Retrieve a session by its unique ID (one process-wide dict: no tenant scoping)."""
         record = self._sessions.get(session_id)
-        if record is None or include_history:
-            return record
-        return replace(record, conversation_history=[], history_read=False)
+        if record is None:
+            return None
+        return deepcopy(record) if include_history else _without_history(record)
 
     async def update_session(self, record: SessionRecord) -> None:
         """Update session record with latest timestamp and conversation history."""
@@ -69,10 +79,12 @@ class InMemorySessionStore(SessionStoreProtocol):
         stored = self._sessions.get(record.session_id)
         if stored is not None and not record.history_read:
             record = replace(
-                record,
+                deepcopy(replace(record, conversation_history=[])),
                 conversation_history=stored.conversation_history,
                 history_read=stored.history_read,
             )
+        else:
+            record = deepcopy(record)
         self._sessions[record.session_id] = record
 
     async def mutate_session(
@@ -81,13 +93,16 @@ class InMemorySessionStore(SessionStoreProtocol):
         tenant_org_id: str,
         mutate: Callable[[SessionRecord], None],
     ) -> SessionRecord | None:
-        """Apply ``mutate`` to the one shared record; with no awaits in between it is atomic."""
+        """Apply ``mutate`` to the record; with no awaits in between it is atomic."""
         record = self._sessions.get(session_id)
         if record is None:
             return None
-        mutate(record)
-        record.updated_at = int(time.time())
-        return record
+        # A change that fails halfway is not kept, as a transaction rolls back.
+        changed = deepcopy(record)
+        mutate(changed)
+        changed.updated_at = int(time.time())
+        self._sessions[session_id] = changed
+        return deepcopy(changed)
 
     async def list_sessions(
         self,
@@ -103,7 +118,7 @@ class InMemorySessionStore(SessionStoreProtocol):
             and (tenant_user_id is None or s.tenant_user_id == tenant_user_id)
         ]
         matching.sort(key=lambda s: s.updated_at, reverse=True)
-        return [replace(s, conversation_history=[], history_read=False) for s in matching[:limit]]
+        return [_without_history(s) for s in matching[:limit]]
 
     async def find_sessions(
         self,
@@ -126,7 +141,7 @@ class InMemorySessionStore(SessionStoreProtocol):
             and s.updated_at >= updated_since
         ]
         matching.sort(key=lambda s: s.updated_at, reverse=True)
-        return [replace(s, conversation_history=[], history_read=False) for s in matching[:limit]]
+        return [_without_history(s) for s in matching[:limit]]
 
     async def list_sessions_page(
         self,
@@ -179,7 +194,7 @@ class InMemorySessionStore(SessionStoreProtocol):
             ]
         matching.sort(key=lambda s: (s.updated_at, s.session_id), reverse=True)
 
-        page = [replace(s, conversation_history=[], history_read=False) for s in matching[:limit]]
+        page = [_without_history(s) for s in matching[:limit]]
         next_cursor: str | None = None
         if len(matching) > limit and page:
             last = page[-1]
@@ -205,7 +220,7 @@ class InMemorySessionStore(SessionStoreProtocol):
         if is_archived is not None:
             record.is_archived = is_archived
         record.updated_at = int(time.time())
-        return record
+        return deepcopy(record)
 
     async def delete_session(self, session_id: str, tenant_org_id: str | None = None) -> bool:
         """Delete a session by its unique ID."""

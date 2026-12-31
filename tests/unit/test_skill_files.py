@@ -33,6 +33,7 @@ from sandbox_driver.fake_driver import FakeSandboxDriver
 from specifications.interfaces.external_sources import ExternalSource, LinkedFile
 from specifications.interfaces.ownership import Owner
 from tests.support.fake_source import FakeRepository, FakeSourceAccess, skill_md
+from tests.support.sandbox import running
 from tests.turn_harness import run_turn
 
 FOLDER = "/workspace/.majordome/skills/bq-envs"
@@ -68,7 +69,7 @@ def _tool_results(request: Any) -> list[str]:
 async def test_loading_the_skill_puts_its_files_in_the_sandbox_and_says_where() -> None:
     org = f"files_{uuid.uuid4().hex[:8]}"
     await _imported(org)
-    driver = FakeSandboxDriver()
+    driver = running(FakeSandboxDriver(), "s1", "session_cockpit_db575e2c", "session_org_qa")
 
     outcome = await run_turn(
         org,
@@ -92,7 +93,7 @@ async def test_a_skill_keeps_its_files_once_its_source_is_disconnected() -> None
     org = f"files_{uuid.uuid4().hex[:8]}"
     await _imported(org)
     assert await external_source_store(None).delete_source(org, f"src_{org}")
-    driver = FakeSandboxDriver()
+    driver = running(FakeSandboxDriver(), "s1", "session_cockpit_db575e2c", "session_org_qa")
 
     await run_turn(
         org,
@@ -134,7 +135,7 @@ def test_the_note_names_a_bounded_number_of_files() -> None:
 
 
 async def test_a_path_leaving_the_skill_folder_is_not_written() -> None:
-    driver = FakeSandboxDriver()
+    driver = running(FakeSandboxDriver(), "s1", "session_cockpit_db575e2c", "session_org_qa")
 
     await put_in_sandbox(
         driver, "s1", "evil", [LinkedFile("../../etc/profile", "x"), LinkedFile("ok.md", "y")]
@@ -238,7 +239,7 @@ async def test_saving_files_replaces_the_set_and_deleting_the_skill_removes_them
 
 
 async def test_a_reload_leaves_no_file_the_skill_no_longer_carries(cockpit: str) -> None:
-    driver = FakeSandboxDriver()
+    driver = running(FakeSandboxDriver(), "s1", "session_cockpit_db575e2c", "session_org_qa")
 
     await put_in_sandbox(driver, "s1", "refunds", COCKPIT_FILES)
     await put_in_sandbox(driver, "s1", "refunds", [LinkedFile("other.md", "kept")])
@@ -249,7 +250,7 @@ async def test_a_reload_leaves_no_file_the_skill_no_longer_carries(cockpit: str)
 
 
 async def test_loading_a_skill_written_here_puts_its_files_in_the_sandbox(cockpit: str) -> None:
-    driver = FakeSandboxDriver()
+    driver = running(FakeSandboxDriver(), "s1", "session_cockpit_db575e2c", "session_org_qa")
 
     outcome = await run_turn(
         cockpit,
@@ -287,7 +288,7 @@ async def test_a_skill_named_like_a_path_cannot_wipe_the_workspace(cockpit: str)
     # A title is free text: loading a skill wipes its folder first, and that folder must stay
     # under the skills root whatever the title says.
     _memory_skills[cockpit]["skill-refunds"]["name"] = "../../repo"
-    driver = FakeSandboxDriver()
+    driver = running(FakeSandboxDriver(), f"session_{cockpit}")
     await driver.write_file(f"session_{cockpit}", "/workspace/repo/keep.txt", "the person's work")
 
     outcome = await run_turn(

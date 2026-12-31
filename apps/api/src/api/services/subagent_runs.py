@@ -12,6 +12,7 @@ from __future__ import annotations
 import dataclasses
 import logging
 import time
+from copy import deepcopy
 
 from sqlalchemy import and_, select, update
 
@@ -65,12 +66,12 @@ class InMemorySubagentRunStore(SubagentRunStoreProtocol):
 
     async def save_run(self, record: SubagentRunRecord) -> None:
         key = (record.org_id, record.session_id, record.subagent_id)
-        self._runs[key] = _leased(record, int(time.time()))
+        self._runs[key] = deepcopy(_leased(record, int(time.time())))
 
     async def get_run(
         self, org_id: str, session_id: str, subagent_id: str
     ) -> SubagentRunRecord | None:
-        return self._runs.get((org_id, session_id, subagent_id))
+        return deepcopy(self._runs.get((org_id, session_id, subagent_id)))
 
     async def list_active(self, org_id: str, session_id: str) -> list[SubagentRunRecord]:
         found = [
@@ -78,7 +79,7 @@ class InMemorySubagentRunStore(SubagentRunStoreProtocol):
             for (org, session, _), run in self._runs.items()
             if (org, session) == (org_id, session_id) and run.status in SUBAGENT_RUN_ACTIVE
         ]
-        return sorted(found, key=lambda run: run.created_at)
+        return sorted(deepcopy(found), key=lambda run: run.created_at)
 
     async def renew_leases(self, owner: str, until: int) -> int:
         renewed = 0
@@ -93,7 +94,7 @@ class InMemorySubagentRunStore(SubagentRunStoreProtocol):
         for key, run in self._runs.items():
             if run.status in SUBAGENT_RUN_ACTIVE and run.lease_expires_at < now:
                 self._runs[key] = _lost(run, now)
-                lost.append(self._runs[key])
+                lost.append(deepcopy(self._runs[key]))
         return lost
 
 

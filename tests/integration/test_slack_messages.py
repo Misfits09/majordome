@@ -37,21 +37,11 @@ class StrictSlack(BoltStack):
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         super().__init__(monkeypatch)
         self.uploads: list[dict[str, Any]] = []
-        self.refused: list[str] = []
-        recorded = self.client.api_call
-
-        async def api_call(client: AsyncWebClient, api_method: str, **kwargs: Any) -> Any:
-            sent = kwargs.get("json") or kwargs.get("data") or kwargs.get("params") or {}
-            if api_method.startswith("chat.") and (why := refused_by_slack(sent)):
-                self.refused.append(why)
-                raise SlackApiError(why, {"ok": False, "error": why})
-            return await recorded(client, api_method, **kwargs)
 
         async def upload(_client: AsyncWebClient, **kwargs: Any) -> dict[str, Any]:
             self.uploads.append(kwargs)
             return {"ok": True}
 
-        self.client.api_call = api_call  # type: ignore[method-assign]
         monkeypatch.setattr(AsyncWebClient, "files_upload_v2", upload)
 
     def messages(self) -> list[dict[str, Any]]:
@@ -113,7 +103,7 @@ async def test_a_very_long_plan_is_shown_cut_with_the_whole_text_attached(
     await slack.dispatch(_click(actions["elements"][0] | {"block_id": actions["block_id"]}))
     await asyncio.wait_for(turn, 10)
     await slack.settle()
-    assert not slack.refused
+    assert not slack.client.refused
 
 
 @pytest.mark.parametrize("multi", [False, True])
@@ -131,7 +121,7 @@ async def test_long_and_numerous_options_reach_the_agent_whole(
             "is_multi_select": multi,
         },
     )
-    assert not slack.refused
+    assert not slack.client.refused
     elements = [e for b in slack.blocks("actions") for e in b["elements"]]
 
     if multi:

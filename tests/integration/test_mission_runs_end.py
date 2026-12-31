@@ -10,6 +10,7 @@ import asyncio
 import hashlib
 import hmac
 import json
+import os
 import time
 import uuid
 from collections.abc import AsyncIterator
@@ -18,6 +19,8 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from api.db.models import MissionRunModel, OrganizationModel
+from api.db.session import DatabaseSessionManager
 from api.routers.webhooks import github_webhook_endpoint
 from api.services import mission_delivery, shutdown
 from api.services.github_watches import GithubWatchStore
@@ -41,10 +44,29 @@ from specifications.interfaces.llm import StreamChunk
 from specifications.interfaces.session import SessionRecord
 from tests.support.missions import WEBHOOK_SECRET, MissionDeployment
 
+TEST_DB_URL = os.getenv("TEST_DATABASE_URL", "")
+ADMIN_DB_URL = os.getenv("ADMIN_DATABASE_URL", "")
+needs_db = pytest.mark.skipif(
+    not (TEST_DB_URL and ADMIN_DB_URL), reason="TEST/ADMIN_DATABASE_URL not configured"
+)
 
-@pytest.fixture
-def deployment() -> MissionDeployment:
-    return MissionDeployment()
+
+@pytest.fixture(params=["memory", pytest.param("postgres", marks=needs_db)])
+async def deployment(request: pytest.FixtureRequest) -> AsyncIterator[MissionDeployment]:
+    """The same flows in memory and on PostgreSQL, where a missing row or key is refused."""
+    db = DatabaseSessionManager(TEST_DB_URL) if request.param == "postgres" else None
+    made = MissionDeployment(db)
+    # The sweeps read every organization, which only the schema's owner may.
+    made.state.admin_db = DatabaseSessionManager(ADMIN_DB_URL) if db is not None else None
+    if db is not None:
+        async with made.state.admin_db.session() as session:
+            slug = made.org.replace("_", "-")
+            session.add(OrganizationModel(id=made.org, name=made.org, slug=slug))
+    yield made
+    await made.quiet()
+    if db is not None:
+        await made.state.admin_db.close()
+        await db.close()
 
 
 @pytest.fixture
@@ -59,6 +81,19 @@ def posted(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 
 NIGHTLY = TriggerEvent(source="schedule", title="Nightly", body="Go", trusted=True)
+
+
+async def _age(deployment: MissionDeployment, run_id: str, *, seconds: int) -> None:
+    """The run as if it had started ``seconds`` ago, so the sweep takes it up."""
+    started = int(time.time()) - seconds
+    if (db := deployment.state.db_manager) is None:
+        run, item = RunStore._MEMORY[run_id]
+        RunStore._MEMORY[run_id] = (replace(run, started_at=started), item)
+        return
+    async with db.session(tenant_org_id=deployment.org) as session:
+        row = await session.get(MissionRunModel, run_id)
+        assert row is not None
+        row.started_at = started
 
 
 async def test_a_run_that_waits_delivers_what_it_found_afterwards(
@@ -76,11 +111,14 @@ async def test_a_run_that_waits_delivers_what_it_found_afterwards(
     assert (await deployment.run_of(mission)).status == "running" and posted == []
 
     await deployment.quiet()
-    await settle_ended_runs(deployment.app, None)  # too young for the sweep: nothing
+    await settle_ended_runs(
+        deployment.app, deployment.state.admin_db
+    )  # too young for the sweep: nothing
     assert posted == []
-    run, item = RunStore._MEMORY[(await deployment.run_of(mission)).id]
-    RunStore._MEMORY[run.id] = (replace(run, started_at=int(time.time()) - 60), item)
-    await asyncio.gather(*(settle_ended_runs(deployment.app, None) for _ in range(3)))
+    await _age(deployment, (await deployment.run_of(mission)).id, seconds=60)
+    await asyncio.gather(
+        *(settle_ended_runs(deployment.app, deployment.state.admin_db) for _ in range(3))
+    )
 
     assert posted == ["CI is green."], "once, whatever the number of sweeps"
     assert (await deployment.run_of(mission)).status == "delivered"
@@ -151,7 +189,9 @@ async def test_a_run_that_did_not_finish_delivers_no_half_result(
 
     monkeypatch.setattr(deployment.model, "chat_stream", cut_short)
     if ending == "cost":
-        await save_org_config(None, deployment.org, "budgets", {"max_turn_cost_usd": 0.5}, [])
+        await save_org_config(
+            deployment.state.db_manager, deployment.org, "budgets", {"max_turn_cost_usd": 0.5}, []
+        )
     await start_run(deployment.app, mission, NIGHTLY)
     await deployment.quiet()
     await asyncio.sleep(0.1)
@@ -182,7 +222,9 @@ async def test_a_run_accepted_by_a_server_that_stops_keeps_its_pre_checks(
     shutdown.reset_for_tests()  # The next server.
     assert await start_queued_turns(deployment.app, deployment.org, outcome.session_id) == 1
     await deployment.quiet()
-    _, item = RunStore._MEMORY[outcome.run_id]
+    found = await RunStore(deployment.state.db_manager).get(deployment.org, outcome.run_id)
+    assert found is not None
+    item = found[1]
     assert [check["name"] for check in item[PRE_CHECKS_KEY]] == ["lint"]
     assert "lint" in str(deployment.model.requests[0].messages)
 
@@ -235,7 +277,9 @@ async def test_a_mention_on_a_followed_pull_request_reaches_the_agent_that_follo
     monkeypatch.setenv("MAJORDOME_WEBHOOK_ORG_ID", deployment.org)
     store, following = deployment.state.session_store, f"sess_{deployment.org}"
     await store.create_session(SessionRecord(following, deployment.org, "ada", "Fix"))
-    await GithubWatchStore(None).watch(deployment.org, following, "acme/api", pr_number=7)
+    await GithubWatchStore(deployment.state.db_manager).watch(
+        deployment.org, following, "acme/api", pr_number=7
+    )
     request = _comment("@majordome please rename the test")
     request.app = deployment.app
 
@@ -243,7 +287,8 @@ async def test_a_mention_on_a_followed_pull_request_reaches_the_agent_that_follo
     await deployment.quiet()
 
     assert answer == {"status": "delivered", "sessions": [following]}
-    assert list(store._sessions) == [following], "no second agent on the same branch"
+    sessions = await store.list_sessions(deployment.org)
+    assert [s.session_id for s in sessions] == [following], "no second agent on the same branch"
 
 
 async def test_a_mention_nobody_follows_still_starts_the_built_in_mission(

@@ -31,6 +31,7 @@ from sandbox_driver.exceptions import (
     SandboxNotFoundError,
     SandboxStartError,
 )
+from sandbox_driver.fake_driver import FakeSandboxDriver
 from sandbox_driver.file_io import BlobTooLargeError
 from sandbox_driver.k8s_driver import K8sSandboxDriver
 from sandbox_driver.loopback_http import request_loopback
@@ -103,6 +104,10 @@ class Live:
 @pytest_asyncio.fixture(params=DRIVERS)
 async def live(request: pytest.FixtureRequest) -> AsyncIterator[Live]:
     created: list[str] = []
+    if request.param == "fake":
+        # The conformance suite holds the fake to what it asks of the real drivers.
+        yield Live("fake", FakeSandboxDriver(), created)
+        return
     if request.param == "docker":
         driver: SandboxDriverProtocol = _NamedDockerDriver(default_image=IMAGE)
         target = Live("docker", driver, created)

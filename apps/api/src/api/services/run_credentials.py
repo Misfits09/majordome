@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Mapping
+from copy import deepcopy
 from typing import Any, ClassVar
 
 from config_engine.crypto import CredentialCipher
@@ -73,10 +74,14 @@ class RunCredentialStore:
             db_mgr if db_mgr is not None and getattr(db_mgr, "session_factory", None) else None
         )
 
+    def _holds(self, org_id: str, run_id: str) -> bool:
+        held = self._MEMORY.get(run_id)
+        return held is not None and held[0] == org_id
+
     async def put(self, org_id: str, mission_id: str, run_id: str, sealed: Sealed) -> None:
         now = int(time.time())
         if self._db is None:
-            self._MEMORY[run_id] = (org_id, mission_id, sealed, now)
+            self._MEMORY[run_id] = (org_id, mission_id, deepcopy(sealed), now)
             return
         async with self._db.session(tenant_org_id=org_id) as session:
             await session.merge(
@@ -92,7 +97,7 @@ class RunCredentialStore:
     async def get(self, org_id: str, run_id: str) -> Sealed:
         if self._db is None:
             held = self._MEMORY.get(run_id)
-            return held[2] if held is not None and held[0] == org_id else {}
+            return deepcopy(held[2]) if held is not None and held[0] == org_id else {}
         async with self._db.session(tenant_org_id=org_id) as session:
             row = await session.get(MissionRunCredentialModel, run_id)
             return dict(row.sealed) if row is not None and row.org_id == org_id else {}
@@ -100,9 +105,8 @@ class RunCredentialStore:
     async def move(self, org_id: str, run_id: str, to_run_id: str) -> None:
         """Hand the values to the run that takes this one's place (a postponed run)."""
         if self._db is None:
-            held = self._MEMORY.pop(run_id, None)
-            if held is not None:
-                self._MEMORY[to_run_id] = held
+            if self._holds(org_id, run_id):
+                self._MEMORY[to_run_id] = self._MEMORY.pop(run_id)
             return
         async with self._db.session(tenant_org_id=org_id) as session:
             await session.execute(
@@ -116,7 +120,8 @@ class RunCredentialStore:
 
     async def delete(self, org_id: str, run_id: str) -> None:
         if self._db is None:
-            self._MEMORY.pop(run_id, None)
+            if self._holds(org_id, run_id):
+                del self._MEMORY[run_id]
             return
         async with self._db.session(tenant_org_id=org_id) as session:
             await session.execute(

@@ -29,6 +29,7 @@ from specifications.interfaces.llm import (
 )
 from specifications.interfaces.sandbox import SandboxStatus
 from specifications.interfaces.session import SessionRecord
+from tests.support.sandbox import running
 from tests.turn_harness import run_turn
 from tests.unit.test_turn_budget_synthesis import _TOOL_CALL
 
@@ -85,7 +86,7 @@ def _texts(request: ModelRequest) -> str:
 async def test_a_notice_stays_where_it_was_said_and_never_as_a_system_message() -> None:
     transcripts = InMemoryTranscriptStore()
     gateway = _ScriptedGateway(tool_steps=99)
-    registry = ToolRegistry(driver=FakeSandboxDriver(), session_id="s_budget")
+    registry = ToolRegistry(driver=running(FakeSandboxDriver(), "s_budget"), session_id="s_budget")
     orchestrator = AsyncReActOrchestrator(gateway, registry, transcript_store=transcripts)
 
     await _turn(orchestrator, "s_budget", limit=3)
@@ -127,7 +128,7 @@ async def test_every_request_has_only_leading_system_messages() -> None:
         },
     ]
     gateway = _ScriptedGateway(tool_steps=2, calls=calls)
-    registry = ToolRegistry(driver=FakeSandboxDriver(), session_id="s_lead")
+    registry = ToolRegistry(driver=running(FakeSandboxDriver(), "s_lead"), session_id="s_lead")
     orchestrator = AsyncReActOrchestrator(gateway, registry)
 
     await _turn(orchestrator, "s_lead", limit=10)
@@ -222,6 +223,7 @@ async def test_what_ended_between_two_turns_is_not_left_in_the_conversation_as_c
 
         await store.mutate_session(session_id, org, change)
 
+    running(driver, session_id)
     await driver.write_file(session_id, "/workspace/api/AGENTS.md", "Run make check.")
     await turn([("env_set", {"name": "GOPRIVATE", "value": "example.test"})])
     await work_in("/workspace/api", SandboxStatus.RUNNING)

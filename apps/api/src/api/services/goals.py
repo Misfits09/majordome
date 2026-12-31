@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 import uuid
+from dataclasses import replace
 from typing import Any
 
 from sqlalchemy import delete, select
@@ -137,15 +138,16 @@ class InMemoryGoalStore(GoalStoreProtocol):
 
     async def create_goal(self, goal: SessionGoal) -> None:
         key = (goal.tenant_org_id, goal.session_id)
-        self._goals[key] = goal
+        self._goals[key] = replace(goal)
 
     async def get_goal(self, session_id: str, tenant_org_id: str) -> SessionGoal | None:
-        return self._goals.get((tenant_org_id, session_id))
+        found = self._goals.get((tenant_org_id, session_id))
+        return replace(found) if found else None
 
     async def update_goal(self, goal: SessionGoal) -> None:
         key = (goal.tenant_org_id, goal.session_id)
         goal.updated_at = int(time.time())
-        self._goals[key] = goal
+        self._goals[key] = replace(goal)
 
     async def record_consumption(
         self,
@@ -154,18 +156,19 @@ class InMemoryGoalStore(GoalStoreProtocol):
         tokens: int,
         cost_usd: float,
     ) -> tuple[SessionGoal | None, bool, str | None]:
-        goal = await self.get_goal(session_id, tenant_org_id)
+        # The stored object, read and changed with no await in between: atomic.
+        goal = self._goals.get((tenant_org_id, session_id))
         if goal is None:
             return None, True, "No goal found"
         if goal.status != GoalStatus.ACTIVE:
-            return goal, True, f"Goal is not active ({goal.status.value})"
+            return replace(goal), True, f"Goal is not active ({goal.status.value})"
         goal.consumed_tokens += tokens
         goal.consumed_cost_usd += cost_usd
         goal.updated_at = int(time.time())
         exceeded, warning = budget_state(goal)
         if exceeded:
             goal.status = GoalStatus.FAILED
-        return goal, exceeded, warning
+        return replace(goal), exceeded, warning
 
 
 class PostgresGoalStore(GoalStoreProtocol):

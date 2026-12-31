@@ -28,6 +28,7 @@ from specifications.interfaces.git import (
 )
 from specifications.interfaces.sandbox import SandboxStatus
 from specifications.interfaces.session import SessionRecord
+from tests.support.sandbox import running
 
 # --- sandboxes: what a new workspace is made of ------------------------------------------
 
@@ -186,11 +187,12 @@ async def test_a_cloned_repositorys_setup_runs_only_when_the_organization_allows
     # What else a clone brings (a dev container image, the repository's skills) is tested apart.
     monkeypatch.setattr(callbacks_module, "repository_extras", AsyncMock(return_value=[]))
 
-    enabled = await build_turn_callbacks(_turn(org), _bundle(), None)
+    driver = running(FakeSandboxDriver(), "s1")
+    enabled = await build_turn_callbacks(_turn(org, driver), _bundle(), None)
     assert await enabled.repository_cloned("s1", "repo") == "ran"
 
     await save_org_config(None, org, "sandboxes", {"run_repo_setup": False}, [])
-    disabled = await build_turn_callbacks(_turn(org), _bundle(), None)
+    disabled = await build_turn_callbacks(_turn(org, driver), _bundle(), None)
     assert await disabled.repository_cloned("s1", "repo") is None
     assert setup.await_count == 1
 

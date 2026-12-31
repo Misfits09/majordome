@@ -24,6 +24,7 @@ from sandbox_driver.k8s_driver import parse_storage_bytes
 
 from specifications.interfaces.sandbox import ExecResult, WorkspaceSnapshotter
 from specifications.interfaces.session import SessionRecord
+from tests.support.sandbox import running
 
 # -- GitLab --------------------------------------------------------------------------------------
 
@@ -140,12 +141,13 @@ async def test_a_snapshot_restores_the_workspace() -> None:
     snapshot = await workspace_snapshots.take_snapshot(driver, store, None, store.record, "before")  # type: ignore[arg-type]
     await driver.write_file("s1", "/workspace/a.txt", "two")
     await workspace_snapshots.restore_snapshot(driver, store.record, snapshot.id)
+    await driver.start_sandbox("s1")  # a restore leaves the sandbox stopped, as on the real ones
     assert await driver.read_file("s1", "/workspace/a.txt") == "one"
 
 
 @pytest.mark.setting("sandboxes.workspace_snapshots_kept")
 async def test_only_the_newest_snapshots_are_kept(monkeypatch: pytest.MonkeyPatch) -> None:
-    driver = FakeSandboxDriver()
+    driver = running(FakeSandboxDriver(), "s1")
     store = _Store(_record())
 
     async def kept(*_: Any) -> dict[str, Any]:
@@ -167,7 +169,7 @@ async def test_only_the_newest_snapshots_are_kept(monkeypatch: pytest.MonkeyPatc
 async def test_the_reaper_snapshots_before_pausing_when_the_organization_asks(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    driver = FakeSandboxDriver()
+    driver = running(FakeSandboxDriver(), "s1")
     store = _Store(_record())
     settings = {"snapshot_before_hibernate": False, "workspace_snapshots_kept": 3}
 
@@ -192,7 +194,7 @@ def test_a_snapshot_size_is_read_from_its_quantity() -> None:
 
 
 async def test_browser_actions_are_checked_and_screenshots_named_here() -> None:
-    driver = FakeSandboxDriver()
+    driver = running(FakeSandboxDriver(), "s1")
     driver.script_command("majordome-browser-session", ExecResult(exit_code=0, stdout=json.dumps(
         {"results": [{"do": "navigate", "status": 200}, {"do": "screenshot", "screenshot": "/x.png"}],
          "url": "http://localhost:3000/"}), stderr="", duration_ms=1))  # fmt: skip
@@ -220,7 +222,7 @@ async def test_browser_actions_are_checked_and_screenshots_named_here() -> None:
 
 
 async def test_a_cloned_repository_offers_its_skills() -> None:
-    driver = FakeSandboxDriver()
+    driver = running(FakeSandboxDriver(), "s1")
     await driver.start_sandbox("s1")
     await driver.write_file("s1", "/workspace/app/.majordome/skills/release/SKILL.md",
                             "---\nname: release\ndescription: Cut a release\n---\nRun make release.")  # fmt: skip
@@ -361,7 +363,7 @@ async def _clone_extras(
 ) -> tuple[list[str], SessionRecord, FakeSandboxDriver]:
     from api.turns import callbacks
 
-    driver = FakeSandboxDriver()
+    driver = running(FakeSandboxDriver(), "s1")
     await driver.start_sandbox("s1")
     await driver.write_file(
         "s1", "/workspace/app/.devcontainer/devcontainer.json", '{"image": "devbox:go"}'

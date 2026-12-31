@@ -8,6 +8,7 @@ from api.services.artifacts import InMemoryArtifactStore
 from sandbox_driver.fake_driver import FakeSandboxDriver
 
 from specifications.interfaces.session import SessionArtifact
+from tests.support.sandbox import running
 
 
 @pytest.mark.asyncio
@@ -89,7 +90,7 @@ async def test_artifact_tools_registered_and_callable() -> None:
 
 @pytest.mark.asyncio
 async def test_an_artifact_is_created_from_a_workspace_file() -> None:
-    driver = FakeSandboxDriver()
+    driver = running(FakeSandboxDriver(), "sess_tools")
     await driver.write_file(
         "sess_tools", "/workspace/cost-report/report.html", "<html>61 KB</html>"
     )

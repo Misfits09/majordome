@@ -21,6 +21,7 @@ from sandbox_driver.fake_driver import FakeSandboxDriver
 from specifications.interfaces.agent import GitPolicy, ToolLoading, TurnOverlay, TurnPolicy
 from specifications.interfaces.sandbox import SandboxStatus
 from specifications.interfaces.session import SessionRecord
+from tests.support.sandbox import running
 from tests.turn_harness import run_turn
 
 SNAPSHOT = Path(__file__).parents[1] / "golden" / "system_prompt_git.json"
@@ -105,7 +106,7 @@ def _ctx(store: InMemorySessionStore, record: SessionRecord, driver: Any) -> Any
 
 
 async def test_the_repositorys_instructions_survive_a_sleeping_sandbox() -> None:
-    store, driver = InMemorySessionStore(), FakeSandboxDriver()
+    store, driver = InMemorySessionStore(), running(FakeSandboxDriver(), "s1")
     record = SessionRecord(
         session_id="s1", tenant_org_id="o", tenant_user_id="u", title="t",
         metadata={"active_repository": "/workspace/api"}, sandbox_status=SandboxStatus.RUNNING,
@@ -114,6 +115,9 @@ async def test_the_repositorys_instructions_survive_a_sleeping_sandbox() -> None
     await driver.write_file("s1", "/workspace/api/AGENTS.md", "Run make check.")
 
     awake = await prompt._project_instructions(_ctx(store, record, driver))
+    # The next turn reads the session again, and finds the sandbox asleep.
+    record = await store.get_session("s1")
+    assert record is not None
     record.sandbox_status = SandboxStatus.HIBERNATED
     asleep = await prompt._project_instructions(_ctx(store, record, driver))
 

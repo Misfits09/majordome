@@ -321,6 +321,48 @@ async def test_pushed_groups_give_what_was_mapped_and_outlive_an_old_sign_in(
     assert await acme.teams(max_) == {}
 
 
+async def test_a_group_read_and_replaced_whole_moves_its_people(acme: Company) -> None:
+    lea, max_ = await acme.provision("lea"), await acme.provision("max")
+    ops = await acme.team("Ops")
+    subjects = {name: _subject() for name in ("lea", "max")}
+    for name, subject in subjects.items():
+        await acme.sign_in(subject, acme.address(name))
+    pushed = {"displayName": "Operations", "externalId": "guid-ops", "members": [{"value": lea}]}
+    group = (await acme.scim("POST", "/Groups", pushed)).json()["id"]
+    assert (await acme.gives("Operations", team_id=ops)).status_code == 200
+
+    async def members(query: str = "") -> list[str] | None:
+        shown = await acme.scim("GET", f"/Groups/{group}{query}")
+        assert shown.status_code == 200 and shown.json()["displayName"] == "Operations"
+        named = shown.json().get("members")
+        return None if named is None else [member["value"] for member in named]
+
+    assert await members() == [lea]
+    assert await members("?excludedAttributes=members") is None
+
+    replaced = {**pushed, "members": [{"value": max_}]}
+    assert (await acme.scim("PUT", f"/Groups/{group}", replaced)).status_code == 200
+    assert await members() == [max_]
+    assert [await acme.teams(who) for who in (subjects["max"], subjects["lea"])] == [
+        {ops: "member"},
+        {},
+    ]
+
+    kinds = (await acme.scim("GET", "/ResourceTypes")).json()
+    assert [(k["name"], k["endpoint"]) for k in kinds["Resources"]] == [
+        ("User", "/Users"),
+        ("Group", "/Groups"),
+    ]
+    for method, path, body in (
+        ("GET", f"/Groups/{group}", None),
+        ("PUT", f"/Groups/{group}", pushed),
+        ("GET", "/ResourceTypes", None),
+    ):
+        refused = await acme.scim(method, path, body, token="rcscim_not.a.token")
+        assert refused.status_code == 401, path
+    assert await members() == [max_]
+
+
 async def test_what_providers_ask_and_how_they_are_answered(acme: Company) -> None:
     ids = [await acme.provision(f"p{n}", externalId=f"00u{n}") for n in range(3)]
     mail = acme.address("p1")

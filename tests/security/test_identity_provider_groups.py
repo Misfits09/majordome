@@ -37,6 +37,16 @@ async def test_groups_follow_each_sign_in_and_each_change_of_what_they_give(
     assert me.json()["roles"] == ["admin", "member"]
     assert await acme.teams(lea) == {ops: "admin"}
 
+    # Taken back, it is taken from who follows the group at once.
+    given = (await acme.call("GET", "/v1/admin/identity-provider")).json()["mappings"]
+    of_admins = next(m["id"] for m in given if m["group"] == "admins")
+    path = f"/v1/admin/identity-provider/group-mappings/{of_admins}"
+    taken = await acme.call("DELETE", path)
+    assert (taken.status_code, taken.json()["changed"]) == (200, 1)
+    assert await acme.role(lea) == "member"
+    assert (await acme.call("DELETE", path)).status_code == 404
+    assert (await acme.gives("admins", role="admin")).status_code == 200
+
     # What a group gives applies at once to who follows it, not at their next sign-in.
     changed = await acme.gives("eng", team_id=web)
     assert changed.json()["changed"] == 1

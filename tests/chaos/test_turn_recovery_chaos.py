@@ -17,6 +17,7 @@ from api.services.turn_resume import RESUME_NOTICE
 from sandbox_driver.fake_driver import FakeSandboxDriver
 
 from specifications.interfaces.llm import ChatMessage
+from tests.support.sandbox import running
 from tests.turn_harness import run_turn
 
 TEST_DATABASE_URL = os.getenv("TEST_DATABASE_URL")
@@ -30,6 +31,7 @@ async def test_mid_tool_kill_recovers_without_duplicate_tool_execution() -> None
     driver = FakeSandboxDriver()
     org = f"org_chaos_{uuid.uuid4().hex[:8]}"
     session_id = f"session_{org}"
+    running(driver, session_id)
 
     # Step 1: Tool 1 completes successfully (creates file_a)
     # Then Tool 2 is invoked but runner crashes before tool 2 completes

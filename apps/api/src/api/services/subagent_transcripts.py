@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from copy import deepcopy
 
 from sqlalchemy import delete, select
 
@@ -24,21 +25,22 @@ class InMemorySubagentTranscriptStore(SubagentTranscriptStoreProtocol):
 
     async def save_transcript(self, record: SubagentTranscriptRecord) -> None:
         key = (record.org_id, record.session_id, record.subagent_id)
-        self._records[key] = record
+        self._records[key] = deepcopy(record)
 
     async def get_transcript(
         self, session_id: str, subagent_id: str, org_id: str
     ) -> SubagentTranscriptRecord | None:
-        return self._records.get((org_id, session_id, subagent_id))
+        return deepcopy(self._records.get((org_id, session_id, subagent_id)))
 
     async def list_transcripts(
         self, session_id: str, org_id: str
     ) -> list[SubagentTranscriptRecord]:
-        return [
+        found = [
             r
             for (r_org, r_sess, _), r in self._records.items()
             if r_org == org_id and r_sess == session_id
         ]
+        return sorted(deepcopy(found), key=lambda r: r.created_at)
 
     async def delete_since(self, session_id: str, org_id: str, since: int) -> None:
         self._records = {

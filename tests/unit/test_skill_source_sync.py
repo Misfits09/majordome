@@ -8,8 +8,10 @@ Through the real API with an in-memory GitHub (``tests/support/fake_source.py``)
 from __future__ import annotations
 
 import asyncio
+import gc
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import pytest
@@ -482,9 +484,17 @@ def test_listing_the_folders_of_a_large_repository_takes_well_under_a_second() -
         for n in range(8000)
         for name in ("SKILL.md", "a.py", "b.py")
     ]
-    started = time.perf_counter()
-    assert len(skill_folders(files)) == 8000
-    assert time.perf_counter() - started < 1.0
+    # The listing's own processor time: neither a busy machine nor a collection of everything
+    # the test process holds says anything about it.
+    gc.disable()
+    try:
+        started = time.thread_time()
+        found = skill_folders(files)
+        spent = time.thread_time() - started
+    finally:
+        gc.enable()
+
+    assert len(found) == 8000 and spent < 1.0
 
 
 def test_merging_over_a_skill_leaves_only_the_repository_files_after_disconnecting(
@@ -556,3 +566,41 @@ def test_a_repository_that_hangs_does_not_hold_up_the_others(
     assert time.perf_counter() - started < 10
     assert quick.skills()["alpha"]["body"] == "alpha v2"
     assert "too long" in slow.source()["last_error"]
+
+
+def test_files_with_unusual_names_are_carried_under_those_names(
+    client: TestClient, org: str, repo: FakeRepository
+) -> None:
+    names = ["références é.md", "my notes (v2).md", "it's $(touch x).txt", "a b/c#d?e%20.md"]
+    files = _files()
+    files.update({f"{A}/{name}": f"about {name}" for name in names})
+    repo.commit(files)
+    followed = Followed(client, org)
+
+    followed.import_all()
+
+    assert followed.files("alpha") == {"run.sh": "echo v1"} | {n: f"about {n}" for n in names}
+    repo.change(f"{A}/{names[2]}", "new words")
+    followed.sync()
+    assert followed.files("alpha")[names[2]] == "new words"
+
+
+def test_two_imports_at_once_import_each_skill_once(
+    client: TestClient, org: str, repo: FakeRepository
+) -> None:
+    followed = Followed(client, org)
+    body = {"paths": [A, B, C], "scope": "org", "merge": []}
+    path = f"/v1/external-sources/{followed.id}/import"
+
+    with ThreadPoolExecutor(2) as pool:
+        answers = list(
+            pool.map(lambda _: client.post(path, json=body, headers=_headers(org)), "ab")
+        )
+
+    imported = [a for a in answers if a.status_code == 200]
+    refused = [a.json()["detail"] for a in answers if a.status_code == 422]
+    assert imported and len(imported) + len(refused) == 2, [a.text for a in answers]
+    assert all("Try the import again" in reason for reason in refused)
+    listed = sorted(s["name"] for s in followed.get("/v1/skills"))
+    assert listed == ["alpha", "beta", "gamma"]
+    assert followed.files("alpha") == {"run.sh": "echo v1"}

@@ -130,35 +130,6 @@ async def test_session_rename_callback() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.skip(
-    reason="update_status deprecated — model step text is now auto-derived as STATUS_CHANGED"
-)
-async def test_update_status_tool() -> None:
-    import asyncio
-
-    from agent_core.context import ExecutionContext, current_execution_ctx
-
-    from specifications.interfaces.agent import AgentEvent
-
-    event_queue: asyncio.Queue[AgentEvent | None] = asyncio.Queue()
-    ctx = ExecutionContext(
-        session_id="test_sess_status",
-        event_queue=event_queue,
-        parent_model="test-model",
-    )
-    current_execution_ctx.set(ctx)
-
-    registry = ToolRegistry(session_id="test_sess_status")
-    res = await registry.call_tool("update_status", {"message": "Investigating auth middleware"})
-
-    assert "Status updated: Investigating auth middleware" in res
-    event = event_queue.get_nowait()
-    assert event is not None
-    assert event.event_type == "status"
-    assert event.payload["message"] == "Investigating auth middleware"
-
-
-@pytest.mark.asyncio
 async def test_think_tool_emits_thought_event() -> None:
     import asyncio
 

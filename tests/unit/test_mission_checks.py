@@ -49,6 +49,7 @@ from specifications.interfaces.automation import (
 )
 from specifications.interfaces.llm import ChatMessage
 from specifications.interfaces.sandbox import ExecResult, SandboxStatus
+from tests.support.sandbox import running
 
 # The branch the pull request targets when GitHub is asked.
 BASE = {"now": "main"}
@@ -420,7 +421,7 @@ async def test_only_a_gates_own_session_is_refused_check_writes(
 
 
 async def test_pre_checks_without_a_base_do_not_run() -> None:
-    driver = FakeSandboxDriver()
+    driver = running(FakeSandboxDriver(), "s1")
     driver.script_command("command -v git", ExecResult(0, "", "", 1))
     driver.script_command("git clone", ExecResult(0, "BASE_SHA=\n", "", 1))
     results, _ = await run_pre_checks(driver, "s1", (PreCheck("paths", "./paths.sh"),), _event())
@@ -487,7 +488,7 @@ class _TimingOutDriver(FakeSandboxDriver):
 
 
 async def test_pre_checks_run_on_the_head_with_their_commits_and_bounded_output() -> None:
-    driver = _TimingOutDriver()
+    driver = running(_TimingOutDriver(), "s1")
     driver.script_command("git clone", ExecResult(0, "BASE_SHA=base000\n", "", 1))
     driver.script_command("command -v git", ExecResult(0, "", "", 1))
     flood = "\n".join(f"line {i} " + "y" * 200 for i in range(5000))
@@ -519,7 +520,7 @@ async def test_pre_checks_run_on_the_head_with_their_commits_and_bounded_output(
 
 
 async def test_a_pull_request_that_cannot_be_checked_out_fails_every_pre_check() -> None:
-    driver = FakeSandboxDriver()
+    driver = running(FakeSandboxDriver(), "s1")
     driver.script_command("command -v git", ExecResult(0, "", "", 1))
     driver.script_command("git clone", ExecResult(128, "", "fatal: reference is not a tree", 1))
     results, _ = await run_pre_checks(driver, "s1", (PreCheck("lint", "make lint"),), _event())
@@ -532,7 +533,7 @@ async def test_the_agent_reads_the_pre_checks_before_its_first_step(
 ) -> None:
     from tests.turn_harness import run_turn
 
-    driver = FakeSandboxDriver()
+    driver = running(FakeSandboxDriver(), "s1")
     driver.script_command("command -v git", ExecResult(0, "", "", 1))
     driver.script_command("git clone", ExecResult(0, "BASE_SHA=base000\n", "", 1))
     driver.script_command("./rules.sh", ExecResult(1, "rule 4: no public bucket\n", "", 1))

@@ -30,6 +30,7 @@ from sandbox_driver.fake_driver import FakeSandboxDriver
 
 from specifications.interfaces.agent import AgentEvent, SystemPrompt
 from specifications.interfaces.llm import ChatMessage, ModelRequest, StreamChunk
+from tests.support.sandbox import running
 
 DEFAULT_MODEL = "openrouter/deepseek/deepseek-v4.1-flash"
 STABLE_PREFIX = "You are a Senior Autonomous Software Engineer."
@@ -161,7 +162,8 @@ def _components(
     memory: bool = False,
 ) -> tuple[str, FakeSandboxDriver, GoldenStubGateway, ToolRegistry]:
     session_id = f"golden_{uuid.uuid4().hex[:8]}"
-    driver = FakeSandboxDriver()
+    # No turn engine wakes it here: the sandbox is up before the tools run.
+    driver = running(FakeSandboxDriver(), session_id)
     gateway = GoldenStubGateway()
     registry = ToolRegistry(driver=driver, session_id=session_id)
     if memory:

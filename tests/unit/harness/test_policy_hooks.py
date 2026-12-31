@@ -20,6 +20,7 @@ from sandbox_driver.fake_driver import FakeSandboxDriver
 
 from specifications.interfaces.agent import HookSpec, TurnCallbacks, TurnPolicy
 from specifications.interfaces.sandbox import ExecResult
+from tests.support.sandbox import running
 
 NO_DESTROY = 'case "$MAJORDOME_TOOL_ARGS" in *"terraform destroy"*) echo no; exit 1;; esac'
 READS_JSON = (
@@ -58,7 +59,7 @@ class Turn:
             callbacks=TurnCallbacks(approval=self._approve),
         )
         current_execution_ctx.set(ctx)
-        self.driver = HookDriver({hook.command for hook in hooks})
+        self.driver = running(HookDriver({hook.command for hook in hooks}), "s")
         self.registry = ToolRegistry(driver=self.driver, session_id="s")
 
     async def _approve(

@@ -221,10 +221,16 @@ def test_a_workspace_is_saved_restored_and_forgotten_by_those_who_work_in_it(
     session_id = tenant.session(client)
     snapshots = f"/v1/sessions/{session_id}/snapshots"
 
+    async def woken() -> None:
+        # A restore leaves the sandbox stopped, as the real drivers do.
+        await driver.start_sandbox(session_id)
+
     def write(content: str) -> None:
+        tenant.run(client, woken)
         tenant.run(client, lambda: driver.write_file(session_id, "/workspace/a.txt", content))
 
     def read() -> Any:
+        tenant.run(client, woken)
         return tenant.run(client, lambda: driver.read_file(session_id, "/workspace/a.txt"))
 
     write("first")

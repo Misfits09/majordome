@@ -6,9 +6,11 @@ canned command output, so the entire agent/tool surface can be exercised without
 Docker, Kubernetes or network access.
 
 Determinism is the point: tests assert on exact stdout, and a turn that touches the
-sandbox cannot fail for infrastructure reasons. Commands the fake does not model
-return exit code ``127`` with an explicit ``fake driver: unhandled command`` message
-instead of pretending to succeed.
+sandbox cannot fail for infrastructure reasons. It refuses what a real sandbox refuses
+(``tests/integration/test_sandbox_conformance.py`` runs both): files and commands need a
+running sandbox, quotes must balance, ``cd`` needs the folder, and output is bounded.
+Commands it does not model return exit code ``127`` with an explicit
+``fake driver: unhandled command`` message instead of pretending to succeed.
 """
 
 from __future__ import annotations
@@ -26,8 +28,10 @@ import time
 import uuid
 from collections.abc import Callable, Mapping
 
+from sandbox_driver import file_io
 from sandbox_driver.egress import network_id
 from sandbox_driver.exceptions import SandboxError, SandboxFilesystemError, SandboxNotFoundError
+from sandbox_driver.fake_shell import canned_result, shell_error
 from sandbox_driver.file_io import Runner
 from sandbox_driver.idle_pause import IdlePauseMixin, latest_use
 from sandbox_driver.patcher import apply_unified_diff
@@ -43,7 +47,7 @@ from sandbox_driver.replacement import (
 from sandbox_driver.session_env import SessionEnvMixin
 from sandbox_driver.spec_identity import specification_identity
 from sandbox_driver.tracing import traced_exec
-from sandbox_driver.utils import slice_lines
+from sandbox_driver.utils import BoundedOutput, slice_lines
 from specifications.interfaces.sandbox import (
     CopiedWorkspace,
     ExecResult,
@@ -66,23 +70,6 @@ DEFAULT_SEED_FILES: dict[str, str] = {
     "src/app.py": "def greet(name: str) -> str:\n    return f'hello {name}'\n",
     "src/util.py": "def add(a: int, b: int) -> int:\n    return a + b\n",
 }
-
-# Deterministic canned output for the commands the harness actually runs. Patterns
-# are matched in order, so the more specific ones come first.
-_CANNED_COMMANDS: tuple[tuple[str, ExecResult], ...] = (
-    ("ruff format --check", ExecResult(0, "42 files already formatted\n", "", 5)),
-    ("ruff check", ExecResult(0, "All checks passed!\n", "", 5)),
-    ("mypy", ExecResult(0, "Success: no issues found in 7 source files\n", "", 5)),
-    ("pytest", ExecResult(0, "===== 3 passed in 0.11s =====\n", "", 5)),
-    ("npm test", ExecResult(0, "Tests: 5 passed, 5 total\n", "", 5)),
-    ("git status", ExecResult(0, "On branch main\nnothing to commit, working tree clean\n", "", 5)),
-    ("git rev-parse HEAD", ExecResult(0, "a" * 40 + "\n", "", 5)),
-    # The fake workspace is itself one repository (as `git status` above says).
-    ("git rev-parse --show-toplevel", ExecResult(0, f"{DEFAULT_WORKSPACE_PREFIX}\n", "", 5)),
-    ("rev-parse --git-dir", ExecResult(0, ".git\n", "", 5)),
-    # The platform writing the sandbox's git gateway file.
-    ("umask 077 && mkdir -p", ExecResult(0, "", "", 1)),
-)
 
 
 def _mirror(root: str, path: str, content: str) -> None:
@@ -177,6 +164,12 @@ class FakeSandboxDriver(
     def file_snapshot(self, session_id: str) -> dict[str, str]:
         """Return a copy of the session workspace for assertions."""
         return dict(self._files.get(session_id, {}))
+
+    def _running_files(self, session_id: str) -> dict[str, str]:
+        """The workspace of a running sandbox; as the real drivers, refuse any other state."""
+        if self._status.get(session_id) is not SandboxStatus.RUNNING:
+            raise SandboxNotFoundError(f"Active sandbox for session {session_id} not found.")
+        return self._files.setdefault(session_id, dict(self._seed))
 
     # -- lifecycle ------------------------------------------------------------
 
@@ -370,10 +363,9 @@ class FakeSandboxDriver(
     ) -> ExecResult:
         """Execute a modelled command, returning deterministic output."""
         started = time.perf_counter()
+        files = self._running_files(session_id)
         self.exec_calls.append((session_id, command))
         self.exec_envs.append(self.merged_env(session_id, env))
-        files = self._files.setdefault(session_id, dict(self._seed))
-        self._status[session_id] = SandboxStatus.RUNNING
 
         result = self._resolve(command, files)
         if on_stdout_chunk:
@@ -382,8 +374,8 @@ class FakeSandboxDriver(
                     on_stdout_chunk(line)
         return ExecResult(
             exit_code=result.exit_code,
-            stdout=result.stdout,
-            stderr=result.stderr,
+            stdout=_bounded(result.stdout),
+            stderr=_bounded(result.stderr),
             duration_ms=int((time.perf_counter() - started) * 1000),
         )
 
@@ -398,11 +390,14 @@ class FakeSandboxDriver(
     ) -> str:
         """Read a workspace file, optionally sliced to a line range."""
         key = _normalise(path)
-        files = self._files.setdefault(session_id, dict(self._seed))
+        files = self._running_files(session_id)
         content = files.get(key)
+        if content is None and _is_folder(key, files):
+            raise file_io.NotAFileError(f"fake driver: is a folder, not a file: {key}")
         if content is None:
-            what = "is a folder" if _is_folder(key, files) else "no such file"
-            raise SandboxFilesystemError(f"fake driver: {what}: {key}")
+            raise FileNotFoundError(f"fake driver: no such file: {key}")
+        if len(content.encode("utf-8", "replace")) > file_io.MAX_FILE_BYTES:
+            raise file_io.BlobTooLargeError(f"fake driver: file too large to read: {key}")
         if start_line is None and end_line is None:
             return content
         return slice_lines(content, start_line, end_line)
@@ -416,7 +411,7 @@ class FakeSandboxDriver(
     ) -> None:
         """Create or overwrite a workspace file."""
         key = _normalise(path)
-        files = self._files.setdefault(session_id, dict(self._seed))
+        files = self._running_files(session_id)
         if _is_folder(key, files):
             raise SandboxFilesystemError(f"fake driver: is a folder: {key}")
         parents = key.split("/")[:-1]
@@ -444,7 +439,7 @@ class FakeSandboxDriver(
         target = (
             f"{DEFAULT_WORKSPACE_PREFIX}/{key}".rstrip("/") if key else DEFAULT_WORKSPACE_PREFIX
         )
-        files = self._files.get(session_id, {})
+        files = self._running_files(session_id)
         if key in files:
             return [
                 FileStat(
@@ -477,7 +472,9 @@ class FakeSandboxDriver(
     async def apply_patch(self, session_id: str, path: str, patch_content: str) -> bool:
         """Apply a unified diff, reusing the driver-neutral patch engine."""
         key = _normalise(path)
-        files = self._files.setdefault(session_id, dict(self._seed))
+        if self._status.get(session_id) is not SandboxStatus.RUNNING:
+            return False
+        files = self._running_files(session_id)
         if key not in files:
             return False
         applied, patched = apply_unified_diff(files[key], patch_content)
@@ -489,12 +486,15 @@ class FakeSandboxDriver(
 
     def _resolve(self, command: str, files: dict[str, str]) -> ExecResult:
         """Map a shell command onto deterministic output."""
+        refused = shell_error(command, lambda folder: _is_folder(_normalise(folder), files))
+        if refused is not None:
+            return refused
         for substring, result in self._scripted:
             if substring in command:
                 return result
-        for substring, result in _CANNED_COMMANDS:
-            if substring in command:
-                return result
+        canned = canned_result(command)
+        if canned is not None:
+            return canned
         for handler in (
             _handle_git_metadata,
             _handle_echo,
@@ -535,6 +535,12 @@ def _handle_git_metadata(command: str, files: dict[str, str]) -> ExecResult | No
         return ExecResult(0, content.strip().removeprefix("ref: refs/heads/") + "\n", "", 0)
     url = re.search(r"^\s*url\s*=\s*(\S+)", content, re.MULTILINE)
     return ExecResult(0, f"{url[1]}\n" if url else "", "", 0)
+
+
+def _bounded(output: str) -> str:
+    collected = BoundedOutput()
+    collected.append(output or "")
+    return collected.text()
 
 
 def _is_folder(key: str, files: dict[str, str]) -> bool:

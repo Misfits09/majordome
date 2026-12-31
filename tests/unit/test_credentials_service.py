@@ -34,6 +34,7 @@ from sqlalchemy.orm import Session
 
 from specifications.interfaces.sandbox import ExecResult
 from tests.support.git_gateway import capability_in, gateway_writes
+from tests.support.sandbox import running
 
 
 def test_encryption_roundtrip() -> None:
@@ -175,7 +176,7 @@ async def test_resolve_git_credentials_fallback_none() -> None:
 @pytest.mark.asyncio
 async def test_inject_git_credentials_into_sandbox(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("MAJORDOME_GIT_GATEWAY_URL", "http://gw.internal:8000")
-    driver = FakeSandboxDriver()
+    driver = running(FakeSandboxDriver(), "session_xyz", "s")
     driver.script_command(
         "git config", ExecResult(exit_code=0, stdout="", stderr="", duration_ms=1)
     )
@@ -210,7 +211,7 @@ async def test_inject_git_credentials_into_sandbox(monkeypatch: pytest.MonkeyPat
 
 @pytest.mark.asyncio
 async def test_no_credential_mode_hands_the_sandbox_a_github_token() -> None:
-    driver = FakeSandboxDriver()
+    driver = running(FakeSandboxDriver(), "session_xyz", "s")
     driver.script_command(
         "git config", ExecResult(exit_code=0, stdout="", stderr="", duration_ms=1)
     )

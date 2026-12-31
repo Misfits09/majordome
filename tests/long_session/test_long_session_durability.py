@@ -11,12 +11,12 @@ from agent_core.tools.registry import ToolRegistry
 from api.services.compaction import InMemoryCompactionStore
 from api.services.transcript import InMemoryTranscriptStore
 from api.store import InMemorySessionStore
-from sandbox_driver.exceptions import SandboxFilesystemError
 from sandbox_driver.fake_driver import FakeSandboxDriver
 
 from specifications.interfaces.compaction import CompactionCheckpoint
 from specifications.interfaces.llm import ChatMessage
 from specifications.interfaces.sandbox import SandboxStatus
+from tests.support.sandbox import running
 from tests.turn_harness import ScriptedModel, run_turn
 
 
@@ -27,6 +27,7 @@ async def test_compaction_hysteresis_and_checkpoint_durability() -> None:
     compaction_store = InMemoryCompactionStore()
     driver = FakeSandboxDriver()
     org = "org_long_session"
+    running(driver, f"session_{org}")
 
     # Pre-seed working memory files in sandbox
     session_id = f"session_{org}"
@@ -166,6 +167,7 @@ async def test_working_memory_survives_sandbox_workspace_release() -> None:
     store = InMemorySessionStore()
     driver1 = FakeSandboxDriver()
     org = "org_workspace_release"
+    running(driver1, f"session_{org}")
 
     # Pre-seed session with plan in metadata
     await run_turn(
@@ -179,8 +181,8 @@ async def test_working_memory_survives_sandbox_workspace_release() -> None:
     )
 
     # Simulate sandbox release/destruction: fresh driver without files
-    driver2 = FakeSandboxDriver()
-    with pytest.raises(SandboxFilesystemError):
+    driver2 = running(FakeSandboxDriver(), f"session_{org}")
+    with pytest.raises(FileNotFoundError):
         await driver2.read_file(f"session_{org}", ".majordome/PLAN.md")
     # Releasing a sandbox records it on the session too.
     await store.mutate_session(

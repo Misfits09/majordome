@@ -622,18 +622,21 @@ async def test_a_sandbox_whose_child_never_ended_is_deleted_with_its_session(
 async def test_a_session_forgets_the_sandboxes_of_its_children_only_once_they_are_deleted(
     work: Delegation, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _, session = in_a_turn(work, monkeypatch)
+    store, _ = in_a_turn(work, monkeypatch)
+
+    async def kept() -> Any:
+        record = await store.get_session(work.session)
+        return record.metadata[KEPT_SANDBOXES_KEY]
+
     await work.delegate("sandbox", FEATURE)
-    assert session.metadata[KEPT_SANDBOXES_KEY] == []
+    assert await kept() == []
 
     async def fails(_: str) -> None:
         raise RuntimeError("the cluster does not answer")
 
     monkeypatch.setattr(work.sandboxes, "destroy_workspace", fails)
     left = await work.delegate("sandbox", FEATURE)
-    assert session.metadata[KEPT_SANDBOXES_KEY] == [
-        isolation.child_sandbox_id(SESSION, left.subagent_id)
-    ]
+    assert await kept() == [isolation.child_sandbox_id(SESSION, left.subagent_id)]
 
 
 # A mission's session id may take the whole 64 characters a sandbox is named from.
