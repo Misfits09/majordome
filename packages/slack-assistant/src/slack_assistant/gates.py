@@ -163,7 +163,7 @@ class SlackGatesMixin(SlackAssistantState):
         if not (
             session_id
             and action_id
-            and await self._may_answer(action_id, session_id, clicker, _team_of(body))
+            and await self._may_answer(action_id, session_id, clicker, team_of(body))
         ):
             await _tell(respond, "Only the person who asked can answer this approval.")
             return
@@ -226,7 +226,7 @@ class SlackGatesMixin(SlackAssistantState):
             await _tell(respond, "Pick at least one option, or answer with *Other…*.")
             return
         if not (
-            session_id and await self._may_answer(question_id, session_id, clicker, _team_of(body))
+            session_id and await self._may_answer(question_id, session_id, clicker, team_of(body))
         ):
             await _tell(respond, "Only the person who asked can answer this question.")
             return

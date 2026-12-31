@@ -5,7 +5,8 @@
 * no page links into ``dev/`` (developer documentation is not part of the site);
 * none of the retired concepts or old paths survive in a page;
 * the defaults the site states match the code, and every environment variable the code reads is documented;
-* every page's front matter is valid YAML (the site refuses to deploy otherwise).
+* every page's front matter is valid YAML (the site refuses to deploy otherwise);
+* every file a README or a developer document names exists.
 
 Run it with ``uv run python scripts/check_docs.py``; ``tests/unit/test_docs_site.py`` runs it in CI.
 """
@@ -320,6 +321,34 @@ def check_front_matter() -> list[str]:
     return problems
 
 
+# The documents written for contributors; the changelog names files as they were.
+CONTRIBUTOR_DOCUMENTS = (
+    "AGENTS.md",
+    "CONTRIBUTING.md",
+    "README.md",
+    "dev/*.md",
+    "apps/*/README.md",
+    "packages/*/README.md",
+    "deploy/**/README.md",
+)
+# A file of this repository, written from its root, from the document's folder or from the web app.
+_REPOSITORY_PATH = re.compile(
+    r"(?<![\w/.~-])((?:apps|packages|tests|scripts|deploy|doc|dev|specifications|migrations|src|e2e)/"
+    r"[\w.\[\]/-]*[\w\]]\.(?:py|tsx?|mjs|md|ya?ml|sh|json|sql))(?![\w-])"
+)
+
+
+def check_named_files(root: Path = ROOT) -> list[str]:
+    problems = []
+    for pattern in CONTRIBUTOR_DOCUMENTS:
+        for document in sorted(root.glob(pattern)):
+            bases = (root, document.parent, root / "apps/web")
+            for name in sorted(set(_REPOSITORY_PATH.findall(document.read_text(encoding="utf-8")))):
+                if not any((base / name).exists() for base in bases):
+                    problems.append(f"{document.relative_to(root)}: no such file: {name}")
+    return problems
+
+
 def main() -> int:
     problems = [
         *check_navigation(),
@@ -330,6 +359,7 @@ def main() -> int:
         *check_environment_variables(),
         *check_sign_in_callbacks(),
         *check_front_matter(),
+        *check_named_files(),
     ]
     for problem in problems:
         print(f"docs: {problem}")

@@ -58,6 +58,16 @@ def test_a_wrong_default_or_an_undocumented_web_variable_is_reported(tmp_path: P
     assert "BACKEND_URL" in missing and "apps/web/src" in missing
 
 
+def test_the_files_contributor_documents_name_exist(tmp_path: Path) -> None:
+    assert _checks().check_named_files() == []
+    (tmp_path / "packages/p").mkdir(parents=True)
+    (tmp_path / "packages/p/README.md").write_text("Run `tests/unit/test_gone.py`.")
+
+    assert _checks().check_named_files(tmp_path) == [
+        "packages/p/README.md: no such file: tests/unit/test_gone.py"
+    ]
+
+
 def test_the_developer_documentation_is_outside_the_site() -> None:
     assert (ROOT / "dev" / "architecture.md").exists()
     assert (ROOT / "dev" / "security-and-tenancy.md").exists()

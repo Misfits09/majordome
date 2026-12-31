@@ -8,7 +8,9 @@ requirement). Components come from three sources:
 
 * Python distributions — ``uv.lock`` ``[[package]]`` entries;
 * npm packages — the ``packages:`` keys of ``pnpm-lock.yaml`` (lockfile v9);
-* container base images — the ``FROM`` lines of ``deploy/docker/Dockerfile.*``.
+* container base images — the ``FROM`` lines of ``deploy/docker/Dockerfile.*``;
+* the tools those files download themselves — their ``ARG ..._VERSION`` lines, with the
+  SHA-256 each download is checked against (``ARG ..._SHA256_<ARCH>``).
 
 Output is deterministic: components are sorted by purl and the optional
 timestamp is only emitted when ``SOURCE_DATE_EPOCH`` (or ``--timestamp``) is
@@ -143,24 +145,67 @@ def _image_components() -> list[dict[str, Any]]:
             if "$" in image:
                 continue  # build-arg driven image references cannot be pinned statically
             registry = ""
-            reference = image
-            if "/" in image and ("." in image.split("/")[0] or ":" in image.split("/")[0]):
-                registry, _, reference = image.partition("/")
+            reference, _, digest = image.partition("@")
+            host = reference.split("/")[0]
+            if "/" in reference and ("." in host or ":" in host):
+                registry, _, reference = reference.partition("/")
             name, _, tag = reference.rpartition(":")
             if not name:  # no tag present
                 name, tag = reference, "latest"
             purl = f"pkg:docker/{name}@{tag}"
             if registry:
                 purl += f"?repository_url={registry}"
+            component: dict[str, Any] = {
+                "type": "container",
+                "name": image.partition("@")[0],
+                "version": tag,
+                "purl": purl,
+                "properties": [{"name": "majordome:source", "value": dockerfile.name}],
+            }
+            if digest:
+                component["hashes"] = [
+                    {"alg": "SHA-256", "content": digest.removeprefix("sha256:")}
+                ]
+            components.append(component)
+    return components
+
+
+# Build arguments that name a tool an image downloads, past any lockfile or package manager.
+TOOL_ARGUMENTS = {
+    "CLAUDE_CODE_VERSION": ("claude-code", "CLAUDE_CODE"),
+    "CODEX_VERSION": ("codex", "CODEX"),
+    "GO_VERSION": ("go", "GO"),
+    "PLAYWRIGHT_VERSION": ("playwright-core", "PLAYWRIGHT"),
+    "PNPM_VERSION": ("pnpm", "PNPM"),
+    "RUSTUP_VERSION": ("rustup", "RUSTUP"),
+    "RUST_TOOLCHAIN": ("rust", "RUST"),
+    "UV_VERSION": ("uv", "UV"),
+}
+ARG_LINE = re.compile(r"^ARG\s+([A-Z0-9_]+)=(\S+)\s*$")
+
+
+def _tool_components() -> list[dict[str, Any]]:
+    components: list[dict[str, Any]] = []
+    for dockerfile in DOCKERFILES:
+        lines = dockerfile.read_text(encoding="utf-8").splitlines()
+        arguments = dict(m.groups() for line in lines if (m := ARG_LINE.match(line)))
+        for argument, (name, prefix) in TOOL_ARGUMENTS.items():
+            version = arguments.get(argument)
+            if version is None:
+                continue
+            properties = [{"name": "majordome:source", "value": dockerfile.name}]
+            properties += [
+                {"name": f"majordome:sha256:{key.rsplit('_', 1)[1].lower()}", "value": value}
+                for key, value in sorted(arguments.items())
+                if key.startswith(f"{prefix}_SHA256_")
+            ]
             components.append(
                 {
-                    "type": "container",
-                    "name": image,
-                    "version": tag,
-                    "purl": purl,
-                    "properties": [
-                        {"name": "majordome:source", "value": dockerfile.name},
-                    ],
+                    "type": "application",
+                    "name": name,
+                    "version": version,
+                    "purl": f"pkg:generic/{name}@{version}",
+                    "properties": [*properties, {"name": "majordome:ecosystem", "value": "tool"}],
                 }
             )
     return components
@@ -169,7 +214,7 @@ def _image_components() -> list[dict[str, Any]]:
 def build_sbom(timestamp: str | None) -> dict[str, Any]:
     version = _read_project_version()
     components = sorted(
-        _python_components() + _npm_components() + _image_components(),
+        _python_components() + _npm_components() + _image_components() + _tool_components(),
         key=lambda component: str(component["purl"]),
     )
 

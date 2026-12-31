@@ -60,3 +60,12 @@ MAJORDOME_K8S_LIVE=1 KUBECONFIG=<k3d kubeconfig> uv run pytest tests/integration
 | `K8S_CLOUD_PROVIDER` | Cloud provider for auto storage class selection (`aws`, `azure`, `gcp`) | None |
 | `K8S_STORAGE_CLASS` | Explicit Kubernetes StorageClass name override (e.g. `gp3`, `managed-csi`) | None (cluster default) |
 | `K8S_DEFAULT_IMAGE` | Ephemeral container image for agent sandboxes | `python:3.12-slim` |
+
+## Against a real Docker daemon
+
+The live tests need the devbox image and skip without it:
+
+```bash
+docker build -f deploy/docker/Dockerfile.sandbox -t majordome-sandbox:dev .
+scripts/ci/test_docker_driver.sh
+```

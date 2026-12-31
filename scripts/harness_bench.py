@@ -9,7 +9,13 @@ finishes a real task quickly and cheaply. This tool does, against any running Ma
             session is idle (every turn ended, no wait pending), verifies the result with a final
             turn that runs the task's hidden check, and writes the figures of each task: turns,
             steps, model and tool minutes, reasoning, fixed overhead, compactions, pushes, tokens
-            and cost. With ``--baseline`` it fails when a task regresses past ``--tolerance``.
+            and cost. It fails when a task fails its check or, in a task meant to cross a
+            compaction, does not; with ``--baseline``, also when steps, minutes, tokens or cost
+            grow past ``--tolerance``. ``--runs`` compares the middle figures of several runs.
+            A trusted run's report is the next baseline: commit it as
+            ``tests/harness/live/baseline.json``. A task's ``rev`` is the commit it works from,
+            and its ``context_window`` a small window the organization has for its duration
+            (the token needs the administrator role), so that the turn has to compact.
 
 ``replay``  starts the first request of an existing session again, in a new session with the
             same agent, and prints both sessions' figures side by side. Unless ``--allow-publish``
@@ -47,8 +53,11 @@ from __future__ import annotations
 
 import argparse
 import json
+import statistics
 import sys
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -73,7 +82,7 @@ LARGEST_OF_ITS_TURNS = (
     "overhead_tools_sent",
 )
 # Figures where higher is worse, compared against the baseline.
-REGRESSION_FIGURES = ("steps", "minutes", "cost_usd")
+REGRESSION_FIGURES = ("steps", "minutes", "prompt_tokens", "cost_usd")
 VERIFY_PASSED = "BENCH_VERIFY_PASSED"
 
 
@@ -92,6 +101,11 @@ class Api:
 
     def post(self, path: str, body: dict[str, Any]) -> Any:
         response = self._client.post(path, json=body)
+        response.raise_for_status()
+        return response.json()
+
+    def put(self, path: str, body: dict[str, Any]) -> Any:
+        response = self._client.put(path, json=body)
         response.raise_for_status()
         return response.json()
 
@@ -175,6 +189,14 @@ def _figures(traces: list[dict[str, Any]]) -> dict[str, Any]:
     return totals
 
 
+def _command_of(call: dict[str, Any]) -> str:
+    """A traced call's ``command``: its arguments are an object or that object as JSON."""
+    arguments = call.get("arguments") or {}
+    if isinstance(arguments, str):
+        arguments = json.loads(arguments)
+    return str(arguments.get("command") or "")
+
+
 def _verify(
     api: Api, session_id: str, task: dict[str, Any], deadline: float, model: str | None
 ) -> bool:
@@ -194,23 +216,74 @@ def _verify(
     if not _wait_idle(api, session_id, deadline):
         return False
     last = _traces(api, session_id)[-1]
+    # Only the check as written counts (spacing aside): anything else proves nothing.
     outputs = [
         str(call.get("result") or "")
         for call in last.get("tool_calls") or []
-        if call.get("name") == "bash_exec"
+        if call.get("name") == "bash_exec" and _command_of(call).split() == command.split()
     ]
     return any(VERIFY_PASSED in output for output in outputs)
+
+
+def _prompt(task: dict[str, Any]) -> str:
+    """The request, from the commit the task was written against: a repository moves on."""
+    if not (rev := task.get("rev")):
+        return str(task["prompt"])
+    return (
+        f"{task['prompt']}\n\nWork from commit {rev} of the repository: run "
+        f"`git checkout -q {rev}` in the clone before you read or change anything."
+    )
+
+
+@contextmanager
+def _context_window(api: Api, size: int | None) -> Iterator[None]:
+    """The organization's window for every model while a task runs; put back afterwards."""
+    if not size:
+        yield
+        return
+    path = "/v1/admin/settings/models"
+    before = (api.get(path).get("config") or {}).get("context_windows") or {}
+    small = {"context_windows": {"*": size}}
+    api.put(path, {"config": small, "base_config": {}})
+    try:
+        yield
+    finally:
+        api.put(
+            path, {"config": {"context_windows": before} if before else {}, "base_config": small}
+        )
 
 
 def _run_task(api: Api, task: dict[str, Any], args: argparse.Namespace) -> dict[str, Any]:
     deadline = time.time() + args.task_minutes * 60
     sandbox = _sandbox_for(api, str(task.get("language")))
-    session_id = _start_session(api, f"bench: {task['id']}", args.agent, args.model, sandbox)
-    _send(api, session_id, task["prompt"], args.model)
-    finished = _wait_idle(api, session_id, deadline)
-    figures = _figures(_traces(api, session_id))
-    passed = finished and _verify(api, session_id, task, deadline + 600, args.model)
-    return {"task": task["id"], "session": session_id, "passed": passed, **figures}
+    with _context_window(api, task.get("context_window")):
+        session_id = _start_session(api, f"bench: {task['id']}", args.agent, args.model, sandbox)
+        _send(api, session_id, _prompt(task), args.model)
+        finished = _wait_idle(api, session_id, deadline)
+        figures = _figures(_traces(api, session_id))
+        passed = finished and _verify(api, session_id, task, deadline + 600, args.model)
+    row = {"task": task["id"], "session": session_id, "passed": passed, **figures}
+    if task.get("min_compactions"):
+        row["min_compactions"] = task["min_compactions"]
+    return row
+
+
+def _merge_runs(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """One row for several runs of a task: the middle figures, passed when most runs passed."""
+    if len(rows) == 1:
+        return rows[0]
+    merged = dict(rows[-1])
+    for key, value in rows[-1].items():
+        if isinstance(value, int | float) and not isinstance(value, bool):
+            merged[key] = statistics.median(row.get(key, 0) for row in rows)
+    merged["passed_runs"] = sum(1 for row in rows if row["passed"])
+    merged["runs"] = len(rows)
+    merged["passed"] = merged["passed_runs"] * 2 > len(rows)
+    # A lost summary in any run is a loss.
+    merged["compactions_without_model_summary"] = max(
+        row.get("compactions_without_model_summary", 0) for row in rows
+    )
+    return merged
 
 
 def _regressions(
@@ -223,6 +296,9 @@ def _regressions(
             found.append(f"{row['task']}: failed its check")
         if row.get("compactions_without_model_summary"):
             found.append(f"{row['task']}: a compaction had no model summary")
+        compactions, expected = row.get("compactions", 0), row.get("min_compactions", 0)
+        if compactions < expected:
+            found.append(f"{row['task']}: crossed {compactions} compaction(s), not {expected}")
         before = known.get(row["task"])
         if before is None:
             continue
@@ -267,15 +343,24 @@ def bench(args: argparse.Namespace) -> int:
     api = Api(args.api, args.token)
     report = []
     for task in _tasks(args):
-        row = _run_task(api, task, args)
-        print(json.dumps(row), flush=True)
-        report.append(row)
+        rows = []
+        for _ in range(args.runs):
+            rows.append(_run_task(api, task, args))
+            print(json.dumps(rows[-1]), flush=True)
+        report.append(_merge_runs(rows))
     Path(args.report).write_text(json.dumps(report, indent=2) + "\n")
     _record_history(args, "bench", report)
     print(json.dumps(_summary(report)))
     if not args.baseline:
         return 0
-    problems = _regressions(report, json.loads(Path(args.baseline).read_text()), args.tolerance)
+    baseline = json.loads(Path(args.baseline).read_text())
+    if unknown := {row["task"] for row in report} - {row["task"] for row in baseline}:
+        print(
+            f"No baseline for {len(unknown)} task(s): their steps, time, tokens and cost are not "
+            f"compared. Commit a trusted {args.report} as {args.baseline}.",
+            file=sys.stderr,
+        )
+    problems = _regressions(report, baseline, args.tolerance)
     for problem in problems:
         print(f"REGRESSION {problem}", file=sys.stderr)
     return 1 if problems else 0
@@ -463,6 +548,7 @@ def main() -> int:
     run.add_argument("--report", default="live-report.json")
     run.add_argument("--baseline", help="A previous report to compare with")
     run.add_argument("--tolerance", type=float, default=1.25)
+    run.add_argument("--runs", type=int, default=1, help="Runs of each task; figures are medians")
     run.add_argument("--history", help="Append this run's pass rate to a JSON-lines file")
     again = sub.choices["replay"]
     again.add_argument("--session", required=True, help="The session to replay")

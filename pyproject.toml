@@ -54,6 +54,7 @@ dev = [
     "types-croniter>=6.0",
     "asyncpg-stubs>=0.31.3",
     "types-jsonschema>=4.23",
+    "coverage>=7.10",
 ]
 
 [tool.pytest.ini_options]
@@ -93,3 +94,13 @@ disallow_untyped_defs = true
 disallow_incomplete_defs = true
 check_untyped_defs = true
 no_implicit_optional = true
+
+# Measured in CI, where scripts/ci/check_changed_coverage.py reads it. Python's own monitoring
+# (not a tracer) costs next to nothing and also sees database code run in greenlets.
+[tool.coverage.run]
+core = "sysmon"
+# The runner's supervisor only ever runs in a child process. Each process writes its own data
+# file (`coverage combine` joins them), so `coverage run --append` cannot be used.
+patch = ["subprocess"]
+source = ["apps/api/src", "packages", "specifications"]
+relative_files = true

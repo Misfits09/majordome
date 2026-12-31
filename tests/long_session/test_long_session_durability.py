@@ -9,6 +9,7 @@ import pytest
 from agent_core.orchestrator import AsyncReActOrchestrator
 from agent_core.tools.registry import ToolRegistry
 from api.services.compaction import InMemoryCompactionStore
+from api.services.settings import save_org_config
 from api.services.transcript import InMemoryTranscriptStore
 from api.store import InMemorySessionStore
 from sandbox_driver.fake_driver import FakeSandboxDriver
@@ -21,8 +22,8 @@ from tests.turn_harness import ScriptedModel, run_turn
 
 
 @pytest.mark.asyncio
-async def test_compaction_hysteresis_and_checkpoint_durability() -> None:
-    """Verifies that compaction writes checkpoints, emits typed events, and honors hysteresis."""
+async def test_compaction_stores_checkpoints_and_keeps_the_whole_conversation() -> None:
+    """A turn that outgrows the window stores its checkpoints and keeps its whole conversation."""
     transcript_store = InMemoryTranscriptStore()
     compaction_store = InMemoryCompactionStore()
     driver = FakeSandboxDriver()
@@ -38,12 +39,12 @@ async def test_compaction_hysteresis_and_checkpoint_durability() -> None:
     )
     await driver.write_file(session_id, ".majordome/PROGRESS.md", "Started initial discovery.")
 
-    # Script multiple tool calls to push context tokens past Tier 3 threshold
-    steps: list[tuple[str, ...]] = []
-    for i in range(15):
-        steps.append(
-            ("call", "bash_exec", {"command": f"echo 'Executing step {i} with payload data'"})
-        )
+    # A window far smaller than the turn, so it compacts on the way.
+    await save_org_config(None, org, "models", {"context_windows": {"*": 8_000}}, [])
+    steps: list[tuple[str, ...]] = [
+        ("call", "bash_exec", {"command": f"echo 'Executing step {i} with payload data'"})
+        for i in range(60)
+    ]
     steps.append(("say", "All steps completed successfully."))
 
     outcome = await run_turn(
@@ -52,9 +53,13 @@ async def test_compaction_hysteresis_and_checkpoint_durability() -> None:
         driver=driver,
         transcript_store=transcript_store,
         compaction_store=compaction_store,
-        # Set low context window so compaction triggers during the run
-        model_choice="openrouter/deepseek/deepseek-v4.1-flash",
     )
+
+    checkpoints = await compaction_store.list_compactions(session_id, org)
+    assert checkpoints, "the turn compacted and stored its checkpoint"
+    assert [e.payload["summary_status"] for e in outcome.events_of("context_compacted")] == [
+        "model"
+    ] * len(outcome.events_of("context_compacted"))
 
     # 1. Verify working memory files were backed up to session metadata at turn end
     assert (
@@ -64,10 +69,9 @@ async def test_compaction_hysteresis_and_checkpoint_durability() -> None:
     assert outcome.session.metadata.get("progress_md") == "Started initial discovery."
 
     # 2. Verify all messages in transcript store remain append-only and complete
-    all_stored_messages = await transcript_store.load(session_id, org)
-    assert len(all_stored_messages) >= 15
-    for i in range(len(all_stored_messages) - 1):
-        assert all_stored_messages[i] is not None
+    # Compaction rewrites what the model is sent, never the stored conversation: every step is kept.
+    stored = await transcript_store.load(session_id, org)
+    assert sum(message.role == "tool" for message in stored) == 60
 
 
 @pytest.mark.asyncio

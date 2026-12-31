@@ -1,17 +1,12 @@
-"""Deterministic golden-task evaluation harness.
+"""A deterministic check that the pipeline is connected, from a prompt to the sandbox and back.
 
-The product targets "task completion (golden set) ≥ 80 % pass"; this module is the
-harness that checks it: a
-bounded set of golden tasks that drive the **real** ``AsyncReActOrchestrator`` against
-the deterministic stub gateway and the fake sandbox, then score pass/fail from
-observable state (session history, tool results, workspace snapshot) — never wall-clock.
+It drives the **real** ``AsyncReActOrchestrator`` against a scripted model and the fake sandbox:
+a marker in each prompt tells the model which tool to call, and each task looks for what that
+script makes happen (session history, tool results, workspace). It says nothing about how well
+an agent does a task; real models are measured by ``scripts/harness_bench.py``.
 
-Why a stub subclass instead of the shipped stub alone: ``DeterministicStubGateway``
-only scripts ``list_dir`` / a clarifying question / a plain answer, so the sandbox
-*exec* and *file-write* paths would never be exercised. :class:`GoldenStubGateway`
-adds three pure-function markers on top of it (``[golden:shell]``, ``[golden:write]``,
-``[golden:read]``) and reuses the inherited usage ledger, so the suite stays a pure
-function of the request and remains cost/token-accounted with no provider call.
+:class:`PipelineStubGateway` adds three markers to the shipped stub (``[pipeline:shell]``,
+``[pipeline:write]``, ``[pipeline:read]``) so that the *exec* and *file* paths are exercised too.
 """
 
 from __future__ import annotations
@@ -35,9 +30,9 @@ from tests.support.sandbox import running
 DEFAULT_MODEL = "openrouter/deepseek/deepseek-v4.1-flash"
 STABLE_PREFIX = "You are a Senior Autonomous Software Engineer."
 
-SHELL_MARKER = "[golden:shell]"
-WRITE_MARKER = "[golden:write]"
-READ_MARKER = "[golden:read]"
+SHELL_MARKER = "[pipeline:shell]"
+WRITE_MARKER = "[pipeline:write]"
+READ_MARKER = "[pipeline:read]"
 MEMORY_BLOCK = (
     "# --- Recalled Long-Term Memory (volatile; not cacheable) ---\n"
     "- [fact/org] Production deploys run at 09:00 UTC."
@@ -50,11 +45,11 @@ STRUCTURED_SCHEMA: dict[str, Any] = {
 }
 
 
-class GoldenStubGateway(DeterministicStubGateway):
+class PipelineStubGateway(DeterministicStubGateway):
     """The deterministic stub plus shell/file-write/file-read scripted markers.
 
     Every override is a pure function of the prompt (like the shipped stub), and
-    ``requests`` retains each dispatched :class:`ModelRequest` so a golden task can
+    ``requests`` retains each dispatched :class:`ModelRequest` so a pipeline task can
     assert on the dynamic prompt suffix (recall injection) without a provider.
     """
 
@@ -68,7 +63,7 @@ class GoldenStubGateway(DeterministicStubGateway):
                 "Golden reasoning: running the test suite in the sandbox.",
                 "",
                 _tool_call(
-                    "call_golden_shell", "bash_exec", {"command": "pytest", "cwd": "/workspace"}
+                    "call_pipeline_shell", "bash_exec", {"command": "pytest", "cwd": "/workspace"}
                 ),
             )
         if WRITE_MARKER in prompt:
@@ -76,16 +71,16 @@ class GoldenStubGateway(DeterministicStubGateway):
                 "Golden reasoning: persisting the notes file.",
                 "",
                 _tool_call(
-                    "call_golden_write",
+                    "call_pipeline_write",
                     "file_write",
-                    {"path": "notes.txt", "content": "golden", "overwrite": True},
+                    {"path": "notes.txt", "content": "pipeline", "overwrite": True},
                 ),
             )
         if READ_MARKER in prompt:
             return (
                 "Golden reasoning: reading the seeded source file.",
                 "",
-                _tool_call("call_golden_read", "file_read", {"path": "src/app.py"}),
+                _tool_call("call_pipeline_read", "file_read", {"path": "src/app.py"}),
             )
         return super()._script(prompt)
 
@@ -107,13 +102,13 @@ def _tool_call(call_id: str, name: str, arguments: dict[str, Any]) -> dict[str, 
 
 @dataclass
 class Outcome:
-    """Everything a scorer may inspect, captured from one golden-task execution."""
+    """Everything a scorer may inspect, captured from one pipeline-task execution."""
 
     task_id: str
     events: list[AgentEvent] = field(default_factory=list)
     conversation: list[ChatMessage] = field(default_factory=list)
     driver: FakeSandboxDriver | None = None
-    gateway: GoldenStubGateway | None = None
+    gateway: PipelineStubGateway | None = None
     registry: ToolRegistry | None = None
     session_id: str = ""
     extra: dict[str, Any] = field(default_factory=dict)
@@ -134,8 +129,8 @@ class Outcome:
 
 
 @dataclass(frozen=True)
-class GoldenResult:
-    """A scored golden task: the pass/fail plus its deterministic token/cost columns."""
+class PipelineResult:
+    """A scored pipeline task: the pass/fail plus its deterministic token/cost columns."""
 
     task_id: str
     layer: str
@@ -149,7 +144,7 @@ class GoldenResult:
 
 
 @dataclass(frozen=True)
-class GoldenTask:
+class PipelineTask:
     task_id: str
     description: str
     layer: str
@@ -160,11 +155,11 @@ class GoldenTask:
 
 def _components(
     memory: bool = False,
-) -> tuple[str, FakeSandboxDriver, GoldenStubGateway, ToolRegistry]:
-    session_id = f"golden_{uuid.uuid4().hex[:8]}"
+) -> tuple[str, FakeSandboxDriver, PipelineStubGateway, ToolRegistry]:
+    session_id = f"pipeline_{uuid.uuid4().hex[:8]}"
     # No turn engine wakes it here: the sandbox is up before the tools run.
     driver = running(FakeSandboxDriver(), session_id)
-    gateway = GoldenStubGateway()
+    gateway = PipelineStubGateway()
     registry = ToolRegistry(driver=driver, session_id=session_id)
     if memory:
         registry.set_memory_callbacks(remember=_remember, recall=_recall)
@@ -191,7 +186,7 @@ async def _drain(
     return events
 
 
-def _token_cost(gateway: GoldenStubGateway) -> tuple[int, int, float]:
+def _token_cost(gateway: PipelineStubGateway) -> tuple[int, int, float]:
     """Sum prompt/completion tokens and estimated USD over the gateway's streamed calls.
 
     ``chat_stream`` appends ``{model, prompt_tokens, completion_tokens, total_tokens}``;
@@ -232,7 +227,7 @@ async def _outcome(task_id: str, *, memory: bool = False, prompt: str) -> Outcom
     )
 
 
-# -- golden tasks -----------------------------------------------------------------
+# -- pipeline tasks -----------------------------------------------------------------
 
 
 async def _answer() -> Outcome:
@@ -296,7 +291,7 @@ async def _write() -> Outcome:
 def _check_write(outcome: Outcome) -> tuple[bool, str]:
     snapshot = outcome.driver.file_snapshot(outcome.session_id) if outcome.driver else {}
     stored = snapshot.get("notes.txt", "")
-    return stored.strip() == "golden", f"notes.txt={stored.strip()!r}"
+    return stored.strip() == "pipeline", f"notes.txt={stored.strip()!r}"
 
 
 async def _read() -> Outcome:
@@ -368,7 +363,7 @@ def _check_multi_turn(outcome: Outcome) -> tuple[bool, str]:
 
 
 async def _structured() -> Outcome:
-    gateway = GoldenStubGateway()
+    gateway = PipelineStubGateway()
     request = ModelRequest(
         model=DEFAULT_MODEL,
         messages=[ChatMessage(role="user", content="Return a title and a count.")],
@@ -398,8 +393,8 @@ def _check_structured(outcome: Outcome) -> tuple[bool, str]:
     return valid, f"parsed_keys={sorted(parsed)}"
 
 
-GOLDEN_TASKS: tuple[GoldenTask, ...] = (
-    GoldenTask(
+PIPELINE_TASKS: tuple[PipelineTask, ...] = (
+    PipelineTask(
         "answer_conversational",
         "A plain prompt completes with the stub's deterministic answer in session history.",
         "orchestrator",
@@ -407,7 +402,7 @@ GOLDEN_TASKS: tuple[GoldenTask, ...] = (
         _answer,
         _check_answer,
     ),
-    GoldenTask(
+    PipelineTask(
         "answer_deterministic_repeat",
         "The same prompt twice yields byte-identical answers (stub purity).",
         "orchestrator",
@@ -415,7 +410,7 @@ GOLDEN_TASKS: tuple[GoldenTask, ...] = (
         _answer_twice,
         _check_answer_twice,
     ),
-    GoldenTask(
+    PipelineTask(
         "tool_use_list_dir",
         "A tool-marker prompt runs list_dir on the fake sandbox and answers from the result.",
         "orchestrator",
@@ -423,7 +418,7 @@ GOLDEN_TASKS: tuple[GoldenTask, ...] = (
         _tool_use,
         _check_tool_use,
     ),
-    GoldenTask(
+    PipelineTask(
         "shell_command",
         "A shell-marker prompt runs pytest through the fake sandbox and observes its output.",
         "orchestrator",
@@ -431,7 +426,7 @@ GOLDEN_TASKS: tuple[GoldenTask, ...] = (
         _shell,
         _check_shell,
     ),
-    GoldenTask(
+    PipelineTask(
         "file_write",
         "A write-marker prompt persists a file the workspace snapshot reflects.",
         "orchestrator",
@@ -439,7 +434,7 @@ GOLDEN_TASKS: tuple[GoldenTask, ...] = (
         _write,
         _check_write,
     ),
-    GoldenTask(
+    PipelineTask(
         "file_read_seeded",
         "A read-marker prompt reads a seeded workspace file into the tool transcript.",
         "orchestrator",
@@ -447,7 +442,7 @@ GOLDEN_TASKS: tuple[GoldenTask, ...] = (
         _read,
         _check_read,
     ),
-    GoldenTask(
+    PipelineTask(
         "clarifying_question",
         "A question-marker prompt returns the deterministic clarifying question.",
         "orchestrator",
@@ -455,7 +450,7 @@ GOLDEN_TASKS: tuple[GoldenTask, ...] = (
         _question,
         _check_question,
     ),
-    GoldenTask(
+    PipelineTask(
         "memory_recall_injected",
         "A bound recall injects the memory into the volatile context at the end of the request.",
         "orchestrator",
@@ -463,7 +458,7 @@ GOLDEN_TASKS: tuple[GoldenTask, ...] = (
         _memory,
         _check_memory,
     ),
-    GoldenTask(
+    PipelineTask(
         "multi_turn_continuity",
         "Two turns on one session accumulate two user and two assistant messages.",
         "orchestrator",
@@ -471,7 +466,7 @@ GOLDEN_TASKS: tuple[GoldenTask, ...] = (
         _multi_turn,
         _check_multi_turn,
     ),
-    GoldenTask(
+    PipelineTask(
         "structured_output",
         "A schema-constrained dispatch returns JSON that validates against its schema.",
         "gateway",
@@ -482,17 +477,17 @@ GOLDEN_TASKS: tuple[GoldenTask, ...] = (
 )
 
 
-async def run_golden_suite() -> list[GoldenResult]:
-    """Execute every golden task and return its scored, cost-annotated result."""
-    results: list[GoldenResult] = []
-    for task in GOLDEN_TASKS:
+async def run_pipeline_check() -> list[PipelineResult]:
+    """Execute every pipeline task and return its scored, cost-annotated result."""
+    results: list[PipelineResult] = []
+    for task in PIPELINE_TASKS:
         outcome = await task.execute()
         passed, detail = task.check(outcome)
         prompt_tokens, completion_tokens, cost = (
             _token_cost(outcome.gateway) if outcome.gateway else (0, 0, 0.0)
         )
         results.append(
-            GoldenResult(
+            PipelineResult(
                 task_id=task.task_id,
                 layer=task.layer,
                 kind=task.kind,
@@ -507,21 +502,14 @@ async def run_golden_suite() -> list[GoldenResult]:
     return results
 
 
-def completion_rate(results: list[GoldenResult]) -> float:
-    """Fraction of golden tasks that passed (the 'task completion' metric)."""
-    if not results:
-        return 0.0
-    return sum(1 for result in results if result.passed) / len(results)
-
-
-def render_report(results: list[GoldenResult]) -> str:
-    """Render the deterministic, byte-stable golden-task report."""
+def render_report(results: list[PipelineResult]) -> str:
+    """The deterministic, byte-stable report."""
     header = (
         f"{'task_id':<28}{'layer':<13}{'kind':<15}{'result':<7}"
         f"{'prompt_tok':>11}{'completion_tok':>15}{'total_tok':>10}{'cost_usd':>11}"
     )
     lines = [
-        "GOLDEN TASK REPORT (deterministic stub gateway + fake sandbox)",
+        "PIPELINE CHECK (scripted model, fake sandbox)",
         "=" * len(header),
         header,
     ]
@@ -540,8 +528,5 @@ def render_report(results: list[GoldenResult]) -> str:
         f"{sum(r.completion_tokens for r in results):>15}"
         f"{sum(r.total_tokens for r in results):>10}{total_cost:>11.6f}"
     )
-    lines.append(
-        f"TASK COMPLETION: {sum(1 for r in results if r.passed)}/{len(results)} = "
-        f"{completion_rate(results) * 100:.1f}%"
-    )
+    lines.append(f"CONNECTED: {sum(1 for r in results if r.passed)} of {len(results)} paths")
     return "\n".join(lines)

@@ -229,3 +229,17 @@ Backpressure is bounded process-wide by `MAJORDOME_GLOBAL_CONCURRENCY_LIMIT` (de
 ### Session Storage and Secret Redaction
 
 Tool results are redacted before they are stored or shown, so a secret a command prints does not enter the conversation, its events or later prompts.
+
+## Check what you install
+
+From 0.21.0, every release image, the Helm chart and the release's files are signed by the workflow that built them, with its own identity: there is no key to distribute. Each signature carries the provenance (repository, commit and workflow). Check one with the [GitHub CLI](https://cli.github.com) before you use it:
+
+```bash
+# An image, or the chart (ghcr.io/misfits09/charts/majordome:<version>)
+gh attestation verify oci://ghcr.io/misfits09/majordome-backend:<version> --repo Misfits09/majordome
+# A file of the release page
+gh attestation verify docker-compose.prod.yml --repo Misfits09/majordome
+```
+
+Base images are named by digest, and the tools the images download (Claude Code, Codex, Go, rustup) are checked against their publishers' SHA-256. Each release's bill of materials lists them.
+

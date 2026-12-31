@@ -163,6 +163,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The [comparison with other agents](https://github.com/Misfits09/majordome/blob/master/doc/compare.md) is dated row by row and rests on each maker's own pages: Devin, Copilot, Codex, Claude Code in Slack, OpenHands, Coder and Centaur are corrected, and what only third parties said is gone.
 - `web`: reloading or reconnecting while a command runs shows what the agent thought and said before it, and a command whose start was no longer kept shows when it ends. The first event of a new conversation is asked for again when it is lost on the way.
 - `docs`: the warm pool of Kubernetes sandboxes is described as what it is: it keeps the sandbox image on some nodes. Sessions do not take its pods over, and the Docker driver has none.
+- A release is no longer published from a commit whose checks did not pass: it waits for the CI run of the tagged commit, and the image, quickstart and cluster checks now block a pull request when they fail.
 
 ### Security
 - `web`: removing a key, token, webhook, limit, invitation or other item in Settings asks first, and a refusal is shown.
@@ -199,6 +200,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - One sandbox can no longer take every connection of the egress proxy it shares with the sandboxes that have the same allowlist (Docker): each has 256 of its own.
 - **Always for this command in this repository** now answers only the command that was shown, for the test, build, lint and type-check tools too: remembering one of theirs used to allow any command the agent gave that tool there, and a command split over several lines counted as the same one on a single line. Some approvals remembered earlier are asked once more.
 - Review missions follow the repository's instructions (`AGENTS.md`, `CLAUDE.md`, folder files, repository skills and roles) as the base branch has them, with the built-in agent, Claude Code and Codex, and the reviewer is told when the pull request changes them. Before, a pull request could rewrite the rules it was reviewed by. A `.majordome/PLAN.md` or `PROGRESS.md` the pull request commits is no longer given to the reviewer as its own; a review under way at the upgrade starts its plan again.
+- Releases are signed: every image, the Helm chart and the release files carry a signature and provenance that `gh attestation verify` checks. Images are built from base images named by digest and check each tool they download, and the bill of materials lists those tools.
+- The release pipeline runs only pinned code: actions by commit, downloaded tools by checksum, and write access only in the jobs that publish. A development build can no longer take the name of a release.
 
 ## [0.20.0] - 2026-12-29
 

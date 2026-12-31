@@ -1,7 +1,8 @@
 name: Live benchmark
 
 # Real tasks on a real model, through the API: how many steps, minutes and dollars the harness
-# takes. It spends provider credit, so it never runs on pull requests.
+# takes. It spends provider credit, so it only runs when someone starts it, and needs the
+# repository secret OPENROUTER_API_KEY (give that key a spending cap).
 on:
   workflow_dispatch:
     inputs:
@@ -9,8 +10,14 @@ on:
         description: Model for every task
         required: false
         default: openrouter/deepseek/deepseek-v4-pro
-  schedule:
-    - cron: "0 3 * * *"
+      only:
+        description: Task ids to run, separated by spaces (empty runs all of them)
+        required: false
+        default: ""
+      runs:
+        description: Runs of each task (figures are medians)
+        required: false
+        default: "1"
 
 permissions:
   contents: read
@@ -18,7 +25,7 @@ permissions:
 jobs:
   live-bench:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 240
     env:
       PGPASSWORD: postgres
       DATABASE_URL: postgresql+asyncpg://majordome_app:majordome_app@localhost:5432/majordome
@@ -28,7 +35,13 @@ jobs:
       MAJORDOME_DEFAULT_SANDBOX_IMAGE: majordome-sandbox:bench
       OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
     steps:
-      - uses: actions/checkout@v7
+      - name: A model key is needed
+        run: |
+          if [ -z "$OPENROUTER_API_KEY" ]; then
+            echo "::error::Set the repository secret OPENROUTER_API_KEY (Settings, Secrets and variables, Actions), with a spending cap: without it no task can run."
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-backend
       - name: Build the sandbox image
         run: docker build -f deploy/docker/Dockerfile.sandbox -t majordome-sandbox:bench .
@@ -44,13 +57,18 @@ jobs:
           uv run python -m uvicorn api.main:app --app-dir apps/api/src --port 8000 > api.log 2>&1 &
           for _ in $(seq 60); do curl -sf http://localhost:8000/health && break; sleep 2; done
       - name: Run the benchmark
+        env:
+          MODEL: ${{ inputs.model }}
+          ONLY: ${{ inputs.only }}
+          RUNS: ${{ inputs.runs }}
         run: |
+          read -ra only <<<"$ONLY"
           uv run python scripts/harness_bench.py bench --api http://localhost:8000 \
-            --model "${{ inputs.model || 'openrouter/deepseek/deepseek-v4-pro' }}" \
+            --model "$MODEL" --runs "$RUNS" ${ONLY:+--only "${only[@]}"} \
             --report live-report.json --baseline tests/harness/live/baseline.json
       - name: Keep the report and the API log
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: live-bench
           path: |

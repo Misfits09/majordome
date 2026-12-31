@@ -1,6 +1,6 @@
 """Capture the instrumentation baseline (time-to-first-token and cache hit ratio).
 
-The deterministic golden suite scores *observable state*. This module captures the
+The pipeline check looks at *observable state*. This module captures the
 other half: the two values instrumented on ``/metrics`` — time-to-first-token
 (TTFT) histograms split by turn kind and the prompt-cache hit-ratio gauge. It drives a
 conversational turn and a sandbox (tool) turn through the **real** turn handler
@@ -29,7 +29,7 @@ from api.turns.runner import execute_turn_background
 from sandbox_driver.fake_driver import FakeSandboxDriver
 
 from specifications.interfaces.session import SessionRecord
-from tests.harness.golden_tasks import DEFAULT_MODEL, TOOL_MARKER, GoldenStubGateway
+from tests.harness.pipeline_tasks import DEFAULT_MODEL, TOOL_MARKER, PipelineStubGateway
 
 STUB_CHUNK_DELAY_SECONDS = 0.05
 TTFT_TARGET_SECONDS = {"conversational": 2.0, "sandbox": 6.0}
@@ -38,7 +38,7 @@ TTFT_TARGET_SECONDS = {"conversational": 2.0, "sandbox": 6.0}
 async def _drive_one(prompt: str) -> None:
     session_id = f"baseline_{uuid.uuid4().hex[:8]}"
     driver = FakeSandboxDriver()
-    gateway = GoldenStubGateway(chunk_delay_seconds=STUB_CHUNK_DELAY_SECONDS)
+    gateway = PipelineStubGateway(chunk_delay_seconds=STUB_CHUNK_DELAY_SECONDS)
     registry = ToolRegistry(driver=driver, session_id=session_id)
     orchestrator = AsyncReActOrchestrator(
         gateway=gateway, registry=registry, default_model=DEFAULT_MODEL

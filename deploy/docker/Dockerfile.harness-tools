@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1.7
+# syntax=docker/dockerfile:1.7@sha256:a57df69d0ea827fb7266491f2813635de6f17269be881f696fbfdf2d83dda33e
 # The external-harness tools: the pinned Claude Code and Codex CLIs, a standalone Python and the
 # majordome-harness supervisor, under /opt/majordome-harness. Sandboxes of agents that run a harness
 # mount it read-only (Docker: a volume filled once per host; Kubernetes: an init container), so
@@ -6,28 +6,40 @@
 # Versions are pinned here and listed, with checksums, in /opt/majordome-harness/MANIFEST.
 ARG CLAUDE_CODE_VERSION=2.1.333
 ARG CODEX_VERSION=0.172.0
+# The SHA-256 of that version's binaries, from the release's manifest.json
+# (https://downloads.claude.ai/claude-code-releases/<version>/manifest.json).
+ARG CLAUDE_CODE_SHA256_AMD64=d8b4eb85b7df544a72d690779048ec5eff60c1475f00cdd4f73d0c473634967b
+ARG CLAUDE_CODE_SHA256_ARM64=98fbb6645712107686cffc5813b1cf9048611ebf5b7dcc2fe843cebf95ff75b2
 # The SHA-256 of that version's release archives (the ``digest`` GitHub shows for each asset):
 # change them with the version.
 ARG CODEX_SHA256_AMD64=a2342a8f7f68f088be30620ccfe9cb84162c93a6b56177855961cda3ed6be392
 ARG CODEX_SHA256_ARM64=0b99526c185a4425fe96a2214fb7b6a6a7f7c1471883b7afbebe97e15e83e79e
 ARG PYTHON_VERSION=3.12
 
-FROM debian:bookworm-slim AS build
+# A stage of its own, so Dependabot follows its digest.
+FROM ghcr.io/astral-sh/uv:0.11.26@sha256:3d868e555f8f1dbc324afa005066cd11e1053fc4743b9808ca8025283e65efa5 AS uv
+
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS build
 ARG CLAUDE_CODE_VERSION
 ARG CODEX_VERSION
 ARG CODEX_SHA256_AMD64
 ARG CODEX_SHA256_ARM64
+ARG CLAUDE_CODE_SHA256_AMD64
+ARG CLAUDE_CODE_SHA256_ARM64
 ARG PYTHON_VERSION
 ARG TARGETARCH
 RUN apt-get update \
     && apt-get install -y --no-install-recommends bash ca-certificates curl \
     && rm -rf /var/lib/apt/lists/*
-COPY --from=ghcr.io/astral-sh/uv:0.11.26 /uv /usr/local/bin/uv
+COPY --from=uv /uv /usr/local/bin/uv
 RUN mkdir -p /opt/majordome-harness/bin /opt/majordome-harness/lib
-# Claude Code's native build (glibc): its installer verifies the download against the release's
-# published checksum.
-RUN curl -fsSL https://claude.ai/install.sh | bash -s "${CLAUDE_CODE_VERSION}" \
-    && cp -L /root/.local/bin/claude /opt/majordome-harness/bin/claude
+# Claude Code's native build (glibc), kept only if it is the released binary.
+RUN if [ "${TARGETARCH}" = "arm64" ]; then arch=arm64 sum="${CLAUDE_CODE_SHA256_ARM64}"; \
+    else arch=x64 sum="${CLAUDE_CODE_SHA256_AMD64}"; fi \
+    && curl -fsSL -o /tmp/claude "https://downloads.claude.ai/claude-code-releases/${CLAUDE_CODE_VERSION}/linux-${arch}/claude" \
+    && echo "${sum}  /tmp/claude" | sha256sum -c - \
+    && install -m 0755 /tmp/claude /opt/majordome-harness/bin/claude \
+    && rm /tmp/claude
 # Codex's static (musl) build: it runs on any Linux image. Nothing of the archive is unpacked
 # before its checksum matched.
 RUN if [ "${TARGETARCH}" = "arm64" ]; then arch=aarch64 sum="${CODEX_SHA256_ARM64}"; \
@@ -50,7 +62,7 @@ RUN printf '#!/bin/sh\nexec /opt/majordome-harness/bin/python3 /opt/majordome-ha
     && /opt/majordome-harness/bin/claude --version && /opt/majordome-harness/bin/codex --version
 
 # Only what a sandbox mounts, plus the shell and cp the copy steps use.
-FROM busybox:1.38-glibc
+FROM busybox:1.38-glibc@sha256:e4d2621adcb9d3faccbe09f959971a16c1b34e1fdeafa8b62d37f8b139abf67b
 COPY --from=build /opt/majordome-harness /opt/majordome-harness
 LABEL org.opencontainers.image.title="majordome-harness-tools" \
       org.opencontainers.image.description="Claude Code, Codex and the majordome-harness supervisor, mounted into harness sandboxes"

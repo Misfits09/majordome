@@ -43,6 +43,17 @@ os.environ.setdefault("MAJORDOME_PROVIDER_CATALOGUE", "0")
 # Reading a setting the registry does not declare fails the test instead of silently using the
 # code's fallback (api.services.settings.DeclaredSettings).
 os.environ.setdefault("MAJORDOME_STRICT_SETTINGS", "1")
+# A child measured for coverage starts later, and the sandbox tests start very many Python
+# children that run none of our files: only the harness runner's tests measure theirs.
+_CHILD_COVERAGE = os.environ.pop("COVERAGE_PROCESS_CONFIG", None)
+
+
+@pytest.fixture(autouse=True)
+def _measure_runner_children(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if _CHILD_COVERAGE and "harness" in request.node.nodeid:
+        monkeypatch.setenv("COVERAGE_PROCESS_CONFIG", _CHILD_COVERAGE)
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
