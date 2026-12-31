@@ -37,6 +37,7 @@ def _socket(bus: AsyncIOEventBus, store: Any) -> SessionSocket:
     socket._db = None
     socket._stored_decision = None
     socket._session = SimpleNamespace(session_id=SESSION_ID, metadata={})
+    socket._is_answer_recorded = False
     return socket
 
 
@@ -255,3 +256,49 @@ async def test_a_client_that_falls_behind_is_disconnected_so_it_resumes_without_
     resumed, continuous = bus.replay_since(SESSION_ID, max(client.sent, default=0))
     assert continuous
     assert client.sent + [event.seq for event in resumed] == list(range(1, 601))
+
+
+@pytest.mark.parametrize("since", ["nothing", "its end", "another turn"])
+async def test_an_answer_the_record_holds_is_not_sent_again(since: str) -> None:
+    """A turn stores its answer, then publishes its closing event. A page that connected in
+    between showed the answer twice: from the record, and from the events."""
+
+    def begins(turn_id: str) -> SessionEvent:
+        started = _status("running")
+        started.payload.update(turn_start=True, turn_id=turn_id)
+        return started
+
+    bus = AsyncIOEventBus()
+    queue, close = bus.open_queue(SESSION_ID)
+    for event in (begins("t1"), _token("stored")):
+        await bus.publish(event)
+    seq_before_read = bus.latest_seq(SESSION_ID)
+    if since != "nothing":
+        await bus.publish(_status("completed"))
+    if since == "another turn":
+        for event in (begins("t2"), _token("next")):
+            await bus.publish(event)
+    sent: list[dict[str, Any]] = []
+
+    async def send_json(frame: dict[str, Any]) -> None:
+        sent.append(frame)
+
+    socket = _socket(bus, None)
+    socket._ws = SimpleNamespace(send_json=send_json)  # type: ignore[assignment]
+    socket._session.metadata = {"current_turn": {"id": "t1", "ended": "completed"}}
+    socket._running_turn = {"status": "running", "current_text": "of the turn now running"}
+
+    frame, floor = socket._snapshot(seq_before_read)
+    # What another replica streamed reaches this one late, then the turn's end and the next turn.
+    streaming = asyncio.create_task(socket._stream_events(queue, floor))
+    late = [_token("stored, late")] if since == "nothing" else []
+    for event in (*late, _status("completed"), begins("t3"), _token("live")):
+        await bus.publish(event)
+    await asyncio.sleep(0.05)
+    streaming.cancel()
+    close()
+
+    replayed = frame["catch_up"]["events"] if frame["catch_up"] else []
+    shown = [e["payload"].get("delta") for e in (*replayed, *sent) if e["event_type"] == "token"]
+    assert shown == (["next", "live"] if since == "another turn" else ["live"])
+    assert (frame["running_turn"] is not None) is (since == "another turn")

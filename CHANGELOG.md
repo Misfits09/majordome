@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 ### Fixed
+- An answer no longer shows twice when the page is reloaded as the turn ends.
 
 ### Security
 
