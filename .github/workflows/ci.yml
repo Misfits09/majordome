@@ -213,6 +213,7 @@ jobs:
       PGPASSWORD: postgres
       TEST_DATABASE_URL: postgresql+asyncpg://majordome_app:majordome_app@localhost:5432/majordome
       ADMIN_DATABASE_URL: postgresql+asyncpg://postgres:postgres@localhost:5432/majordome
+      MAJORDOME_TEST_DB_IS_DISPOSABLE: "1"
       COVERAGE_FILE: coverage-data/db-${{ matrix.shard }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

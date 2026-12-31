@@ -146,7 +146,10 @@ async def started_application() -> AsyncIterator[None]:
 
 @pytest.fixture(params=["memory", "postgres"])
 async def platform(
-    request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    request: pytest.FixtureRequest,
+    no_unfinished_work: None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> AsyncIterator[Platform]:
     database = os.getenv("TEST_DATABASE_URL")
     if request.param == "postgres" and not database:

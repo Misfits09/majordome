@@ -218,7 +218,7 @@ def _hide_own_memory() -> None:
         logger.warning("Could not protect the runner's memory from its servers")
 
 
-def main() -> None:
+def main() -> None:  # pragma: no cover (process entry point)
     import uvicorn
 
     _hide_own_memory()

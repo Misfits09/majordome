@@ -218,6 +218,14 @@ def clean_tenant_state(pytestconfig: pytest.Config) -> None:
     pytestconfig.stash[_CLEANER].delete_tenants(TEST_ORGS)
 
 
+@pytest.fixture
+def no_unfinished_work(pytestconfig: pytest.Config) -> None:
+    """For a test that starts the whole application on a scripted model: what tests left in other
+    organizations would be taken up, and use the script's steps."""
+    if _CLEANER in pytestconfig.stash and os.getenv(DISPOSABLE_DB_ENV):
+        pytestconfig.stash[_CLEANER].delete_unfinished_work()
+
+
 @pytest.fixture(autouse=True)
 async def seed_test_identities() -> None:
     """Provision the tenant identities the HTTP tests impersonate (once per process).

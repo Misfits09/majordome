@@ -13,7 +13,7 @@ import re
 from collections import deque
 from dataclasses import dataclass, replace
 from html.parser import HTMLParser
-from urllib.parse import urldefrag, urljoin, urlparse
+from urllib.parse import quote, urldefrag, urljoin, urlparse
 
 import httpx
 from agent_core.tools.safe_http import UnsafeURLError, safe_get
@@ -188,7 +188,7 @@ async def import_repository_docs(
 ) -> list[ImportedDocument]:
     """The documentation files (Markdown, reStructuredText, text) under ``path`` of a GitHub
     repository's default branch, read with the organization's read access."""
-    if not re.match(r"^[\w.-]+/[\w.-]+$", repository):
+    if not re.fullmatch(r"[\w.-]+/[\w.-]+", repository) or {".", ".."} & set(repository.split("/")):
         raise KnowledgeImportError("Name the repository as owner/name")
     folder = path.strip("/")
     headers = {"Accept": "application/vnd.github+json"}
@@ -227,7 +227,7 @@ async def _read_files(
             break
         read += 1
         response = await client.get(
-            f"/repos/{repository}/contents/{path}", params={"ref": branch}, headers=raw
+            f"/repos/{repository}/contents/{quote(path)}", params={"ref": branch}, headers=raw
         )
         if response.status_code != 200 or not response.text.strip():
             continue

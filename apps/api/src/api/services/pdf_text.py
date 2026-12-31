@@ -59,7 +59,7 @@ async def read_pdf(data: bytes, *, max_pages: int, max_chars: int) -> PdfText:
     return PdfText(answer["text"], answer["pages"], answer["cut"])
 
 
-def _limit_resources() -> None:
+def _limit_resources() -> None:  # pragma: no cover (child process)
     import resource
 
     for limit, value in (
@@ -73,7 +73,9 @@ def _limit_resources() -> None:
             pass  # macOS takes no address-space limit; the time limit still holds.
 
 
-def _extract(data: bytes, max_pages: int, max_chars: int) -> dict[str, object]:
+def _extract(
+    data: bytes, max_pages: int, max_chars: int
+) -> dict[str, object]:  # pragma: no cover (child process)
     from pypdf import PdfReader
 
     pages = PdfReader(io.BytesIO(data)).pages
@@ -91,7 +93,7 @@ def _extract(data: bytes, max_pages: int, max_chars: int) -> dict[str, object]:
     return {"text": whole[:max_chars], "pages": read, "cut": cut}
 
 
-def _main() -> None:
+def _main() -> None:  # pragma: no cover (child process)
     _limit_resources()
     try:
         answer = _extract(sys.stdin.buffer.read(), int(sys.argv[1]), int(sys.argv[2]))

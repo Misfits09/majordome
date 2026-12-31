@@ -43,6 +43,12 @@ BEGIN
 END $$
 """
 
+_DELETE_UNFINISHED_WORK = """
+DELETE FROM session_queued_messages;
+DELETE FROM session_waits;
+DELETE FROM missions;
+"""
+
 
 def database_of(url: str) -> tuple[str, int, str]:
     """The server and database a URL names, whoever connects to it."""
@@ -69,6 +75,9 @@ class Cleaner:
 
     def empty_everything(self) -> None:
         self._run(_EMPTY_EVERYTHING)
+
+    def delete_unfinished_work(self) -> None:
+        self._run(_DELETE_UNFINISHED_WORK)
 
     def delete_tenants(self, orgs: Sequence[str]) -> None:
         names = ", ".join("'" + org.replace("'", "''") + "'" for org in orgs)

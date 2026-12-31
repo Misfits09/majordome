@@ -31,6 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Helm: documented values that did nothing now work, and installing, upgrading and uninstalling lose no data.
 - Turns that wait for a person no longer hold a database connection, and the first requests after a failover succeed.
 - The cost alert, the restore runbook and the recovery drill work as documented.
+- Repository imports keep files named with `#` or `?`.
 
 ### Security
 - Sign-in, tokens and memberships end within 15 seconds of a removal, password change or deactivation.

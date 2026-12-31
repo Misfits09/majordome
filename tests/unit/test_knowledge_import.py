@@ -5,13 +5,23 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
+import threading
 import time
 import zlib
+from collections.abc import Iterator
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, unquote, urlsplit
 
 import httpx
 import pytest
 from api.services import knowledge_import, pdf_text
-from api.services.knowledge_import import KnowledgeImportError, import_site, import_url
+from api.services.knowledge_import import (
+    KnowledgeImportError,
+    import_repository_docs,
+    import_site,
+    import_url,
+)
 
 
 def _pdf(contents: list[bytes], *, padding: int = 0) -> bytes:
@@ -122,3 +132,90 @@ async def test_a_pdf_that_holds_nothing_says_why(data: bytes, reason: str) -> No
         await knowledge_import.pdf_from_base64(base64.b64encode(data).decode(), "a.pdf")
     with pytest.raises(KnowledgeImportError, match="base64"):
         await knowledge_import.pdf_from_base64("not base64!", "a.pdf")
+
+
+# What ``acme/app`` holds on its default branch: path, then what reading it answers.
+_REPOSITORY = {
+    "README.md": (200, "not under the folder"),
+    "docs-old/guide.md": (200, "a folder whose name only begins alike"),
+    "docs/setup.py": (200, "code, not documentation"),
+    "docs/a.md": (200, "Alpha"),
+    "docs/blank.md": (200, "  \n"),
+    "docs/locked.md": (500, "boom"),
+    "docs/C# and F#?.md": (200, "Sharp"),
+    "docs/deep/b.RST": (200, "Beta"),
+    "docs/deep/c.txt": (200, "Gamma"),
+}
+
+
+class _GitHub(BaseHTTPRequestHandler):
+    def do_GET(self) -> None:
+        url = urlsplit(self.path)
+        if self.headers["Authorization"] != "Bearer read-token":
+            return self._answer(401, "")
+        if url.path == "/repos/acme/app":
+            return self._answer(200, json.dumps({"default_branch": "trunk"}))
+        if url.path == "/repos/acme/app/git/trees/trunk":
+            tree = [{"type": "blob", "path": path} for path in _REPOSITORY]
+            tree.append({"type": "tree", "path": "docs/folder.md"})
+            return self._answer(200, json.dumps({"tree": tree}))
+        path = unquote(url.path.removeprefix("/repos/acme/app/contents/"))
+        if parse_qs(url.query).get("ref") == ["trunk"] and path in _REPOSITORY:
+            return self._answer(*_REPOSITORY[path])
+        return self._answer(404, "")
+
+    def _answer(self, status: int, body: str) -> None:
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(body.encode())))
+        self.end_headers()
+        self.wfile.write(body.encode())
+
+    def log_message(self, *args: object) -> None:
+        pass
+
+
+@pytest.fixture
+def github() -> Iterator[str]:
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _GitHub)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_address[1]}"
+    server.shutdown()
+    server.server_close()
+
+
+async def test_a_repository_gives_its_documentation_folder_and_says_where_it_stopped(
+    github: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def imported() -> list[knowledge_import.ImportedDocument]:
+        return await import_repository_docs("acme/app", "/docs/", "read-token", github)
+
+    documents = await imported()
+    assert [(d.source, d.content) for d in documents] == [
+        ("acme/app/docs/a.md", "Alpha"),
+        ("acme/app/docs/C# and F#?.md", "Sharp"),
+        ("acme/app/docs/deep/b.RST", "Beta"),
+        ("acme/app/docs/deep/c.txt", "Gamma"),
+    ]
+    assert not any(d.notice for d in documents)
+
+    monkeypatch.setattr(knowledge_import, "MAX_REPOSITORY_FILES", 4)
+    documents = await imported()
+    assert [d.content for d in documents] == ["Alpha", "Sharp"]
+    assert "after 2 files: the source has more" in documents[-1].notice
+
+    monkeypatch.setattr(knowledge_import, "MAX_REPOSITORY_FILES", 200)
+    monkeypatch.setattr(knowledge_import, "MAX_TOTAL_CHARS", 5)
+    (only,) = await imported()
+    assert only.content == "Alpha" and "after 1 files" in only.notice
+
+
+async def test_a_repository_that_cannot_be_imported_says_why(github: str) -> None:
+    for name in ("acme", "acme/app/../x", "../..", "acme/..", "acme/app\n", "https://x/y"):
+        with pytest.raises(KnowledgeImportError, match="owner/name"):
+            await import_repository_docs(name, "docs", "read-token", github)
+    with pytest.raises(KnowledgeImportError, match=r"acme/gone could not be read \(HTTP 404\)"):
+        await import_repository_docs("acme/gone", "docs", "read-token", github)
+    with pytest.raises(KnowledgeImportError, match=r"\(HTTP 401\)"):
+        await import_repository_docs("acme/app", "docs", None, github)
+    with pytest.raises(KnowledgeImportError, match="No documentation files found in acme/app"):
+        await import_repository_docs("acme/app", "manual", "read-token", github)

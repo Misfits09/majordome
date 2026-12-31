@@ -342,3 +342,58 @@ async def test_an_approval_shows_the_text_a_call_would_post(
         assert "body: word word" in section and "Attached below: call.txt" in section
         (upload,) = slack.uploads
         assert text in upload["content"]
+
+
+def _sent_form(view: dict[str, Any], answer: str, user: str) -> dict[str, Any]:
+    """The submission Slack sends when ``user`` fills the form the app opened and sends it."""
+    (field,) = [block for block in view["blocks"] if block["type"] == "input"]
+    state = {field["block_id"]: {field["element"]["action_id"]: {"value": answer}}}
+    return {
+        "type": "view_submission",
+        "team": {"id": "T1"},
+        "user": {"id": user, "team_id": "T1"},
+        "api_app_id": "A1",
+        "trigger_id": f"submit-{user}",
+        "view": {**view, "id": "V1", "state": {"values": state}},
+    }
+
+
+async def test_a_free_answer_typed_in_the_other_form_reaches_the_agent_from_its_asker_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    slack = StrictSlack(monkeypatch)
+    question = "Which database? " + "context " * 800
+    turn = await _asked(slack, "ask_question", {"question": question, "options": ["a", "b"]})
+    (asked,) = [m for m in slack.messages() if any(b["type"] == "actions" for b in _blocks(m))]
+    (other,) = [
+        e
+        for b in slack.blocks("actions")
+        for e in b["elements"]
+        if e["action_id"] == "question_other"
+    ]
+    click = _click(other, message={"ts": "9.0", "blocks": _blocks(asked)})
+
+    async def opens_and_sends(user: str, answer: str) -> None:
+        opened = len(slack.client.sent("views.open"))
+        clicked = {"user": {"id": user, "team_id": "T1"}, "trigger_id": f"other-{user}"}
+        await slack.dispatch(click | clicked)
+        await _wait_for(lambda: len(slack.client.sent("views.open")) > opened)
+        view = slack.client.sent("views.open")[-1]["view"]
+        view = json.loads(view) if isinstance(view, str) else view
+        await slack.dispatch(_sent_form(view, answer, user))
+
+    await opens_and_sends("U2", "drop the database")
+    await asyncio.sleep(0.2)
+    assert not turn.done() and not slack.client.sent("chat.update"), "not theirs to answer"
+
+    await opens_and_sends("U1", "  neither: keep SQLite  ")
+    await asyncio.wait_for(turn, 10)
+    await slack.settle()
+
+    form = str(slack.client.sent("views.open")[-1]["view"])
+    assert "Which database?" in form
+    assert not slack.client.refused, "the long question fits the form"
+    seen = str([m.content for m in slack.stack.model.agent_requests()[-1].messages])
+    assert "neither: keep SQLite" in seen and "drop the database" not in seen
+    (card,) = [c for c in slack.client.sent("chat.update") if c["text"] == "Answered"]
+    assert "Answered by <@U1>: neither: keep SQLite" in json.dumps(card["blocks"])

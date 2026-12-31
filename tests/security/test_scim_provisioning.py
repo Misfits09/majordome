@@ -4,6 +4,7 @@ here, and what it says of an address opens nobody's account."""
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import uuid
 from collections.abc import AsyncIterator
@@ -510,3 +511,45 @@ async def test_a_member_elsewhere_keeps_their_place_there(acme: Company, other: 
     person = await acme.provision("both")
     await acme.scim("DELETE", f"/Users/{person}")
     assert (await acme.role(both), await other.role(both)) == (None, "admin")
+
+
+async def test_a_group_is_found_the_way_providers_ask_for_it_and_never_another_organizations(
+    acme: Company, other: Company
+) -> None:
+    lea, max_ = await acme.provision("lea"), await acme.provision("max")
+
+    async def push(where: Company, name: str, external_id: str, *members: str) -> str:
+        said = {"displayName": name, "externalId": external_id}
+        said["members"] = [{"value": member} for member in members]  # type: ignore[assignment]
+        made = await where.scim("POST", "/Groups", said)
+        assert made.status_code == 201, made.text
+        return str(made.json()["id"])
+
+    eng = await push(acme, "Engineering", "guid-eng", lea)
+    ops = await push(acme, 'Ops "and" \\ co', "guid-ops", max_)
+    theirs = await push(other, "Engineering", "guid-eng", await other.provision("lea"))
+
+    async def found(query: str) -> list[str]:
+        page = await acme.scim("GET", f"/Groups?{query}")
+        assert page.status_code == 200, page.text
+        assert page.json()["totalResults"] == len(page.json()["Resources"])
+        return [group["id"] for group in page.json()["Resources"]]
+
+    # Okta looks a group up by its name before it pushes it, Entra ID by either identifier.
+    assert await found('filter=displayName eq "ENGINEERING"') == [eng]
+    quoted = json.dumps('Ops "and" \\ co')
+    assert await found(f"filter=displayName eq {quoted}") == [ops]
+    assert await found('filter=externalId eq "guid-eng"&excludedAttributes=members') == [eng]
+    assert await found('filter=externalId eq "GUID-ENG"') == []
+    urn = "urn:ietf:params:scim:schemas:core:2.0:Group:displayName"
+    assert await found(f'filter={urn} eq "Engineering"') == [eng]
+    # Entra ID asks whether somebody is in a group.
+    assert await found(f'filter=id eq "{eng}" and members eq "{lea}"') == [eng]
+    assert await found(f'filter=id eq "{eng}" and members eq "{max_}"') == []
+    assert await found(f'filter=members.value eq "{max_}"') == [ops]
+    assert await found(f'filter=id eq "{theirs}"') == []
+    assert await found("filter=displayName eq \"x' OR '1'='1\"") == []
+
+    for query in ('meta.created eq "1"', 'displayName eq "Engineering" and owner eq "lea"'):
+        refused = await acme.scim("GET", f"/Groups?filter={query}")
+        assert (refused.status_code, refused.json()["scimType"]) == (400, "invalidFilter"), query
