@@ -135,6 +135,7 @@ _CHAT_POLICY = "apps/api/src/api/services/chat_policy.py"
 ROLES = ("owner", "admin", "member", "viewer")
 # Read by the cockpit, which alerts the member; the API only stores the choice.
 _TURN_ATTENTION = "apps/web/src/lib/turn-attention.ts"
+_INPUT_REQUESTS = "apps/api/src/api/services/input_requests.py"
 
 _HARNESS_ADMISSION = "apps/api/src/api/services/harness/admission.py"
 _HARNESS_CREDENTIALS = "apps/api/src/api/services/harness/credentials.py"
@@ -1689,6 +1690,17 @@ _DOMAINS: dict[str, tuple[SettingSpec, ...]] = {
             "Play a short sound when a turn of one of your conversations ends, or waits for an "
             "approval or an answer, while you are not looking at it.",
             label="Notification sound",
+        ),
+        _spec(
+            "slack_when_away",
+            "bool",
+            True,
+            "member",
+            _INPUT_REQUESTS,
+            "When a turn waits a minute for your approval or answer and you have no page open, "
+            "send it to your linked Slack account as a direct message you can answer there. "
+            "Nothing is sent when no Slack account is linked.",
+            label="Slack message while away",
         ),
     ),
 }

@@ -51,6 +51,15 @@ export function isCoveredText(event: Pick<TelemetryFrame, "event_type" | "seq">,
   return coveredThrough !== null && STREAMED_TEXT.has(event.event_type) && (event.seq ?? 0) <= coveredThrough;
 }
 
+/** What led to a call still running: it took its thought and its words from the turn's text as it
+ *  started, and is no step before it ends, so the snapshot holds neither. */
+function beforeCall(event: TelemetryFrame, thought: TelemetryFrame[]): SettledItem[] {
+  if (event.event_type !== "tool_started" || event.payload?.subagent_id) return [];
+  const said = event.payload?.preface;
+  const words = typeof said === "string" && said ? [{ ...event, event_type: "token", payload: { delta: said } }] : [];
+  return [...thought, ...words].map((item) => ({ event: item }));
+}
+
 /**
  * The catch-up, with each finished step in the place of the call it records, split where the
  * running turn's snapshot ends. The catch-up starts where the turn began, so without this every
@@ -67,11 +76,14 @@ function inOrder(events: TelemetryFrame[], runningTurn: RunningTurnData | null):
   const placed = new Set(events.map(startedCall));
   const settled: SettledItem[] = steps.filter((step) => !placed.has(step)).map((step) => ({ step }));
   const later: TelemetryFrame[] = [];
+  let thought: TelemetryFrame[] = [];
   for (const event of events) {
     const step = startedCall(event);
     if (step) settled.push({ step });
     else if ((event.seq ?? 0) > covered) later.push(event);
-    else if (!isCoveredText(event, covered)) settled.push({ event });
+    else if (event.event_type === "reasoning_token") thought.push(event);
+    else if (!isCoveredText(event, covered)) settled.push(...beforeCall(event, thought), { event });
+    if (event.event_type === "tool_started" && !event.payload?.subagent_id) thought = [];
   }
   return { settled, events: later };
 }

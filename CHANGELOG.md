@@ -26,6 +26,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Metrics and alerts for what fails**: `majordome_turns_total` says how each turn ended (new label `outcome`; the total of completed turns is now `outcome="completed"`), and model calls, sandboxes that cannot start and HTTP answers have counters. Each has an alert and a panel. The alert rules moved to `deploy/helm/platform/files/alerts.yaml`, and the chart installs them with `monitoring.prometheusRule.enabled` (off by default).
 - `api`, `web`: the groups of an OpenID Connect provider (Okta, Entra ID) can give people their role and teams, by a table administrators edit in **Members & teams → Identity provider**. Members you already have, and those you invite, keep what they were given by hand until you let their groups decide. `OIDC_GROUPS_CLAIM` (Helm: `auth.oidc.groupsClaim`) names the claim.
 - `api`, `web`: an identity provider can add people, push groups and deactivate people itself (SCIM 2.0). Someone it deactivates loses all access within 15 seconds, as when an administrator removes them. An owner creates the token, shown once. **Members & teams** shows whom the provider manages.
+- `api`, `slack`: when a turn waits for your approval or answer and you have had no page open for a minute, the request comes to your linked Slack account, once, with its buttons. Answering anywhere closes it everywhere. It is on for everyone with a linked account; **Settings → Preferences → Slack message while away** switches it off.
+- `api`: outbound webhooks can report `turn.needs_input`, a turn that waits for a person.
+- `api`, `web`: **Settings → Spend & usage → Pull request results** shows administrators how many of the pull requests the agent opened were merged, how long that took and what a merged one cost, by mission, agent and team, with a CSV. It counts from this version on, on GitHub, GitLab and Bitbucket, as their webhooks report merges; earlier pull requests are unknown, not zero. Members' own missions and agents are counted together and nobody is ranked.
 
 ### Changed
 - **Session retention days** keeps shared sessions, chat threads and the runs of team missions included, until someone deletes them. To delete them too, as before, turn on **Session retention includes shared** in the governance settings.
@@ -157,6 +160,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Without a database, only a saved change is kept, a wait taken by a turn ends, and one organization can no longer move or erase the values given to another's mission run.
 - `majordome-runner login`: the stored Claude token is never readable by other accounts of the machine, not even while it is written.
 - A long task cancelled at the moment its turn ends stays cancelled, and everything its turns used is counted: the end of the turn wrote back what it had read before, so the next turn could start anyway.
+- The [comparison with other agents](https://github.com/Misfits09/majordome/blob/master/doc/compare.md) is dated row by row and rests on each maker's own pages: Devin, Copilot, Codex, Claude Code in Slack, OpenHands, Coder and Centaur are corrected, and what only third parties said is gone.
+- `web`: reloading or reconnecting while a command runs shows what the agent thought and said before it, and a command whose start was no longer kept shows when it ends. The first event of a new conversation is asked for again when it is lost on the way.
+- `docs`: the warm pool of Kubernetes sandboxes is described as what it is: it keeps the sandbox image on some nodes. Sessions do not take its pods over, and the Docker driver has none.
 
 ### Security
 - `web`: removing a key, token, webhook, limit, invitation or other item in Settings asks first, and a refusal is shown.
@@ -192,6 +198,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - On Docker, a sandbox that fills its host's disk (more than `SANDBOX_DOCKER_DISK_LIMIT`, 50Gi by default, `0` for no limit) is stopped, alone. Its workspace is kept and the agent is told why. Sandboxes already over the limit when you upgrade are stopped only if they go on growing.
 - One sandbox can no longer take every connection of the egress proxy it shares with the sandboxes that have the same allowlist (Docker): each has 256 of its own.
 - **Always for this command in this repository** now answers only the command that was shown, for the test, build, lint and type-check tools too: remembering one of theirs used to allow any command the agent gave that tool there, and a command split over several lines counted as the same one on a single line. Some approvals remembered earlier are asked once more.
+- Review missions follow the repository's instructions (`AGENTS.md`, `CLAUDE.md`, folder files, repository skills and roles) as the base branch has them, with the built-in agent, Claude Code and Codex, and the reviewer is told when the pull request changes them. Before, a pull request could rewrite the rules it was reviewed by. A `.majordome/PLAN.md` or `PROGRESS.md` the pull request commits is no longer given to the reviewer as its own; a review under way at the upgrade starts its plan again.
 
 ## [0.20.0] - 2026-12-29
 

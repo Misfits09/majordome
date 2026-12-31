@@ -21,7 +21,7 @@ from agent_core.tools.git_tools import mark_session_base_command
 from agent_core.tools.project_instructions import (
     announce_cut,
     instruction_paths,
-    read_instructions,
+    read_root_instructions,
 )
 from specifications.interfaces.agent import TurnPolicy
 from specifications.interfaces.git import is_valid_branch
@@ -251,11 +251,17 @@ async def root_instructions(
     driver: SandboxDriverProtocol, session_id: str, folder: str
 ) -> str | None:
     ctx = current_execution_ctx.get()
-    limit = (ctx.policy if ctx else TurnPolicy()).instructions_max_bytes
+    policy = ctx.policy if ctx else TurnPolicy()
     if ctx is not None:
         ctx.instruction_folders.add(folder)
-    return await read_instructions(
-        driver, session_id, instruction_paths(folder), limit, on_cut=announce_cut
+    return await read_root_instructions(
+        driver,
+        session_id,
+        folder,
+        instruction_paths(folder),
+        policy.instructions_max_bytes,
+        announce_cut,
+        policy.review_base,
     )
 
 

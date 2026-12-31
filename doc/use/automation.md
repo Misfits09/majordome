@@ -39,6 +39,8 @@ The editor opens in **Simple**, which shows what most missions need. **Advanced*
 
 **Review missions.** A mission in review mode (it needs a pull or merge request trigger) runs the reviewer unless it names another agent, and reviews only what changed since its last review when new commits arrive. With **Review the whole pull request at every push** (`full_review`), every run reviews the whole pull request against its base instead: what a review that gates the merge needs, or a problem from an earlier commit would pass on a later one. A mission with a **Required check** always reviews the whole pull request. Either way, one commit is reviewed once.
 
+A review follows the repository's instructions as the **base branch** has them, on the platform's own agent, Claude Code and Codex alike: `AGENTS.md`, `CLAUDE.md`, a folder's own, and the skills and subagent roles the repository brings. When the pull request changes one of these files, the reviewer is told which and reviews the change like any other, so a pull request cannot write the rules it is judged by. When the event does not name the base branch (a comment on GitHub), the repository's default branch is used.
+
 ### A required review check
 
 A **Required check** delivery turns a review mission into a merge gate. When a run starts on a pull request, the platform reports the check as *in progress* on its head commit, with a link to the run's session (**Details**, when the deployment's public address is set). The agent ends the run with a verdict (`conclusion`: `success` or `failure`, a one-line `title` and a Markdown `summary` of each problem, where it is and how to fix it), and the platform completes the check with it. The check **fails closed**: a run that fails, is cancelled or ends without a verdict completes it as *failure*, saying the review did not complete. To run it again, push a new commit, or close and reopen the pull request (**Run now** starts a run about no pull request, so it reports no check). A newer push gets a check of its own on its new head commit, and replaces a review still working: that review's verdict is refused. Pointing the pull request at another base branch reviews it again against the new one. GitHub's *Require branches to be up to date* does not do that: it asks for the target's latest commits, and keeps a check given against another base.
@@ -264,13 +266,14 @@ A template is a reusable way to start a session: a name, an opening prompt, opti
 
 ## Outbound webhooks
 
-**Settings → Automation** (administrators) adds URLs that receive a signed JSON report whenever a turn ends, a pull request is opened, or a spend limit blocks a turn, whatever started it. Choose the events of each URL:
+**Settings → Automation** (administrators) adds URLs that receive a signed JSON report whenever a turn ends or waits for a person, a pull request is opened, or a spend limit blocks a turn, whatever started it. Choose the events of each URL:
 
 | Event | Sent when |
 | :--- | :--- |
 | `turn.completed` | A turn reached an answer, or paused to wait for something. |
 | `turn.failed` | A turn failed, or reached its cost limit before it had an answer. |
 | `turn.cancelled` | A person stopped a turn. |
+| `turn.needs_input` | A turn waits for a person: `kind` is `approval` or `question`, `summary` says what is asked and `url` opens the conversation. |
 | `pr.opened` | The agent opened a pull request. |
 | `budget.blocked` | A spend limit refused a turn. |
 

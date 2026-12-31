@@ -429,7 +429,7 @@ def _new_session(
     metadata.update(_agent_settings(mission))
     if mission.sandbox_type:
         metadata["sandbox_id"] = mission.sandbox_type
-    if mission.mode == "review" and event.head_sha:
+    if mission.mode == "review":
         metadata.update(_reviewing(event))
     _bind_slack(metadata, mission)
     where = f"{event.repository}#{event.number}" if event.number else (event.key or "")
@@ -467,7 +467,10 @@ def _agent_settings(mission: Mission) -> dict[str, str]:
 
 
 def _reviewing(event: TriggerEvent) -> dict[str, str]:
-    return {REVIEWED_SHA_KEY: event.head_sha, REVIEWED_BASE_KEY: event.base_branch}
+    """What the session reviews. The base is there for every review, named or not: it is what
+    makes the session one (``mission_records.review_base_of``)."""
+    base = {REVIEWED_BASE_KEY: event.base_branch}
+    return {**base, REVIEWED_SHA_KEY: event.head_sha} if event.head_sha else base
 
 
 def _already_reviewed(mission: Mission, event: TriggerEvent, metadata: dict[str, Any]) -> bool:
@@ -518,7 +521,7 @@ def _for_this_run(
         if schema is not None:
             known[SCHEMA_KEY] = schema
             known["toolsets"] = sorted({*known.get("toolsets", []), MISSION_TOOLSET})
-        if mission.mode == "review" and event.head_sha:
+        if mission.mode == "review":
             known.update(_reviewing(event))
         _bind_slack(known, mission)
         record.metadata = known

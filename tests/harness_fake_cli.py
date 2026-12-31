@@ -136,6 +136,7 @@ class FakeClaude:
                 "argv": self.argv,
                 "env_has_secret": bool(secret) and any(secret in v for v in os.environ.values()),
                 "scrub": os.environ.get("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB"),
+                "no_claude_md": os.environ.get("CLAUDE_CODE_DISABLE_CLAUDE_MDS"),
                 "small_model": os.environ.get("ANTHROPIC_DEFAULT_HAIKU_MODEL"),
             }
         )

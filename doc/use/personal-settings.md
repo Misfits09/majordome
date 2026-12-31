@@ -30,7 +30,7 @@ An administrator invites you with a link for your e-mail address. Open it and, i
 * **Default permission mode.** How closely the agent is supervised when you do not pick a mode for a session (*Read-only*, *Ask first*, *Auto-edit*, *Auto*, *No approvals*). *No approvals* needs the `use_bypass_mode` capability. See [How sessions work](/use/sessions#supervision).
 * **Suggest next prompts.** The ghost text in the composer that you accept with **Tab**; turn it off if it distracts you. It appears only when the answer leads to a clear next message (your answer to a question the agent asked, a step it said remains, a choice it offered), in the language you write in; otherwise there is none.
 * **Branch prefix.** New branches the agent creates start with it (for example `alex/majordome-`).
-* **Notifications.** A browser notification or a sound when a turn of one of your conversations ends or waits for you while you are not looking at it.
+* **Notifications.** A browser notification or a sound when a turn of one of your conversations ends or waits for you while you are not looking at it. When a turn waits for your approval or answer for a minute and you have no page of Majordome open, it is sent to your linked Slack account ([details](/use/slack#when-you-left-the-page)); **Slack message while away** switches that off.
 * **Appearance.** Light, dark or the system's theme.
 
 ## Git identity

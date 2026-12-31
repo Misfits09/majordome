@@ -8513,6 +8513,127 @@
         "title": "PullRequestRequest",
         "type": "object"
       },
+      "PullRequestResults": {
+        "properties": {
+          "by_agent": {
+            "items": {
+              "$ref": "#/components/schemas/ResultGroup"
+            },
+            "title": "By Agent",
+            "type": "array"
+          },
+          "by_mission": {
+            "items": {
+              "$ref": "#/components/schemas/ResultGroup"
+            },
+            "title": "By Mission",
+            "type": "array"
+          },
+          "by_team": {
+            "items": {
+              "$ref": "#/components/schemas/ResultGroup"
+            },
+            "title": "By Team",
+            "type": "array"
+          },
+          "recorded_since": {
+            "description": "Nothing is known of pull requests opened before this time",
+            "title": "Recorded Since",
+            "type": "integer"
+          },
+          "since": {
+            "description": "Pull requests opened from this time on are counted",
+            "title": "Since",
+            "type": "integer"
+          },
+          "total": {
+            "$ref": "#/components/schemas/PullRequestTotals"
+          }
+        },
+        "required": [
+          "since",
+          "recorded_since",
+          "total",
+          "by_mission",
+          "by_agent",
+          "by_team"
+        ],
+        "title": "PullRequestResults",
+        "type": "object"
+      },
+      "PullRequestTotals": {
+        "properties": {
+          "closed": {
+            "description": "Closed without merging",
+            "title": "Closed",
+            "type": "integer"
+          },
+          "cost_per_merged_usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`cost_usd` over the merged ones; null while none is merged",
+            "title": "Cost Per Merged Usd"
+          },
+          "cost_usd": {
+            "description": "What the conversations that opened them cost",
+            "title": "Cost Usd",
+            "type": "number"
+          },
+          "median_hours_to_merge": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Median Hours To Merge"
+          },
+          "merge_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Merged out of those that ended (0 to 1); null while none ended",
+            "title": "Merge Rate"
+          },
+          "merged": {
+            "title": "Merged",
+            "type": "integer"
+          },
+          "opened": {
+            "title": "Opened",
+            "type": "integer"
+          },
+          "still_open": {
+            "title": "Still Open",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "opened",
+          "merged",
+          "closed",
+          "still_open",
+          "merge_rate",
+          "cost_usd",
+          "cost_per_merged_usd",
+          "median_hours_to_merge"
+        ],
+        "title": "PullRequestTotals",
+        "type": "object"
+      },
       "RejectRequest": {
         "properties": {
           "note": {
@@ -8785,6 +8906,90 @@
           "detail"
         ],
         "title": "RestoredRepository",
+        "type": "object"
+      },
+      "ResultGroup": {
+        "properties": {
+          "closed": {
+            "description": "Closed without merging",
+            "title": "Closed",
+            "type": "integer"
+          },
+          "cost_per_merged_usd": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`cost_usd` over the merged ones; null while none is merged",
+            "title": "Cost Per Merged Usd"
+          },
+          "cost_usd": {
+            "description": "What the conversations that opened them cost",
+            "title": "Cost Usd",
+            "type": "number"
+          },
+          "key": {
+            "description": "An id, `none`, or `other` for members' own and deleted ones together",
+            "title": "Key",
+            "type": "string"
+          },
+          "median_hours_to_merge": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Median Hours To Merge"
+          },
+          "merge_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Merged out of those that ended (0 to 1); null while none ended",
+            "title": "Merge Rate"
+          },
+          "merged": {
+            "title": "Merged",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "opened": {
+            "title": "Opened",
+            "type": "integer"
+          },
+          "still_open": {
+            "title": "Still Open",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "opened",
+          "merged",
+          "closed",
+          "still_open",
+          "merge_rate",
+          "cost_usd",
+          "cost_per_merged_usd",
+          "median_hours_to_merge",
+          "key",
+          "name"
+        ],
+        "title": "ResultGroup",
         "type": "object"
       },
       "RetentionWindows": {
@@ -17877,6 +18082,95 @@
         "summary": "Delete Invite",
         "tags": [
           "Organizations"
+        ]
+      }
+    },
+    "/v1/admin/results": {
+      "get": {
+        "description": "The pull requests the agent opened (administrators): how many were merged, and what they\ncost, by mission, agent and team.",
+        "operationId": "get_pull_request_results_v1_admin_results_get",
+        "parameters": [
+          {
+            "description": "How many days back",
+            "in": "query",
+            "name": "days",
+            "required": false,
+            "schema": {
+              "default": 90,
+              "description": "How many days back",
+              "maximum": 3660,
+              "minimum": 1,
+              "title": "Days",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PullRequestResults"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Get Pull Request Results",
+        "tags": [
+          "Sessions & Telemetry"
+        ]
+      }
+    },
+    "/v1/admin/results/pull-requests.csv": {
+      "get": {
+        "description": "The same pull requests as a CSV file, one line each (administrators).",
+        "operationId": "export_pull_request_results_v1_admin_results_pull_requests_csv_get",
+        "parameters": [
+          {
+            "description": "How many days back",
+            "in": "query",
+            "name": "days",
+            "required": false,
+            "schema": {
+              "default": 90,
+              "description": "How many days back",
+              "maximum": 3660,
+              "minimum": 1,
+              "title": "Days",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Export Pull Request Results",
+        "tags": [
+          "Sessions & Telemetry"
         ]
       }
     },

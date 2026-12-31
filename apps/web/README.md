@@ -47,6 +47,9 @@ pnpm --filter web type-check
 # Lint check (ESLint CLI, eslint.config.mjs)
 pnpm --filter web lint
 
+# Unit tests of src/lib: the socket client and the store (Vitest, no browser)
+pnpm --filter web test
+
 # Production build
 pnpm --filter web build
 ```
@@ -57,6 +60,10 @@ pnpm --filter web build
 - `NEXT_PUBLIC_WS_URL`: (Optional) Base WebSocket URL for telemetry streaming (default: `ws://localhost:8000`).
 - `BACKEND_URL` (or `BACKEND_INTERNAL_URL`): where this server passes `/v1`, `/api` and `/health` (default: `http://127.0.0.1:8000`).
 - `MAJORDOME_WEB_TRUST_FORWARDED_FOR`: (Optional) `true` passes a request's `X-Forwarded-For` on to the API; only behind a proxy that writes it (default: the header is dropped).
+
+## End-to-end tests
+
+`pnpm --filter web test:e2e` starts its own servers. When their ports are taken, set `E2E_WEB_PORT`, `E2E_API_PORT`, `E2E_SERVICES_PORT` or `E2E_MCP_RUNNER_PORT`; specs take addresses from `e2e/support/env.ts` only, which the lint checks, so they never touch another instance.
 
 ## Documentation images
 

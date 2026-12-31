@@ -186,6 +186,17 @@ async def test_the_credential_reaches_the_cli_on_a_descriptor_never_its_environm
     assert not any(API_KEY in arg for arg in start["argv"])
 
 
+async def test_the_cli_reads_no_rules_of_the_checkout_in_a_review(harness: Harness) -> None:
+    for org, extra, unread in (
+        ("harness_review", {"review_last_base": "main"}, "1"),
+        ("harness_work", {}, None),
+    ):
+        agent = await harness.agent(org)
+        harness.script([{"answer": "ok"}])
+        await harness.turn(org, agent, metadata={"agent_id": agent, **extra})
+        assert [e for e in harness.log() if "argv" in e][-1]["no_claude_md"] == unread
+
+
 async def test_the_cli_gets_the_persona_the_model_and_the_platform_tools(harness: Harness) -> None:
     org = "harness_launch"
     agent = await harness.agent(

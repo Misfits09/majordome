@@ -17,7 +17,6 @@ from slack_assistant.artifacts import (
 )
 from slack_assistant.block_kit import (
     SLACK_TEXT_BLOCK_LIMIT,
-    build_approval_blocks,
     build_diff_blocks,
     build_question_blocks,
     chunk_slack_message,
@@ -30,7 +29,7 @@ from slack_assistant.cards import (
     pull_request_of,
     wait_notice,
 )
-from slack_assistant.gate_posts import GateFile, approval_view
+from slack_assistant.gate_posts import GateFile, approval_card, approval_view, question_of
 from slack_assistant.policy import SlackOrgPolicy
 from slack_assistant.refusals import access_denied_text, budget_blocked_text
 from slack_assistant.state import SlackAssistantState
@@ -38,7 +37,6 @@ from slack_assistant.stream import TurnStream
 from slack_assistant.text_limits import MAX_BLOCKS, without_broadcasts
 from specifications.interfaces.agent import (
     FileDiff,
-    InteractiveQuestion,
 )
 from specifications.interfaces.events import EventType, SessionEvent
 from specifications.interfaces.turn_marks import stored_answer
@@ -354,13 +352,7 @@ class SlackTurnStreamMixin(SlackAssistantState):
         raise NotImplementedError
 
     async def _render_question(self, payload: dict[str, Any], view: TurnView) -> None:
-        question = InteractiveQuestion(
-            question_id=payload["question_id"],
-            question_text=payload["question_text"],
-            options=payload.get("options", []),
-            is_multi_select=payload.get("is_multi_select", False),
-            default_recommended_option=payload.get("default_recommended_option"),
-        )
+        question = question_of(payload)
         if view.requester_slack_id is None:
             await self._say_waits_elsewhere(
                 view, question.question_id, f"a question: {question.question_text}"
@@ -431,15 +423,7 @@ class SlackTurnStreamMixin(SlackAssistantState):
             )
             await self._say_gate(
                 shown,
-                build_approval_blocks(
-                    action_id=action_id,
-                    title=f"Approval Required — {action_type} "
-                    f"({payload.get('risk_level', 'medium')} risk)",
-                    description=gate.description,
-                    context=gate.context,
-                    action_type=action_type,
-                    session_id=shown.session_id,
-                ),
+                approval_card(payload, gate, session_id=shown.session_id),
                 text=f"Approval required for {action_type}",
                 what=f"an approval ({action_type})",
             )

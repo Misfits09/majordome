@@ -14,7 +14,18 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import ColumnElement, Select, case, func, literal, literal_column, select
+from sqlalchemy import (
+    ARRAY,
+    ColumnElement,
+    Select,
+    String,
+    any_,
+    case,
+    func,
+    literal,
+    literal_column,
+    select,
+)
 
 from api.db.models import UsageEventModel
 from specifications.interfaces.llm import UsageEvent
@@ -125,6 +136,27 @@ class UsageLedger:
     ) -> dict[str, Any]:
         """Tokens and cost since ``since``, in total and per model (own-key calls included)."""
         return (await self.report(org_id, since=since, user_id=user_id)).summary
+
+    async def cost_by_session(self, org_id: str, session_ids: Sequence[str]) -> dict[str, float]:
+        """What each of these sessions cost since it began."""
+        if self._db is None:
+            costs: dict[str, float] = {}
+            for event in self._memory:
+                key = event.session_id
+                if event.org_id == org_id and key and key in session_ids:
+                    costs[key] = costs.get(key, 0.0) + event.cost_usd
+            return costs
+        row = UsageEventModel
+        statement = (
+            select(row.session_id, func.sum(row.cost_usd))
+            .where(
+                row.org_id == org_id,
+                row.session_id == any_(literal(list(session_ids), ARRAY(String))),
+            )
+            .group_by(row.session_id)
+        )
+        async with self._db.session(tenant_org_id=org_id) as session:
+            return {key: float(cost) for key, cost in await session.execute(statement)}
 
     async def session_events(self, org_id: str, session_id: str) -> list[dict[str, Any]]:
         """The calls of one session, oldest first, as plain rows; old ones are summed up per turn

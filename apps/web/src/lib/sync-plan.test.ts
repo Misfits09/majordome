@@ -1,23 +1,23 @@
-import { test, expect } from "@playwright/test";
-import { isCoveredText, planSync } from "../src/lib/sync-plan";
+import { describe, expect, test } from "vitest";
+import { isCoveredText, planSync } from "./sync-plan";
 import {
   adoptCursor,
   advanceCursor,
   readCursor,
   rewindCursor,
   selectUnseenEvents,
-} from "../src/lib/session-cursor";
+} from "./session-cursor";
 import {
   convertHistoryToFlightLogs,
   formatTimestamp,
   formatEventTime,
-} from "../src/lib/store/helpers";
-import type { SyncFrame, TelemetryFrame } from "../src/types/mission";
+} from "./store/helpers";
+import type { SyncFrame, TelemetryFrame } from "../types/mission";
 
 const event = (seq: number, type = "token"): TelemetryFrame =>
   ({ event_type: type, session_id: "s", payload: {}, seq }) as TelemetryFrame;
 
-test.describe("what a sync frame asks of the tab", () => {
+describe("what a sync frame asks of the tab", () => {
   test("a running turn's events are folded in even when this tab thinks it already applied them", () => {
     const frame = {
       type: "sync",
@@ -173,7 +173,7 @@ test.describe("what a sync frame asks of the tab", () => {
   });
 });
 
-test.describe("flight log and historical timestamps", () => {
+describe("flight log and historical timestamps", () => {
   test("convertHistoryToFlightLogs preserves message and tool timestamps without defaulting to now", () => {
     const historicalTime = 1700000000;
     const toolTime = 1700000030;

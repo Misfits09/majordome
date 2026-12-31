@@ -267,9 +267,18 @@ def _repo_merge_request(payload: dict[str, Any]) -> RepoEvent | None:
     action = attributes.get("action")
     if action == "update" and attributes.get("oldrev"):
         return _repo_new_commits(payload, attributes)
+    number = int(attributes.get("iid") or 0)
+    if action == "reopen":
+        return RepoEvent(
+            forge="gitlab",
+            kind="pull_request.reopened",
+            repo_full_name=_project(payload),
+            summary=f"Merge request !{number} was opened again.",
+            pr_numbers=(number,),
+            trusted=True,
+        )
     if action not in ("merge", "close"):
         return None
-    number = int(attributes.get("iid") or 0)
     merged = action == "merge"
     return RepoEvent(
         forge="gitlab",

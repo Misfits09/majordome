@@ -191,9 +191,9 @@ class WebhookTrigger:
 class RepoEvent:
     """Something that happened on a repository that a session following it may care about."""
 
-    kind: (
-        str  # "pull_request.closed", "check_suite.completed", "review.submitted", "comment.created"
-    )
+    # "pull_request.closed", "pull_request.reopened" (Bitbucket has none), "check_suite.completed",
+    # "review.submitted", "comment.created"
+    kind: str
     repo_full_name: str
     summary: str
     pr_numbers: tuple[int, ...] = ()

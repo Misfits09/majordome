@@ -333,6 +333,9 @@ class HarnessLaunch:
     # Organization hooks or always-gated tools apply: the CLI asks before every call, those it
     # would run without asking included.
     gate_every_call: bool = False
+    # The CLI reads no instructions file it finds in a checkout: the turn reviews a change, and is
+    # given the base branch's in its context.
+    ignores_checkout_instructions: bool = False
     # Skills and any other files to write under the harness home before starting.
     files: tuple[HarnessFile, ...] = ()
     home: str = HARNESS_HOME_DIR

@@ -58,6 +58,7 @@ from slack_assistant.cards import (
 )
 from slack_assistant.config import SlackAssistantSettings
 from slack_assistant.delivery import SlackDeliveryMixin
+from slack_assistant.direct_requests import SlackDirectRequestsMixin
 from slack_assistant.entrypoints import SlackEntrypointsMixin
 from slack_assistant.failures import slack_error_code
 from slack_assistant.file_ingestion import (
@@ -212,6 +213,7 @@ class SlackAssistant(
     SlackPullRequestMixin,
     SlackPrivateThreadsMixin,
     SlackDeliveryMixin,
+    SlackDirectRequestsMixin,
     SlackAssistantState,
 ):
     """

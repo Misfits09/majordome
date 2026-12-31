@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from agent_core.tools.project_instructions import instruction_paths, read_instructions
+from agent_core.tools.project_instructions import instruction_paths, read_root_instructions
 
-from specifications.interfaces.agent import REPOSITORY_INSTRUCTION_BYTES
+from specifications.interfaces.agent import REPOSITORY_INSTRUCTION_BYTES, ReviewBase
 from specifications.interfaces.sandbox import SandboxDriverProtocol
 
 WORKSPACE_ROOT = "/workspace"
@@ -25,8 +25,13 @@ async def load_project_instructions(
     active_repository: str | None,
     max_bytes: int = REPOSITORY_INSTRUCTION_BYTES,
     on_cut: Callable[[str, int, int], None] | None = None,
+    base: ReviewBase | None = None,
 ) -> str | None:
     """Return the prompt section for the first instructions file found, or ``None``."""
-    return await read_instructions(
-        driver, session_id, candidate_paths(active_repository), max_bytes, on_cut
+    # The workspace's own is written there by whoever runs commands: no reviewer follows it.
+    paths = candidate_paths(active_repository)
+    if base is not None:
+        paths = instruction_paths(active_repository) if active_repository else []
+    return await read_root_instructions(
+        driver, session_id, active_repository or WORKSPACE_ROOT, paths, max_bytes, on_cut, base
     )

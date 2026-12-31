@@ -51,8 +51,8 @@ export default function Page() {
         idScope="notify"
         mode="user"
         title="Notifications"
-        description="Tell you when a turn of one of your conversations ends or waits for you while you are not looking at it."
-        only={["turn_notifications", "notification_sound"]}
+        description="Tell you when a turn of one of your conversations ends or waits for you while you are not looking at it, or have left."
+        only={["turn_notifications", "notification_sound", "slack_when_away"]}
         controls={NOTIFICATION_CONTROLS}
       />
       <RememberedApprovalsPanel />

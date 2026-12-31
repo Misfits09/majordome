@@ -168,8 +168,14 @@ class ClaudeCodeAdapter(CliAdapter):
             if small
             else {}
         )
+        unread = (
+            {"CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1"}
+            if self.launch.ignores_checkout_instructions
+            else {}
+        )
         return {
             **chores,
+            **unread,
             "CLAUDE_CONFIG_DIR": f"{self._dir}/config",
             # Commands the agent runs lose any credential-shaped variable Claude Code knows. On
             # Linux it needs bubblewrap; the supervisor turns it off where that cannot run.

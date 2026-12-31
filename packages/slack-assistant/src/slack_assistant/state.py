@@ -143,6 +143,22 @@ class SlackAssistantState:
     def _bind_tenant(self, org_id: str) -> None:
         raise NotImplementedError
 
+    # Implemented by the direct requests mixin.
+    async def _may_answer_directly(
+        self, gate_id: str, session_id: str, slack_user: str, team_id: str
+    ) -> bool | None:
+        raise NotImplementedError
+
+    async def _answer_directly(
+        self,
+        session_id: str,
+        question_id: str,
+        options: list[str],
+        custom_text: str | None,
+        body: dict[str, Any],
+    ) -> bool | None:
+        raise NotImplementedError
+
     async def _workspace_org(self, team_id: str) -> str:
         raise NotImplementedError
 

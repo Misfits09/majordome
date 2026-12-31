@@ -724,7 +724,7 @@ async def git_open_pr(
             f"{describe_publication(result)}\nDo not publish it again or on another branch: once "
             "the cause is settled, git_open_pr opens it from what is online."
         )
-    head = f"Pull request opened: {opened.url}"
+    head = f"{PULL_REQUEST_CREATED}{opened.url}"
     if not opened.created:
         head = (
             f"Pull request opened earlier: {opened.url} (this branch already had it; its title and "
@@ -766,6 +766,8 @@ async def _branch_is_the_base(
     )
 
 
+# How the result begins when the pull request is new, not one the branch already had.
+PULL_REQUEST_CREATED = "Pull request opened: "
 _PULL_REQUEST_URL = re.compile(r"https://[^/\s]+/([\w.-]+/[\w.-]+)/pull/(\d+)")
 # A GitLab merge request: its project may sit in nested groups.
 _MERGE_REQUEST_URL = re.compile(r"https://[^/\s]+/([\w.-]+(?:/[\w.-]+)+)/-/merge_requests/(\d+)")

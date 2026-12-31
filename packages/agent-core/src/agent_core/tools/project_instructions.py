@@ -7,8 +7,9 @@ import posixpath
 from collections.abc import Callable, Sequence
 
 from agent_core.context import current_execution_ctx
+from agent_core.tools.base_branch import read_from_base, review_note
 from agent_core.tools.clamp import MAX_LINE_CHARS
-from specifications.interfaces.agent import AgentEvent
+from specifications.interfaces.agent import AgentEvent, ReviewBase
 from specifications.interfaces.sandbox import SandboxDriverProtocol
 
 logger = logging.getLogger(__name__)
@@ -76,15 +77,21 @@ async def read_instructions(
     paths: Sequence[str],
     max_bytes: int = MAX_INSTRUCTION_BYTES,
     on_cut: Callable[[str, int, int], None] | None = None,
+    base: ReviewBase | None = None,
 ) -> str | None:
     """The prompt section for the first non-empty instructions file in ``paths``, or ``None``.
-    ``on_cut`` is told (path, size, limit) when the file does not fit in ``max_bytes``.
+    ``on_cut`` is told (path, size, limit) when the file does not fit in ``max_bytes``. In a
+    review (``base``) the files are the base branch's.
 
     Best effort: an unreadable workspace must never fail the turn.
     """
     for path in paths:
         try:
-            content = await driver.read_file(session_id, path)
+            content = (
+                await driver.read_file(session_id, path)
+                if base is None
+                else await read_from_base(driver, session_id, path, base) or ""
+            )
         except FileNotFoundError:
             continue
         except Exception as err:
@@ -103,3 +110,19 @@ async def read_instructions(
             f"{clamped}"
         )
     return None
+
+
+async def read_root_instructions(
+    driver: SandboxDriverProtocol,
+    session_id: str,
+    folder: str,
+    paths: Sequence[str],
+    max_bytes: int,
+    on_cut: Callable[[str, int, int], None] | None = None,
+    base: ReviewBase | None = None,
+) -> str | None:
+    """``read_instructions`` for a whole repository: a reviewer is also told which of its
+    instruction files the pull request changes, whether or not the base branch has any."""
+    text = await read_instructions(driver, session_id, paths, max_bytes, on_cut, base)
+    note = review_note(base, folder) if base is not None else ""
+    return f"{text or ''}{note}" or None

@@ -20,6 +20,7 @@ from api.auth.identity import (
 from api.auth.roles import with_live_roles
 from api.db.session import current_tenant_org_id
 from api.services.metrics import websocket_connection_closed, websocket_connection_opened
+from api.services.open_pages import keep_page_open
 from api.services.teams import bind_caller_teams
 from api.sockets.live_access import (
     ACCESS_CHECK_SECONDS,
@@ -76,7 +77,14 @@ class SidebarSocket:
             channel = organization_channel(self._org_id)
             await self._event_bus.attach(channel)
             queue, close_queue = self._event_bus.open_queue(channel)
-            tasks = [asyncio.create_task(work) for work in (self._relay(queue), self._guard())]
+            tasks = [
+                asyncio.create_task(work)
+                for work in (
+                    self._relay(queue),
+                    self._guard(),
+                    keep_page_open(self._db, self._caller),
+                )
+            ]
             try:
                 await self._ws.send_json({"type": "ready"})
                 await self._receive_frames()

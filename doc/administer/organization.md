@@ -120,6 +120,15 @@ When a limit stops a turn, the conversation shows which limit, how much was spen
 
 Below the limits, **this month's spend** groups the organization's spend by agent, credential, member or model (calls from before attribution existed are grouped as *unattributed*; the grouping by member and by credential is shown to owners and administrators only), and **turn and task limits** bound one turn's cost and automatic continuations.
 
+### Pull request results
+
+Under the spend, **Pull request results** says what the money produced: the pull requests the agent opened (in a conversation or a mission, or from the **Git** tab), how many were merged or closed without merging, the usual time to merge and the cost of a merged one, by mission, agent and team, over 30 days, 90 days or 12 months. **CSV** downloads one line for each pull request.
+
+* **Where the ends come from.** Your forge's webhooks report them ([GitHub](/administer/github), [GitLab and Bitbucket](/administer/forges)). Without webhooks a pull request stays *still open* until someone looks at its branch in the **Git** tab.
+* **What it costs.** The cost of a pull request is what its conversation cost, shared evenly when the conversation opened several. Conversations and mission runs that opened none are only in the spend above.
+* **From when.** Pull requests are counted from the upgrade to the version that added this. What came before is unknown, and the page says since when it knows.
+* **Whose.** Only organization administrators see it, and nobody is listed by name: members' own missions and agents are counted together, with the deleted ones.
+
 ## Agents
 
 **Settings → Agents** lists every agent you can use, grouped by owner (yours, each team's, the organization's), and the organization's agents and the **subagent roles** they delegate to, in one editor: identity and prompt, model and credentials, tools and knowledge, sandbox type, access (organization agents) and limits. **Export** saves an agent as `.majordome/agents/<id>.md` (front matter and the prompt, never credentials); **Import** reads one back.

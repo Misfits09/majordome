@@ -15,9 +15,11 @@ import re
 import shlex
 from typing import Any
 
+from agent_core.tools.base_branch import list_from_base, read_from_base
 from agent_core.tools.project_instructions import clamp_instructions
 from sandbox_driver.exceptions import SandboxFilesystemError
 
+from specifications.interfaces.agent import ReviewBase
 from specifications.interfaces.sandbox import SandboxDriverProtocol
 from specifications.interfaces.session import SessionRecord
 
@@ -50,10 +52,21 @@ def _first_line(text: str) -> str:
     return next((line.strip("# ").strip() for line in body.splitlines() if line.strip()), "")
 
 
-async def discover(
-    driver: SandboxDriverProtocol, session_id: str, folder: str
-) -> dict[str, dict[str, str]]:
-    """``{name: {path, description}}`` of the repository's skills (``.majordome`` wins a clash)."""
+async def _skill_paths(
+    driver: SandboxDriverProtocol, session_id: str, folder: str, base: ReviewBase | None
+) -> list[str]:
+    if base is not None:
+        return [
+            path
+            for directory in SKILL_DIRECTORIES
+            for path in await list_from_base(
+                driver,
+                session_id,
+                posixpath.join(folder, directory),
+                base,
+                f"^[^/]+/{re.escape(SKILL_FILE)}$",
+            )
+        ]
     directories = " ".join(shlex.quote(posixpath.join(folder, d)) for d in SKILL_DIRECTORIES)
     command = (
         f'for d in {directories}; do [ -d "$d" ] && '
@@ -61,14 +74,22 @@ async def discover(
         f"| head -n {MAX_SKILLS * 2}"
     )
     listed = await driver.exec_command(session_id, command, timeout_seconds=LIST_TIMEOUT_SECONDS)
+    return (listed.stdout or "").splitlines()
+
+
+async def discover(
+    driver: SandboxDriverProtocol, session_id: str, folder: str, base: ReviewBase | None = None
+) -> dict[str, dict[str, str]]:
+    """``{name: {path, description}}`` of the repository's skills (``.majordome`` wins a clash);
+    in a review (``base``), those of the base branch."""
     found: dict[str, dict[str, str]] = {}
-    for path in (listed.stdout or "").splitlines():
+    for path in await _skill_paths(driver, session_id, folder, base):
         path = path.strip()
         name = posixpath.basename(posixpath.dirname(path))
         if not path or not _NAME.match(name) or name in found or len(found) >= MAX_SKILLS:
             continue
         try:
-            text = await _read(driver, session_id, path)
+            text = await _read(driver, session_id, path, base)
         except SkillUnreadableError:
             text = ""  # listed without a description; reading it later says what failed
         meta = _frontmatter(text)
@@ -85,8 +106,12 @@ class SkillUnreadableError(Exception):
     """The repository's skill is there, or may be, and the sandbox could not give it."""
 
 
-async def _read(driver: SandboxDriverProtocol, session_id: str, path: str) -> str:
+async def _read(
+    driver: SandboxDriverProtocol, session_id: str, path: str, base: ReviewBase | None = None
+) -> str:
     """The file, or "" when the repository no longer has it."""
+    if base is not None:
+        return await read_from_base(driver, session_id, path, base) or ""
     try:
         return await driver.read_file(session_id, path)
     except (FileNotFoundError, SandboxFilesystemError):
@@ -128,7 +153,10 @@ def is_known(record: SessionRecord | None, name: str) -> bool:
 
 
 async def read_skill(
-    driver: SandboxDriverProtocol | None, record: SessionRecord | None, name: str
+    driver: SandboxDriverProtocol | None,
+    record: SessionRecord | None,
+    name: str,
+    base: ReviewBase | None = None,
 ) -> str | None:
     """A repository skill's instructions, read now and clamped; None when it is not one."""
     metadata = record.metadata if record is not None and isinstance(record.metadata, dict) else {}
@@ -136,5 +164,5 @@ async def read_skill(
     if driver is None or record is None or not isinstance(entry, dict):
         return None
     path = str(entry.get("path") or "")
-    text = await _read(driver, record.session_id, path)
+    text = await _read(driver, record.session_id, path, base)
     return clamp_instructions(_FRONTMATTER.sub("", text, count=1), path) if text.strip() else None

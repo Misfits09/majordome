@@ -172,6 +172,15 @@ def test_codex_does_not_search_the_web_for_an_agent_that_may_not(denied: tuple[s
     assert (config.get("web_search") == "disabled") == bool(denied)
 
 
+@pytest.mark.parametrize("reviews", [False, True])
+def test_codex_reads_no_rules_of_the_checkout_in_a_review(reviews: bool) -> None:
+    fields = {"kind": "codex", "ignores_checkout_instructions": reviews}
+    files = CodexAdapter(launch(**fields), RecordingSink()).config_files(["/x", "mcp"])
+    config = tomllib.loads(files[0].content)
+    assert config.get("project_doc_max_bytes") == (0 if reviews else None)
+    assert files[1].content == "PERSONA"
+
+
 async def test_the_agents_restrictions_and_effort_reach_codex() -> None:
     sink = RecordingSink()
     adapter = await _ready(

@@ -293,7 +293,7 @@ async def _repository_roles(driver: SandboxDriverProtocol, session_id: str, fold
     if ctx is None:
         return ""
     try:
-        roles = await load_repository_roles(driver, session_id, folder)
+        roles = await load_repository_roles(driver, session_id, folder, ctx.policy.review_base)
     except Exception:
         logger.warning("Could not read the subagent roles of %s", folder, exc_info=True)
         return ""

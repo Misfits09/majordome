@@ -731,6 +731,11 @@ async def _project_instructions(ctx: TurnContext) -> str | None:
     repository = active_repository_of(session)
     metadata = session.metadata if isinstance(session.metadata, dict) else {}
     remembered = metadata.get(PROJECT_INSTRUCTIONS_KEY) or {}
+    base = ctx.binding.policy.review_base
+    source = "base" if base is not None else ""
+    if remembered.get("source", "") != source:
+        # Kept by a version that read a review's instructions from the change itself.
+        remembered = {"repository": repository} if remembered else {}
     if req.driver is None or session.sandbox_status != SandboxStatus.RUNNING:
         same = remembered.get("repository") == repository
         return str(remembered.get("text") or "") if same else None
@@ -742,10 +747,16 @@ async def _project_instructions(ctx: TurnContext) -> str | None:
             repository,
             ctx.binding.policy.instructions_max_bytes,
             lambda path, size, limit: cut.append((path, size, limit)),
+            base,
         )
         or ""
     )
-    if remembered != {"repository": repository, "text": text}:
+    if base is not None and base.unreadable:
+        # The forge did not answer: what an earlier turn of this review was given still holds.
+        same = remembered.get("repository") == repository
+        return str(remembered.get("text") or "") if same else None
+    kept = {"repository": repository, "text": text, **({"source": source} if source else {})}
+    if remembered != kept:
         # Said once for each version of the file, not at every turn.
         for path, size, limit in cut:
             await req.event_bus.publish(
@@ -760,7 +771,7 @@ async def _project_instructions(ctx: TurnContext) -> str | None:
             known = record.metadata if isinstance(record.metadata, dict) else {}
             record.metadata = {
                 **known,
-                PROJECT_INSTRUCTIONS_KEY: {"repository": repository, "text": text},
+                PROJECT_INSTRUCTIONS_KEY: kept,
             }
 
         await req.store.mutate_session(session.session_id, session.tenant_org_id, remember)

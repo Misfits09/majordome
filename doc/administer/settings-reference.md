@@ -221,3 +221,4 @@ Every setting declares who decides it (**Policy**), its type, its default and th
 | `suggest_next_questions` | Org default, member override | bool | `True` | Suggest a probable next prompt after each turn. |
 | `turn_notifications` | Member | bool | `False` | Show a browser notification when a turn of one of your conversations ends, or waits for an approval or an answer, while you are not looking at it. The browser asks for permission when you switch this on. |
 | `notification_sound` | Member | bool | `False` | Play a short sound when a turn of one of your conversations ends, or waits for an approval or an answer, while you are not looking at it. |
+| `slack_when_away` | Member | bool | `True` | When a turn waits a minute for your approval or answer and you have no page open, send it to your linked Slack account as a direct message you can answer there. Nothing is sent when no Slack account is linked. |

@@ -648,6 +648,14 @@ def _pull_request_event(payload: dict[str, Any]) -> RepoEvent | None:
             before_sha=str(payload.get("before") or ""),
             trusted=True,
         )
+    if payload.get("action") == "reopened":
+        return _repo_event(
+            payload,
+            kind="pull_request.reopened",
+            summary=f"Pull request #{pr.get('number')} was opened again.",
+            pr_numbers=(int(pr.get("number", 0)),),
+            trusted=True,
+        )
     if payload.get("action") != "closed":
         return None
     merged = bool(pr.get("merged"))

@@ -32,7 +32,7 @@ of the mission's own the platform runs in the run's sandbox on the pull request'
 agent's first step, whatever the agent concludes.
 
 An **outbound webhook** is an organization's URL that receives signed reports of turn and pull
-request outcomes (``OUTBOUND_EVENTS``), whatever started them.
+request outcomes, and of turns that wait for a person (``OUTBOUND_EVENTS``), whatever started them.
 """
 
 from __future__ import annotations
@@ -121,6 +121,7 @@ OUTBOUND_EVENTS: tuple[str, ...] = (
     "turn.completed",
     "turn.failed",
     "turn.cancelled",
+    "turn.needs_input",
     "pr.opened",
     "budget.blocked",
 )

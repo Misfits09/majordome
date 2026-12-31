@@ -11,7 +11,7 @@ from typing import Any
 from agent_core.context import ExecutionContext
 from agent_core.subagent_roles import EDIT_OR_COMMAND_TOOLS
 from agent_core.subagent_scope import OwnTree, SubagentFrame
-from agent_core.tools.project_instructions import instruction_paths, read_instructions
+from agent_core.tools.project_instructions import instruction_paths, read_root_instructions
 from specifications.interfaces.agent import (
     FINDING_SEVERITIES,
     ApprovalDetails,
@@ -179,11 +179,13 @@ async def inherited_sections(
     sections: list[str] = []
     inherit = set(config.inherit)
     if "agents_md" in inherit and driver is not None and parent.active_repository:
-        if text := await read_instructions(
+        if text := await read_root_instructions(
             driver,
             session_id,
+            parent.active_repository,
             instruction_paths(parent.active_repository),
             parent.policy.instructions_max_bytes,
+            base=parent.policy.review_base,
         ):
             sections.append(text.strip())
     if "memory" in inherit and parent.callbacks.subagent_memories is not None:

@@ -1172,6 +1172,21 @@ class TurnMark:
 REPOSITORY_INSTRUCTION_BYTES = 32_768
 
 
+@dataclass
+class ReviewBase:
+    """The turn reviews a pull request: what its repositories say to agents is read from the
+    branch it goes into (``agent_core.tools.base_branch``), never from the change."""
+
+    # Empty when the event did not name it: the repository's default branch.
+    branch: str = ""
+    head: str = ""
+    # Found once a turn, by repository folder: the branch's commit, and the instruction files the
+    # change touches. ``unreadable``: one could not be known, so earlier ones stand.
+    commits: dict[str, str] = field(default_factory=dict)
+    changed: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    unreadable: bool = False
+
+
 @dataclass(frozen=True)
 class TurnPolicy:
     """Organization/agent policy applied to one turn (carried on the execution context)."""
@@ -1205,6 +1220,8 @@ class TurnPolicy:
     others_spoke: bool = False
     # How much of a repository's instructions file the agent is given.
     instructions_max_bytes: int = REPOSITORY_INSTRUCTION_BYTES
+    # ``None``: not a review, a repository's instructions are those of its checkout.
+    review_base: ReviewBase | None = None
     # ``general.plan_critic``: a ``reviewer`` subagent reads a plan before the person decides.
     plan_critic: bool = False
     # Tools that raise a human gate on every call whatever the permission mode, and that no

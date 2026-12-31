@@ -286,7 +286,7 @@ jobs:
   # ---- frontend -----------------------------------------------------------------------------
 
   frontend-static:
-    name: Frontend lint, types & build
+    name: Frontend lint, types, unit tests & build
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -294,6 +294,7 @@ jobs:
       - uses: ./.github/actions/setup-frontend
       - run: pnpm --filter web lint
       - run: pnpm --filter web type-check
+      - run: pnpm --filter web test
       - name: Cache the Next.js build cache
         uses: actions/cache@v6
         with:

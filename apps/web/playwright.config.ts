@@ -1,5 +1,5 @@
 import { defineConfig, devices } from "@playwright/test";
-import { API_PORT, SERVICES_PORT, SERVICES_URL, WEB_PORT, WEB_URL } from "./e2e/support/env";
+import { API_PORT, MCP_RUNNER_PORT, MCP_RUNNER_URL, SERVICES_PORT, SERVICES_URL, WEB_PORT, WEB_URL } from "./e2e/support/env";
 
 // The development server compiles a page when it is first opened. On a CI machine that outlasted
 // what a test waits for, each time on another test: there, the suite runs on the production build,
@@ -77,7 +77,7 @@ export default defineConfig({
             // Password accounts are kept in PostgreSQL only.
             LOCAL_AUTH_ENABLED: process.env.E2E_DATABASE_URL ? "true" : "",
             // The MCP runner started below: command (stdio) servers are exercised for real.
-            MCP_RUNNER_URL: "http://127.0.0.1:8100",
+            MCP_RUNNER_URL,
             MCP_RUNNER_TOKEN: "e2e-runner-token-0123456789",
             // The forges and chat platforms, faked by the server above.
             GITLAB_URL: SERVICES_URL,
@@ -92,14 +92,15 @@ export default defineConfig({
         },
         {
           command: "uv run python -m mcp_runner",
-          url: "http://127.0.0.1:8100/health",
+          url: `${MCP_RUNNER_URL}/health`,
           reuseExistingServer: false,
           timeout: 60000,
           cwd: "../..",
           env: {
             MCP_RUNNER_TOKEN: "e2e-runner-token-0123456789",
-            MCP_RUNNER_CACHE_DIR: "/tmp/majordome-e2e-mcp-volume",
-            MCP_RUNNER_WORK_DIR: "/tmp/majordome-e2e-mcp-work",
+            MCP_RUNNER_LISTEN_PORT: String(MCP_RUNNER_PORT),
+            MCP_RUNNER_CACHE_DIR: `/tmp/majordome-e2e-mcp-volume-${MCP_RUNNER_PORT}`,
+            MCP_RUNNER_WORK_DIR: `/tmp/majordome-e2e-mcp-work-${MCP_RUNNER_PORT}`,
           },
         },
         {

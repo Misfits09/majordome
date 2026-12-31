@@ -59,6 +59,14 @@ class OrganizationModel(Base):
     settings: Mapped[dict[str, Any]] = mapped_column(
         JSON().with_variant(JSONB, "postgresql"), default=dict
     )
+    # From when the pull requests the agent opens are recorded: the upgrade that brought it, or
+    # the organization's creation.
+    results_since: Mapped[int] = mapped_column(
+        BigInteger,
+        server_default=text("floor(extract(epoch from now()))::bigint"),
+        nullable=False,
+        deferred=True,
+    )
 
     users: Mapped[list["UserModel"]] = relationship(
         back_populates="organization", cascade="all, delete-orphan"
@@ -2699,6 +2707,81 @@ class OutboundDeliveryModel(Base):
     created_at: Mapped[int] = mapped_column(
         BigInteger, default=lambda: int(time.time()), nullable=False
     )
+
+
+class OpenPageModel(Base):
+    """When a page of a person's was last connected, to any replica (``services/open_pages.py``).
+    RLS-protected."""
+
+    __tablename__ = "open_pages"
+
+    org_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("organizations.id", ondelete="CASCADE"), primary_key=True
+    )
+    user_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    seen_at: Mapped[int] = mapped_column(BigInteger, nullable=False, index=True)
+
+
+class InputRequestModel(Base):
+    """An approval or a question that waits for a person, and the direct message that carries it
+    to them (``services/input_requests.py``). Deleted with the wait. RLS-protected."""
+
+    __tablename__ = "input_requests"
+    __table_args__ = (Index("ix_input_requests_state", "state", "opened_at"),)
+
+    org_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("organizations.id", ondelete="CASCADE"), primary_key=True
+    )
+    # Not a foreign key: a deleted session's message must still be closed.
+    session_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    gate_id: Mapped[str] = mapped_column(String(255), primary_key=True)
+    user_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    title: Mapped[str] = mapped_column(String(300), nullable=False, default="", server_default="")
+    # waiting, sent (``channel`` and ``message_ts`` name the message), or skipped.
+    state: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="waiting", server_default="waiting"
+    )
+    # approved, rejected or answered, once it is.
+    outcome: Mapped[str] = mapped_column(String(16), nullable=False, default="", server_default="")
+    opened_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    # The replica that set it last posts or closes the message.
+    tried_at: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0, server_default="0")
+    channel: Mapped[str] = mapped_column(String(64), nullable=False, default="", server_default="")
+    message_ts: Mapped[str] = mapped_column(
+        String(64), nullable=False, default="", server_default=""
+    )
+
+
+class OpenedPullRequestModel(Base):
+    """A pull request the agent opened, for whom, and how it ended
+    (``services/pull_request_results.py``). It outlives its session, mission and agent.
+    RLS-protected."""
+
+    __tablename__ = "opened_pull_requests"
+    __table_args__ = (
+        UniqueConstraint("org_id", "forge", "repository", "number", name="uq_opened_pull_requests"),
+        Index("ix_opened_pull_requests_opened", "org_id", "opened_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    org_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False
+    )
+    forge: Mapped[str] = mapped_column(String(16), nullable=False)
+    repository: Mapped[str] = mapped_column(String(255), nullable=False)
+    number: Mapped[int] = mapped_column(Integer, nullable=False)
+    url: Mapped[str] = mapped_column(Text, nullable=False)
+    session_id: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    mission_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    agent_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    team_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # open, merged or closed.
+    state: Mapped[str] = mapped_column(
+        String(16), nullable=False, default="open", server_default="open"
+    )
+    opened_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    closed_at: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
 
 
 class CodeEmbeddingModel(Base):

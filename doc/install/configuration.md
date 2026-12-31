@@ -170,8 +170,8 @@ Read by the `frontend` container, not by the API. There is no switch that turns 
 | `K8S_FS_GROUP_CHANGE_POLICY` | string | `OnRootMismatch` | When Kubernetes gives the sandbox group its rights on a workspace volume (Helm `sandbox.fsGroupChangePolicy`). `OnRootMismatch`: once, on a new volume, so files keep the modes the agent gave them and large workspaces start faster. `Always`: at each new pod, as versions before did; use it when workspaces written by a root image must open under a non-root one. |
 | `K8S_SANDBOX_RUNTIME_CLASS` | string | `None` | RuntimeClass for sandbox pods (e.g. `gvisor`, `kata-qemu`). |
 | `K8S_SANDBOX_PROFILES` | JSON | *(empty)* | Placement profiles organization administrators may choose per sandbox type: an object of name → `{description, nodeSelector, tolerations, runtimeClassName, priorityClassName, labels, annotations, storageClassName, resources: {requests, limits}}` (Helm `sandbox.profiles`). An invalid definition is logged and offers no profile. |
-| `K8S_WARMED_POOL_SIZE` | int | `0` | Number of pre-warmed idle Pods to maintain in the sandbox namespace for instant turn startup. |
-| `K8S_WARMED_IMAGE` | string | Same as default | Container image used for pre-warmed pool pods. |
+| `K8S_WARMED_POOL_SIZE` | int | `0` | Idle Pods kept running in the sandbox namespace so that their nodes already hold the sandbox image. A session does not take one over: it still creates its own Pod, preferably on such a node, and saves the image download. |
+| `K8S_WARMED_IMAGE` | string | Same as default | Image those Pods run, so the one their nodes keep. |
 | `K8S_IMAGE_PULL_SECRETS` | string | `None` | Comma-delimited list of Kubernetes Secret names for pulling sandbox images from private container registries. |
 | `MAJORDOME_PLATFORM_NAMESPACE` | string | `None` | Namespace of the API pods. With the two below, every restricted sandbox's NetworkPolicy allows the API's git gateway (and nothing else of the platform). Set by the Helm chart. |
 | `MAJORDOME_PLATFORM_POD_LABELS` | string | `None` | `key=value,key=value` labels selecting the API pods. |
@@ -204,6 +204,7 @@ Command (stdio) MCP servers run in their own pod or container, the `mcp-runner` 
 | `MCP_RUNNERS` | JSON | *(empty)* | API: the runners of further organizations, `{"<org id>": {"url": "...", "token": "..."}}`, each with its own token. |
 | `MCP_RUNNER_CACHE_DIR` | path | `/cache` | Runner: each organization's package caches (npm, uv), installed server programs and lasting server data. Mount a volume here. |
 | `MCP_RUNNER_WORK_DIR` | path | `/tmp/mcp-work` | Runner: per-organization scratch directories. |
+| `MCP_RUNNER_LISTEN_PORT` | int | `8100` | Runner: the port it listens on, for a runner started by hand. The images and the chart expect the default. |
 | `MCP_RUNNER_MAX_PROCESSES` | int | `32` | Runner: servers running at once. |
 | `MCP_RUNNER_MAX_PROCESSES_PER_ORG` | int | `8` | Runner: servers one organization may run at once. |
 | `MCP_RUNNER_MAX_LIFETIME_SECONDS` | int | `1800` | Runner: a server is stopped after this long. |

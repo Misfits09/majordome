@@ -325,6 +325,12 @@ async def _team_agents_granted_to(
     ]
 
 
+async def shared_agents(db_mgr: Any, org_id: str) -> dict[str, str]:
+    """The names of the agents that are nobody's own: built-in, the organization's, its teams'."""
+    everyone = Viewer(user_id="", is_org_admin=True)
+    return {p.id: p.name for p in await _listed_personas(db_mgr, org_id, everyone)}
+
+
 async def _listed_personas(db_mgr: Any, org_id: str, viewer: Viewer) -> list[AgentPersonaModel]:
     custom: list[AgentPersonaModel]
     if db_mgr is not None:

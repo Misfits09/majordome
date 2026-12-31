@@ -18,7 +18,8 @@ from api.services.agent_access import AgentAccessDenied
 from api.services.audit import AuditService
 from api.services.github_read_access import github_read_access
 from api.services.github_watches import record_publication
-from api.services.personas import get_persona
+from api.services.personas import agent_owner, get_persona
+from api.services.pull_request_results import note_state, record_opened
 from api.services.session_git import (
     PullView,
     SessionGit,
@@ -32,6 +33,7 @@ from api.services.session_support import active_repository_of
 from api.turns.events import published_result
 from specifications.interfaces.events import EventType, SessionEvent
 from specifications.interfaces.git_host import FORGE_LABELS, ForgeError
+from specifications.interfaces.session import SessionRecord
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/v1", tags=["Sessions & Telemetry"])
@@ -145,6 +147,11 @@ async def get_session_git(session_id: str, request: Request) -> SessionGitView:
             pull = await _pull_request(request, caller, resolved, forge, repository, state.branch)
         except (GithubError, ForgeError, KeyError, TypeError) as err:
             error = str(err)[:300]
+    if pull is not None and pull.state in ("merged", "closed"):
+        # Heard here first where the forge sends no webhook.
+        db_mgr = getattr(request.app.state, "db_manager", None)
+        org = caller.record.tenant_org_id
+        await note_state(db_mgr, org, forge, repository, pull.number, pull.state)
     return SessionGitView(
         **{k: v for k, v in asdict(state).items() if k != "commits"},
         commits=[CommitItem(**asdict(c)) for c in state.commits],
@@ -202,8 +209,22 @@ async def _act(
     summary = await _run(action, payload, driver, engine, session_id, folder, resolved, published)
     ok = not summary.startswith(("Error", "Nothing to commit"))
     url = git_tools.pull_request_url(summary)
+    if summary.startswith(git_tools.PULL_REQUEST_CREATED):
+        await _count_opened(getattr(state, "db_manager", None), caller.record, summary, url)
     await _record(request, caller, action, repository, summary, url, ok)
     return GitActionResult(action=action, ok=ok, summary=summary[:SUMMARY_CHARS], url=url)
+
+
+async def _count_opened(db_mgr: Any, record: SessionRecord, summary: str, url: str) -> None:
+    pull = git_tools.parse_pull_request_url(summary)
+    if pull is None:
+        return
+    org, agent_id = record.tenant_org_id, str(record.metadata.get("agent_id") or "") or None
+    owner = await agent_owner(db_mgr, org, agent_id)
+    await record_opened(
+        db_mgr, org, record.session_id, record.metadata, pull, url,
+        agent_id=agent_id, team_id=owner.team_id if owner is not None else None,
+    )  # fmt: skip
 
 
 async def _run(

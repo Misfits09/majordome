@@ -67,6 +67,7 @@ from api.routers.proposals import router as proposals_router
 from api.routers.provider_oauth import router as provider_oauth_router
 from api.routers.remote_images import router as remote_images_router
 from api.routers.repository_setups import router as repository_setups_router
+from api.routers.results import router as results_router
 from api.routers.rewind import router as rewind_router
 from api.routers.sandboxes import router as sandboxes_router
 from api.routers.scim import router as scim_router
@@ -362,6 +363,7 @@ for _router in (
     session_crud_router,
     settings_api_router,
     usage_router,
+    results_router,
     slack_status_router,
     # Before credentials_router: its /user/credentials/{credential_id} would capture
     # /user/credentials/github.

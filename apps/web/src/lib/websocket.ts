@@ -288,6 +288,8 @@ export class MissionWebSocket {
   private isFillingGap = false;
   /** This connection gave its snapshot: nothing older may replace the transcript any more. */
   private isSynced = false;
+  /** That snapshot was of a session where nothing had happened yet: its first event is number 1. */
+  private startsAtZero = false;
   private readonly outbox: Outbox;
   /** Messages this connection carried already, and those a request is carrying now. */
   private readonly sentHere = new Set<string>();
@@ -334,6 +336,7 @@ export class MissionWebSocket {
     if (useMissionStore.getState().liveRefusal !== "signed_out") useMissionStore.getState().setLiveRefusal(null);
     this.sentHere.clear();
     this.isSynced = false;
+    this.startsAtZero = false;
 
     try {
       this.ws = new WebSocket(this.url);
@@ -537,7 +540,7 @@ export class MissionWebSocket {
     }
     // Sequence numbers are contiguous: a jump means events were lost on the way. Applying this
     // one would move the cursor past them for good.
-    const cursor = readCursor(this.sessionId);
+    const cursor = this.position();
     if (seq !== null && cursor !== null && seq > cursor + 1) {
       this.isFillingGap = true;
       this.requestMissedEvents();
@@ -558,6 +561,11 @@ export class MissionWebSocket {
     if (isFinal && useMissionStore.getState().readOnlyReason) this.reopen();
   }
 
+  /** The last event this tab applied, 0 before the first one, null when it cannot tell. */
+  private position(): number | null {
+    return readCursor(this.sessionId) ?? (this.startsAtZero ? 0 : null);
+  }
+
   /**
    * Asks for the events published while this tab was away. Sent on every open: the
    * server answers with a `replay` control frame, which is what turns a reconnect
@@ -566,7 +574,7 @@ export class MissionWebSocket {
   private requestMissedEvents(): void {
     const socket = this.ws;
     if (!socket || socket.readyState !== WebSocket.OPEN) return;
-    const cursor = readCursor(this.sessionId);
+    const cursor = this.position();
     this.resumeRequestedSeq = cursor;
     if (cursor === null) return;
     try {
@@ -650,6 +658,7 @@ export class MissionWebSocket {
       store.setSession(frame.session);
     }
     this.isSynced = true;
+    this.startsAtZero = frame.last_seq === 0;
     store.setReadOnlyReason(frame.read_only ?? null);
     store.setGoal(goalFrom(frame.goal));
     if (frame.running_turn?.status === "interrupted") {
@@ -1216,6 +1225,11 @@ export class MissionWebSocket {
               ? (timestampMs < 1e11 ? timestampMs : Math.floor(timestampMs / 1000))
               : undefined;
         if (toolId) store.clearToolOutput(toolId);
+        if (toolId && !store.flightLog.some((entry) => entry.toolCall?.id === toolId)) {
+          // This tab connected while the call ran, and its start was no longer kept (a long output).
+          this.showRecordedStep({ ...payload, id: toolId, name: toolName, status: payload.status ?? "success", created_at: toolCreatedAt });
+          break;
+        }
         store.updateToolCall(toolId || toolName || "", {
           id: toolId,
           status: payload.status === "error" ? "error" : "success",

@@ -3366,6 +3366,31 @@ Find the messages of a session's whole history that contain ``q`` (case-insensit
 
 ## Sessions & Telemetry
 
+### `GET /v1/admin/results`
+
+The pull requests the agent opened (administrators): how many were merged, and what they
+cost, by mission, agent and team.
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| days | query | no | integer |
+
+**Responses:** `200`
+
+### `GET /v1/admin/results/pull-requests.csv`
+
+The same pull requests as a CSV file, one line each (administrators).
+
+**Parameters**
+
+| Name | In | Required | Type |
+| :--- | :--- | :--- | :--- |
+| days | query | no | integer |
+
+**Responses:** `200`
+
 ### `GET /v1/admin/settings/{domain}`
 
 The organization's values, locks and where each value comes from (admin only).
