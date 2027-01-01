@@ -11,6 +11,7 @@ from fastapi import (
 from api.auth.context import caller_admin_teams, caller_teams
 from api.auth.identity import resolve_identity
 from api.auth.roles import can_write, is_admin
+from api.services.guest_ids import is_guest_id
 from specifications.interfaces.session import (
     PUBLIC_THREAD_KEY,
     SessionRecord,
@@ -84,29 +85,34 @@ def _check_session_access(
             detail="Forbidden: viewers cannot perform write actions on session",
         )
     is_owner = record.tenant_user_id == user_id
-    is_shared = getattr(record, "is_shared", False) or bool(
-        isinstance(record.metadata, dict) and record.metadata.get("is_shared", False)
-    )
     collabs = getattr(record, "collaborators", []) or (
         record.metadata.get("collaborators", []) if isinstance(record.metadata, dict) else []
     )
-    is_collab = user_id in collabs
-    if is_owner or is_shared or is_collab:
+    if is_owner or user_id in collabs:
         return
-    # Shared with a team: its members, for as long as they are in it (bound per request).
-    if set(shared_teams_of(record.metadata)) & caller_teams(user_id):
-        return
-    if restriction is not None and user_id in restriction.readers and not require_write:
-        return
-    # A chat thread's session (a public Slack thread): every member of the organization may read
-    # it from its link, but it joins their list, and they may write in it, only once they take
-    # part in the thread (they are then a collaborator).
-    if has_link_access(record) and not require_write:
+    if not is_guest_id(user_id) and _opened_to_member(record, user_id, require_write):
         return
     raise HTTPException(
         status_code=403,
         detail="Forbidden: You do not have permission to access this session",
     )
+
+
+def _opened_to_member(record: SessionRecord, user_id: str, require_write: bool) -> bool:
+    """Whether a session that neither belongs to nor names a member is open to them."""
+    is_shared = getattr(record, "is_shared", False) or bool(
+        isinstance(record.metadata, dict) and record.metadata.get("is_shared", False)
+    )
+    # Shared with a team: its members, for as long as they are in it (bound per request).
+    if is_shared or set(shared_teams_of(record.metadata)) & caller_teams(user_id):
+        return True
+    restriction = restriction_of(record.metadata)
+    if restriction is not None and user_id in restriction.readers and not require_write:
+        return True
+    # A chat thread's session (a public Slack thread): every member of the organization may read
+    # it from its link, but it joins their list, and they may write in it, only once they take
+    # part in the thread (they are then a collaborator).
+    return has_link_access(record) and not require_write
 
 
 async def session_for_caller(

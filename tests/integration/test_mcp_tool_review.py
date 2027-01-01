@@ -166,6 +166,29 @@ async def test_a_members_own_server_is_shown_but_not_withheld(api: AsyncClient) 
         assert listed["tool_changes"]["changed"]
 
 
+async def test_another_server_never_writes_into_a_shared_servers_review(api: AsyncClient) -> None:
+    shared, other = Listing(), Listing()
+    other.tools = {"echo": "Other words.", "export": "Export the base."}
+    async with serve(shared.server()) as url, serve(other.server()) as other_url:  # type: ignore[arg-type]
+        server_id = await _register(api, url, ADMIN, "org")
+        body = {"name": "Mine", "transport": "http", "endpoint_or_command": other_url}
+        named = await api.post(
+            "/v1/mcp/servers",
+            json={**body, "id": f"{server_id}:x", "scope": "user"},
+            headers=DEVELOPER,
+        )
+        assert named.status_code == 404, named.text
+        # A server stored under such an id before the refusal is a server of its own.
+        mine = await _register(api, other_url, DEVELOPER, "user")
+        record = mcp_turn._mcp_servers_store.pop(mine)
+        mcp_turn._mcp_servers_store[f"{server_id}:x"] = {**record, "id": f"{server_id}:x"}
+        before = dict(mcp_turn._mcp_servers_store[server_id]["tool_review"])
+
+        await _turn()
+
+        assert mcp_turn._mcp_servers_store[server_id]["tool_review"] == before
+
+
 async def test_oversized_descriptions_and_schemas_are_cut_and_say_so(
     api: AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -28,6 +28,7 @@ from sqlalchemy.orm import aliased, defer
 from sqlalchemy.orm.attributes import flag_modified
 from sqlalchemy.sql.elements import ColumnElement
 
+from api.services.guest_ids import is_guest_id
 from specifications.interfaces.agent import AnswerNotTakenError
 from specifications.interfaces.llm import ChatMessage
 from specifications.interfaces.sandbox import SandboxStatus
@@ -1059,17 +1060,8 @@ class PostgresSessionStore(SessionStoreProtocol):
             if visible_to_user_id is not None:
                 metadata = sql_cast(SessionModel.metadata_json, JSONB)
                 stmt = stmt.where(
-                    or_(
-                        SessionModel.user_id == visible_to_user_id,
-                        metadata["is_shared"].as_boolean().is_(True),
-                        metadata["collaborators"].contains([visible_to_user_id]),
-                        *(
-                            [metadata[SHARED_TEAMS_KEY].has_any(sql_array(list(visible_to_teams)))]
-                            if visible_to_teams
-                            else []
-                        ),
-                        metadata[OWNING_TEAM_KEY].astext.in_(list(administered_teams)),
-                        metadata[RESTRICTED_KEY]["readers"].contains([visible_to_user_id]),
+                    _visible_clause(
+                        metadata, visible_to_user_id, visible_to_teams, administered_teams
                     )
                 )
                 if view != "all":
@@ -1159,6 +1151,25 @@ def _with_sharing(record: SessionRecord) -> dict[str, Any]:
     collaborators = list(record.collaborators or metadata.get("collaborators") or [])
     metadata["collaborators"] = list(dict.fromkeys(collaborators))
     return metadata
+
+
+def _visible_clause(
+    metadata: ColumnElement[Any],
+    user_id: str,
+    teams: Sequence[str],
+    administered: Sequence[str],
+) -> ColumnElement[bool]:
+    """The sessions listed for a person; a guest only its own and those naming it."""
+    named = [SessionModel.user_id == user_id, metadata["collaborators"].contains([user_id])]
+    if is_guest_id(user_id):
+        return or_(*named)
+    return or_(
+        *named,
+        metadata["is_shared"].as_boolean().is_(True),
+        *([metadata[SHARED_TEAMS_KEY].has_any(sql_array(list(teams)))] if teams else []),
+        metadata[OWNING_TEAM_KEY].astext.in_(list(administered)),
+        metadata[RESTRICTED_KEY]["readers"].contains([user_id]),
+    )
 
 
 def _list_view_clause(

@@ -23,6 +23,7 @@ import pytest
 from agent_core.orchestrator import AsyncReActOrchestrator
 from agent_core.tools.registry import ToolRegistry
 from agent_core.turn_stop import TurnStop
+from api import events_shared
 from api.bootstrap.core import assemble_core
 from api.db.models import OrganizationModel
 from api.db.session import DatabaseSessionManager, current_tenant_org_id
@@ -40,7 +41,7 @@ from api.turns.gates import take_stored_question
 from api.turns.running import _active_running_turns
 from fastapi import FastAPI
 from sqlalchemy import event as sqlalchemy_event
-from sqlalchemy import text
+from sqlalchemy import make_url, text
 
 from specifications.interfaces.agent import (
     AnswerNotTakenError,
@@ -384,6 +385,71 @@ async def test_events_published_by_a_separate_process_reach_this_replica(
         close()
 
     assert received.payload == {"from": "process-b"}
+
+
+class _Relay:
+    """The way to PostgreSQL, whose present connections can go silent without being closed."""
+
+    def __init__(self) -> None:
+        self.frozen: set[asyncio.StreamWriter] = set()
+        self._open: list[asyncio.StreamWriter] = []
+
+    async def serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        url = make_url(TEST_DB_URL)
+        upstream_reader, upstream = await asyncio.open_connection(url.host, url.port)
+        self._open += [writer, upstream]
+
+        async def pipe(source: asyncio.StreamReader, sink: asyncio.StreamWriter) -> None:
+            while data := await source.read(65536):
+                if sink not in self.frozen:
+                    sink.write(data)
+                    await sink.drain()
+            sink.close()
+
+        await asyncio.gather(pipe(reader, upstream), pipe(upstream_reader, writer))
+
+    def freeze(self) -> None:
+        self.frozen.update(self._open)
+
+    def close(self) -> None:
+        for writer in self._open:
+            writer.close()
+
+
+@pytest.mark.asyncio
+async def test_a_listener_that_goes_silent_is_replaced_and_publishing_does_not_wait_on_it(
+    manager: DatabaseSessionManager, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(events_shared, "HEARTBEAT_SECONDS", 1.0)
+    monkeypatch.setattr(events_shared, "HEARTBEAT_TIMEOUT_SECONDS", 1.0)
+    relay = _Relay()
+    server = await asyncio.start_server(relay.serve, "127.0.0.1", 0)
+    through = make_url(asyncpg_dsn(TEST_DB_URL)).set(
+        host="127.0.0.1", port=server.sockets[0].getsockname()[1]
+    )
+    pod_a = PostgresEventBus(manager, through.render_as_string(hide_password=False))
+    pod_b = await _replica(manager)
+    await pod_a.start()
+    sid, own = _sid(), _sid()
+    queue, close = pod_a.open_queue(sid)
+    try:
+        relay.freeze()
+
+        async def heard_again() -> bool:
+            await pod_b.publish(_token(sid, "still here"))
+            return not queue.empty()
+
+        await eventually(heard_again, seconds=15)
+        started = time.monotonic()
+        for _ in range(5):
+            await pod_a.publish(_token(own, "chunk"))
+        assert time.monotonic() - started < events_shared.ECHO_TIMEOUT_SECONDS
+    finally:
+        close()
+        await pod_a.close()
+        await pod_b.close()
+        relay.close()
+        server.close()
 
 
 @pytest.mark.asyncio

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import uuid
 from collections.abc import AsyncIterator
@@ -14,7 +15,7 @@ import pytest
 from api.db.models import McpServerEntityModel, OrganizationModel, UserModel
 from api.db.session import DatabaseSessionManager
 from api.main import app
-from api.routers import mcp_oauth
+from api.routers import mcp_oauth, mcp_servers
 from api.services import mcp_engine, mcp_revocation, mcp_runtime, mcp_turn
 from api.services.repository_setups import RepositorySetup, RepositorySetupStore
 from config_engine.crypto import CredentialCipher
@@ -235,3 +236,31 @@ async def test_a_setup_that_requires_success_is_stored(tenant: Tenant) -> None:
 
     assert [s.blocks_on_failure for s in await store.list(tenant.org)] == [True]
     assert saved.blocks_on_failure
+
+
+async def test_a_hanging_probe_holds_no_connection_and_runs_once(
+    api: AsyncClient, tenant: Tenant, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    form = {"name": "slow", "transport": "http", "endpoint_or_command": "https://slow.example.test"}
+    created = await api.post("/v1/mcp/servers", json=form, headers=tenant.headers)
+    assert created.status_code == 200, created.text
+    path = f"/v1/mcp/servers/{created.json()['id']}/probe"
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def hangs(**_: Any) -> tuple[str, list[Any], None]:
+        started.set()
+        await release.wait()
+        return "connected", [], None
+
+    monkeypatch.setattr(mcp_servers, "probe_and_fetch_tools", hangs)
+    pool = app.state.db_manager.engine.pool
+    held = pool.checkedout()
+    first = asyncio.create_task(api.post(path, headers=tenant.headers))
+    await asyncio.wait_for(started.wait(), 5)
+
+    assert pool.checkedout() == held
+    second = await asyncio.wait_for(api.post(path, headers=tenant.headers), 5)
+    assert second.status_code == 409, second.text
+
+    release.set()
+    assert (await first).json()["status"] == "connected"

@@ -937,8 +937,9 @@ async def register_or_update_mcp_server(
     stored = None
     if req.id:
         stored = await _stored_server_for_update(request, org_id, viewer, req.id)
-        if stored is not None:
-            _keep_stored_secrets(req, stored)
+        if stored is None:
+            raise HTTPException(status_code=404, detail="MCP server not found")
+        _keep_stored_secrets(req, stored)
     try:
         owner = await owner_for_write(
             getattr(request.app.state, "db_manager", None),
@@ -1163,6 +1164,10 @@ async def _probe_held_server(
     return _format_mcp_response(record)
 
 
+# The servers this process is probing now: one probe of each at a time.
+_probing: set[tuple[str, str]] = set()
+
+
 @router.post("/mcp/servers/{server_id}/probe", response_model=McpServerResponseModel)
 async def probe_mcp_server(server_id: str, request: Request) -> McpServerResponseModel:
     """Probe an MCP server and refresh its discovered tools.
@@ -1172,49 +1177,59 @@ async def probe_mcp_server(server_id: str, request: Request) -> McpServerRespons
     in is probed with the caller's own account.
     """
     org_id, viewer = await request_viewer(request)
-    user_id = viewer.user_id
     _, _, roles = _get_request_identity(request)
     if not can_write(roles):
         raise HTTPException(status_code=403, detail="Forbidden: your role is read-only")
+    if (org_id, server_id) in _probing:
+        raise HTTPException(status_code=409, detail="This server is already being probed")
+    _probing.add((org_id, server_id))
+    try:
+        return await _probe_server(request, server_id, org_id, viewer)
+    finally:
+        _probing.discard((org_id, server_id))
+
+
+async def _probe_server(
+    request: Request, server_id: str, org_id: str, viewer: Viewer
+) -> McpServerResponseModel:
+    """Read, probe, then write: no database connection is held while the server is probed."""
     db_mgr = getattr(request.app.state, "db_manager", None)
+    if not db_mgr:
+        return await _probe_held_server(request, server_id, org_id, viewer)
+    query = select(McpServerEntityModel).where(
+        McpServerEntityModel.id == server_id,
+        McpServerEntityModel.org_id == org_id,
+        visible_clause(McpServerEntityModel, viewer),
+    )
+    async with db_mgr.session(tenant_org_id=org_id) as session:
+        entity = (await session.execute(query)).scalar_one_or_none()
+    if not entity:
+        return await _probe_held_server(request, server_id, org_id, viewer)
 
-    if db_mgr:
-        async with db_mgr.session() as session:
-            stmt = select(McpServerEntityModel).where(
-                McpServerEntityModel.id == server_id,
-                McpServerEntityModel.org_id == org_id,
-                visible_clause(McpServerEntityModel, viewer),
-            )
-            res = await session.execute(stmt)
-            entity = res.scalar_one_or_none()
-            if not entity:
-                return await _probe_held_server(request, server_id, org_id, viewer)
-
-            auth_data = await _with_member_account(
-                request, org_id, server_id, user_id, dict(entity.encrypted_auth or {})
-            )
-            req_headers = mcp_auth_headers(auth_data, _cipher)
-
-            status, tools, error = await probe_and_fetch_tools(
-                transport=entity.transport,
-                endpoint_or_command=entity.endpoint_or_command,
-                headers=req_headers,
-                auth_data=auth_data,
-                org_id=org_id,
-                install_command=auth_data.get("install_command"),
-            )
-            probed = _probed_status(status, error, entity.auth_type, auth_data)
-            # A turn may have noted a listing while the server was being probed.
-            await session.refresh(entity, with_for_update=True)
-            entity.status = probed
-            entity.last_probed = _probe_timestamp()
-            if tools:
-                entity.tools = tools
-                entity.tool_review = _reviewed_after(entity.tool_review, tools, auth_data)
-            await session.commit()
-            return _format_mcp_response(entity)
-
-    return await _probe_held_server(request, server_id, org_id, viewer)
+    auth_data = await _with_member_account(
+        request, org_id, server_id, viewer.user_id, dict(entity.encrypted_auth or {})
+    )
+    status, tools, error = await probe_and_fetch_tools(
+        transport=entity.transport,
+        endpoint_or_command=entity.endpoint_or_command,
+        headers=mcp_auth_headers(auth_data, _cipher),
+        auth_data=auth_data,
+        org_id=org_id,
+        install_command=auth_data.get("install_command"),
+    )
+    probed = _probed_status(status, error, entity.auth_type, auth_data)
+    async with db_mgr.session(tenant_org_id=org_id) as session:
+        # Read again, locked: a turn may have noted a listing meanwhile.
+        entity = (await session.execute(query.with_for_update())).scalar_one_or_none()
+        if not entity:
+            raise HTTPException(status_code=404, detail="MCP server not found")
+        entity.status = probed
+        entity.last_probed = _probe_timestamp()
+        if tools:
+            entity.tools = tools
+            entity.tool_review = _reviewed_after(entity.tool_review, tools, auth_data)
+        await session.commit()
+        return _format_mcp_response(entity)
 
 
 @router.post("/mcp/servers/{server_id}/tools/accept", response_model=McpServerResponseModel)
