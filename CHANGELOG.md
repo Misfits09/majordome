@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `orchestrator`:
+- `sandboxes`:
+- `api`:
+- `web`:
+- `settings`:
+- `git`:
+- `helm`:
+
+### Changed
+
+### Fixed
+
+### Security
+
+## [0.21.1] - 2027-01-02
+
 ### Changed
 - Identity headers need `MAJORDOME_PROXY_SECRET` or `MAJORDOME_IDENTITY_PROXIES`: set one before upgrading.
 - With several organizations, Jira and Linear comments need `TRACKER_TOKENS_ORG_ID`.
