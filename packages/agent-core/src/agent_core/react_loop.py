@@ -104,6 +104,8 @@ class ReActLoop:
     async def _take_steering(self) -> None:
         """Add what the person sent during the turn to the conversation, before the next step."""
         run, ctx = self._run, self._run.exec_ctx
+        if poll := ctx.callbacks.poll_steering if ctx.callbacks else None:
+            await poll()
         taken = self._steering.take(run.session_id)
         for message in taken:
             ctx.message_taken()
@@ -334,7 +336,7 @@ class ReActLoop:
             answer = merge_verified_answers(run.draft_answer, answer)
             run.draft_answer = None
         run.conversation.append(_assistant(part, reply))
-        if self._reopen_for_unasked_decision(answer) or await self._reopen_to_verify(answer):
+        if await self._reopen_for_unasked_decision(answer) or await self._reopen_to_verify(answer):
             record_toolless_step(run)
             await self._flush()
             return False
@@ -365,7 +367,7 @@ class ReActLoop:
         run.next_notes.append(dangling_preface_notice())
         record_toolless_step(run)
 
-    def _reopen_for_unasked_decision(self, answer: str) -> bool:
+    async def _reopen_for_unasked_decision(self, answer: str) -> bool:
         """Send an answer that ends on an open choice back once, to ask it with ``ask_question``.
 
         Only when someone can answer this turn's questions and the agent may ask them; never on
@@ -382,6 +384,8 @@ class ReActLoop:
         if reminder is None:
             return False
         run.decision_reminded = True
+        run.draft_answer = answer
+        await run.emit(ANSWER_KEPT, {})
         run.next_notes.append(reminder)
         return True
 

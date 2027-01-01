@@ -328,9 +328,7 @@ async def test_a_read_only_organization_changes_nothing_through_the_mcp(org: str
     ran = await platform.service.call_tool(
         member, opened.sandbox_id, "bash_exec", {"command": "touch y.txt", "cwd": "."}
     )
-    read = await platform.service.call_tool(
-        member, opened.sandbox_id, "list_dir", {"path": "."}
-    )
+    read = await platform.service.call_tool(member, opened.sandbox_id, "list_dir", {"path": "."})
 
     assert "Blocked" in wrote.text and "Blocked" in ran.text
     assert "exit_plan_mode" not in wrote.text, "the client has no such tool"

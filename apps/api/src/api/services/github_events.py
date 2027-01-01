@@ -31,6 +31,7 @@ from api.services.github_watches import (
 from api.services.metrics import session_locks_of
 from api.services.mission_owner import member_may_write
 from api.services.outside_text import outside_block
+from api.services.personas import agent_owner
 from api.services.pull_request_results import note_repo_event
 from api.services.queued_messages import turn_running
 from api.services.settings import effective_settings
@@ -401,8 +402,14 @@ async def _is_worth_waking_for(state: Any, record: SessionRecord, event: RepoEve
         event = replace(event, trusted=confirmed)
     if event.kind not in ("review.submitted", "comment.created"):
         return event.trusted
+    db_mgr = getattr(state, "db_manager", None)
+    owner = await agent_owner(db_mgr, record.tenant_org_id, record.metadata.get("agent_id"))
     settings = await effective_settings(
-        getattr(state, "db_manager", None), record.tenant_org_id, "github", record.tenant_user_id
+        db_mgr,
+        record.tenant_org_id,
+        "github",
+        record.tenant_user_id,
+        team_id=owner.team_id if owner else None,
     )
     bots = {str(login).strip().lower() for login in settings["pull_request_review_bots"]}
     if not event.trusted and event.actor.lower() not in bots - {""}:

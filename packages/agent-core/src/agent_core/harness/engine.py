@@ -68,6 +68,7 @@ SETTLE_SECONDS = 2.0
 INTERRUPT_GRACE_SECONDS = 10.0
 # How long a CLI may stay silent after a turn of its own while it still owes the platform's
 # message an answer (it starts at once; this only keeps a CLI that never does from hanging).
+STEERING_POLL_SECONDS = 2.0
 FOLLOW_UP_SECONDS = 30.0
 # Attachments as the CLI is given them: a text file's content, all contents together, the
 # files named one by one, and a failed hook's report.
@@ -333,6 +334,9 @@ class _Run:
         self.waiting = False
         self._refusals: set[str] = set()
         self._steering: list[_Steered] = []
+        # Stored messages already handed over: a poll finds them again until marked taken.
+        self._heard: set[str] = set()
+        self._polled_at = 0.0
         self._delivering = asyncio.Lock()
         self._live = False
         self._sent = False
@@ -560,11 +564,22 @@ class _Run:
         sole = self.launch.sole_author if self.launch is not None else ""
         if sole and message.author_user_id != sole:
             return False  # it stays stored, and runs as a turn of its author's own
+        if message.message_id:
+            if message.message_id in self._heard:
+                return True
+            self._heard.add(message.message_id)
         # Before the CLI can act on it: its next memory call is then no longer the owner's.
         if message.author_user_id not in (None, self.ctx.tenant_user_id):
             self.ctx.others_spoke = True
         self._hand_over(_Steered(uuid.uuid4().hex, message.content, message))
         return True
+
+    async def _poll_steering(self, *, now: bool = False) -> None:
+        poll = self.ctx.callbacks.poll_steering
+        if poll is None or (not now and time.monotonic() - self._polled_at < STEERING_POLL_SECONDS):
+            return
+        self._polled_at = time.monotonic()
+        await poll()
 
     def withdraw(self, message_id: str) -> None:
         for entry in self._steering:
@@ -909,6 +924,7 @@ class _Run:
             kind = frame.get("t")
             if kind == "cli":
                 end = await process.adapter.on_line(str(frame.get("data") or ""))
+                await self._poll_steering(now=end is not None)
                 if self._unsent() is not None and not self._delivering.locked():
                     self._deliver_soon()
                 if end is None:

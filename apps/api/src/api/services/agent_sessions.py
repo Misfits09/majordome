@@ -16,6 +16,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from agent_core.tools.offload import result_room
 from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
@@ -212,17 +213,18 @@ def render_excerpt(record: SessionRecord, first_index: int, limit: int) -> Agent
     window = spoken[start : start + max(1, min(limit, MAX_WINDOW_MESSAGES))]
     parts: list[str] = []
     used, truncated, shown = 0, False, 0
+    room = result_room(MAX_EXCERPT_CHARS)
+    message_chars = max(1, min(MAX_MESSAGE_CHARS, room - 100))
     for offset, message in enumerate(window):
         text = message.content or ""
-        if len(text) > MAX_MESSAGE_CHARS:
-            text = text[:MAX_MESSAGE_CHARS] + f" … [{len(text) - MAX_MESSAGE_CHARS:,} chars cut]"
+        if len(text) > message_chars:
+            text = text[:message_chars] + f" … [{len(text) - message_chars:,} chars cut]"
             truncated = True
         speaker = "Person" if message.role == "user" else "Agent"
         part = f"[{start + offset}] {speaker}: {text}"
-        if used + len(part) > MAX_EXCERPT_CHARS:
+        if used + len(part) > room:
             parts.append(
-                f"… window cut at {MAX_EXCERPT_CHARS:,} characters; read on from "
-                f"first_index={start + offset}"
+                f"… window cut at {room:,} characters; read on from first_index={start + offset}"
             )
             truncated = True
             break

@@ -12,6 +12,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from agent_core.tools.clamp import clamp_output
+from agent_core.tools.offload import result_room
 from sqlalchemy import (
     ColumnElement,
     Select,
@@ -252,6 +254,7 @@ async def store_document(
 
 # What one search returns to the agent, and how many collection names its answer spells out.
 MAX_SEARCH_RESULTS = 10
+MAX_HIT_CHARS = 4_000
 MAX_NAMES_LISTED = 30
 MAX_SEARCH_TERMS = 12
 # Reciprocal rank fusion: the constant that keeps one ranking from deciding alone.
@@ -478,8 +481,11 @@ async def search_knowledge(
     if not hits:
         return f"No knowledge base entries matched '{query_text[:200]}'. {searched}"
     named = {kb.id: str(kb.name)[:80] for kb in collections}
+    # Every hit keeps its share of one result, so that none of them is cut away whole.
+    share = max(200, result_room(MAX_SEARCH_RESULTS * MAX_HIT_CHARS) // len(hits) - 300)
     found = "\n\n".join(
-        f"[{h['title'][:200]} - {named[h['kb_id']]} (score {h['score']})]\n{h['content']}"
+        f"[{h['title'][:200]} - {named[h['kb_id']]} (score {h['score']})]\n"
+        + clamp_output(h["content"], max_bytes=share)
         for h in hits
     )
     return f"{found}\n\n{searched}"

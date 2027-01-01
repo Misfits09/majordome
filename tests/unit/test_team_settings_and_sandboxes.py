@@ -187,3 +187,35 @@ async def test_a_turn_picks_a_teams_type_only_in_that_teams_context() -> None:
     )
     assert elsewhere is None
     assert not await catalogue.image_is_offered(ORG, "img:1", [])
+
+
+async def test_a_turn_of_the_teams_agent_takes_the_teams_model_prefix_and_suggestions() -> None:
+    org = "team_cfg_prefs"
+    team_id, agent = await _team_agent(org)
+    await save_team_config(
+        None,
+        org,
+        team_id,
+        "user_preferences",
+        {
+            "preferred_model": "openai/gpt-team",
+            "git_branch_prefix": "picked-prefix/",
+            "suggest_next_questions": False,
+        },
+    )
+
+    outcome = await run_turn(org, user="bob", metadata={"agent_id": agent.id})
+
+    assert outcome.model.requests[0].model == "openai/gpt-team"
+    assert any("picked-prefix/" in (m.content or "") for m in outcome.model.requests[0].messages)
+    assert len(outcome.model.requests) == 1, "no suggestion is asked"
+
+
+def test_a_team_cannot_set_the_slack_policy(client: TestClient) -> None:
+    team_id = _team(client)
+    path = f"/v1/teams/{team_id}/settings/slack"
+
+    refused = client.put(path, json={"config": {"allowed_tools": ["think"]}}, headers=CAROL)
+
+    assert refused.status_code == 422, refused.text
+    assert client.get(path, headers=CAROL).json()["writable"] == []

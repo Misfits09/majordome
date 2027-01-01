@@ -11,7 +11,7 @@ from agent_core.tools.clamp import clamp_output, trim_long_lines
 DIFF_FILES_PER_PAGE = 10
 # What a page may hold in all: within what a tool result keeps, so nothing is cut afterwards.
 _PAGE_LINES = 360
-_PAGE_BYTES = 20_000
+_PAGE_BYTES = 18_000
 
 
 @dataclass(frozen=True)

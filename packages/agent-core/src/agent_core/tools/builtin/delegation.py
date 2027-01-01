@@ -11,7 +11,11 @@ from pydantic import BaseModel, Field
 
 from agent_core import subagent_worktree as isolation
 from agent_core.context import ExecutionContext, current_execution_ctx
-from agent_core.subagent_report import render_for_parent
+from agent_core.subagent_report import (
+    PARALLEL_RENDERED_CHARS,
+    RENDERED_MAX_CHARS,
+    render_for_parent,
+)
 from specifications.interfaces.agent import (
     APPROVAL_GRANTED_PREFIX,
     ApprovalDetails,
@@ -44,7 +48,9 @@ def _runner(registry: ToolRegistry) -> SubagentRunner | None:
     return runner
 
 
-async def _delegate(runner: SubagentRunner, ctx: ExecutionContext, delegation: Delegation) -> str:
+async def _delegate(
+    runner: SubagentRunner, ctx: ExecutionContext, delegation: Delegation, share: int
+) -> str:
     request = SubagentTaskRequest(
         role=delegation.role,
         task=delegation.task,
@@ -57,7 +63,7 @@ async def _delegate(runner: SubagentRunner, ctx: ExecutionContext, delegation: D
         event_queue=ctx.event_queue,
         default_model=ctx.parent_model,
     )
-    return render_for_parent(result)
+    return render_for_parent(result, share)
 
 
 def register(registry: ToolRegistry) -> None:
@@ -133,12 +139,14 @@ def _register_delegate(registry: ToolRegistry) -> None:
             return "No subagent delegations provided."
         if runner is None or ctx is None:
             return "Subagent delegation is not available in this session."
+        asked = delegations[:MAX_DELEGATIONS]
+        share = min(RENDERED_MAX_CHARS, PARALLEL_RENDERED_CHARS // len(asked))
         results = await asyncio.gather(
-            *(_delegate(runner, ctx, d) for d in delegations[:MAX_DELEGATIONS]),
+            *(_delegate(runner, ctx, d, share) for d in asked),
             return_exceptions=True,
         )
         reports = [
-            f"[DELEGATION {i + 1} ERROR]: {r}" if isinstance(r, BaseException) else r
+            f"[DELEGATION {i + 1} ERROR]: {str(r)[:share]}" if isinstance(r, BaseException) else r
             for i, r in enumerate(results)
         ]
         return "\n\n---\n\n".join(reports)

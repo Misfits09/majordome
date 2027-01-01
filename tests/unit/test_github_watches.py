@@ -12,6 +12,7 @@ from agent_core.context import ExecutionContext, current_execution_ctx
 from agent_core.tools.git_tools import parse_pull_request_url
 from agent_core.tools.registry import ToolRegistry
 from api.events import AsyncIOEventBus
+from api.models import AgentPersonaModel
 from api.services import github_events
 from api.services.credentials import store_user_credential
 from api.services.github_events import deliver_repo_event
@@ -24,7 +25,9 @@ from api.services.github_watches import (
     watch_callbacks,
 )
 from api.services.metrics import SessionWriteLocks
-from api.services.settings import save_org_config
+from api.services.personas import save_persona
+from api.services.settings import save_org_config, save_team_config
+from api.services.teams import create_team
 from api.store import InMemorySessionStore
 from api.turns import tasks
 from git_engine.config import GitEngineSettings
@@ -510,6 +513,34 @@ async def test_the_organization_chooses_what_reviewers_wake_the_agent_with(app: 
     assert await wakes(kind="check_suite.completed"), "CI always does"
     kept = await store.take_pending(ORG, "s1")
     assert len(kept) == 5, "what did not wake it is shown at its next turn"
+
+
+async def test_a_teams_agent_is_woken_by_the_teams_rule(app: _App) -> None:
+    await app.create_session()
+    await _follow()
+    team = await create_team(None, ORG, "Reviews", "", "root")
+    agent = await save_persona(
+        None,
+        ORG,
+        "root",
+        True,
+        AgentPersonaModel(
+            id="agent-reviews",
+            name="Reviews",
+            role_title="Engineer",
+            system_prompt="Work.",
+            scope="team",
+            team_id=team.id,
+        ),
+    )
+    await app.state.session_store.mutate_session(
+        "s1", ORG, lambda record: record.metadata.update({"agent_id": agent.id})
+    )
+    await save_team_config(None, ORG, team.id, "github", {"pull_request_wake": "mentions"})
+
+    await deliver_repo_event(app, ORG, _event(kind="comment.created"))  # type: ignore[arg-type]
+
+    assert not app.started
 
 
 @pytest.mark.parametrize(

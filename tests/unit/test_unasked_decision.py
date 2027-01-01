@@ -56,3 +56,12 @@ async def test_a_finished_answer_ends_the_turn_at_once() -> None:
 
     assert _reminders(outcome) == 0
     assert outcome.session.conversation_history[-1].content == "Done. Want me to open the PR?"
+
+
+async def test_the_report_survives_a_short_reply_to_the_reminder() -> None:
+    outcome = await run_turn(
+        "unasked_decision_short", steps=[("say", BLOCKED_REPORT), ("say", "Tell me which.")]
+    )
+
+    stored = outcome.session.conversation_history[-1].content
+    assert "go.mod" in stored and stored.endswith("Tell me which.")

@@ -13,6 +13,7 @@ from typing import Any
 from agent_core.tools.clamp import clamp_output
 from agent_core.tools.diff_pages import FileDiff, diff_page, file_diff
 from agent_core.tools.github_ci import plain_log
+from agent_core.tools.offload import REVIEW_PAGE_CHARS, result_room
 from specifications.interfaces.git_host import (
     ChangeDetails,
     ForgeAccess,
@@ -157,7 +158,9 @@ async def threads(target: ForgeTarget, number: int) -> str:
         blocks.append("\n".join([head, *notes]))
     if len(found) > MAX_THREADS:
         blocks.append(f"... and {len(found) - MAX_THREADS} more")
-    return clamp_output("\n".join(blocks)) + _maybe_incomplete(len(found), "discussions")
+    return clamp_output("\n".join(blocks), max_bytes=REVIEW_PAGE_CHARS - 500) + _maybe_incomplete(
+        len(found), "discussions"
+    )
 
 
 async def change_write(
@@ -341,4 +344,4 @@ async def read_file(target: ForgeTarget, path: str, ref: str) -> str:
     if not clean or ".." in clean.split("/"):
         raise ForgeError("Give a file path inside the repository, without '..'.")
     text = await target.forge.read_file(target.repository, clean, ref, target.token)
-    return f"{target.repository}:{clean}\n{clamp_output(text, FILE_CHARS)}"
+    return f"{target.repository}:{clean}\n{clamp_output(text, max_bytes=result_room(FILE_CHARS))}"

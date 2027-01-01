@@ -15,6 +15,7 @@ from typing import Any
 import httpx
 import pytest
 from agent_core.context import ExecutionContext, current_execution_ctx
+from agent_core.dispatcher import ToolDispatcher
 from agent_core.permissions import approval_needed, changes_forge
 from agent_core.tools.forge import FORGE_TOOLS
 from agent_core.tools.registry import ToolRegistry
@@ -358,3 +359,36 @@ def test_an_api_token_goes_with_its_e_mail() -> None:
     basic = base64.b64encode(b"ada@x.io:ATATT").decode()
     assert authorization("ada@x.io:ATATT") == {"Authorization": f"Basic {basic}"}
     assert authorization("repo-token") == {"Authorization": "Bearer repo-token"}
+
+
+async def test_a_diff_page_reaches_the_agent_whole(serve: Callable[[Handler], None]) -> None:
+    patch = "\n".join(f"+value_{n:03} = compute({n})" for n in range(300))
+    many = [{"new_path": f"f{i}.py", "diff": patch} for i in range(10)]
+    serve(lambda _request: httpx.Response(200, json=many))
+    bundle = GitCredentialBundle(None, "public", "A", "a@x.io")
+    bundle.forge_tokens = {"gitlab": "t"}
+    registry = ToolRegistry(driver=FakeSandboxDriver(), session_id="s1")
+    registry.bind_git_engine(_engine())
+    dispatcher = ToolDispatcher(registry=registry)
+    token = current_execution_ctx.set(
+        ExecutionContext(
+            session_id="s1",
+            event_queue=asyncio.Queue(),
+            parent_model="m",
+            callbacks=TurnCallbacks(forge_access=forge_access_of(bundle)),
+        )
+    )
+
+    async def read(**more: Any) -> str:
+        arguments = {"repository": GITLAB, "number": 1, "actions": ["diff"], **more}
+        call = {"id": "c", "name": "forge_change_request", "arguments": json.dumps(arguments)}
+        return (await dispatcher.execute_single_tool("s1", call, asyncio.Queue()))[2]
+
+    try:
+        page = await read()
+        whole = "\n".join([await read(file="f3.py", page=n) for n in (1, 2)])
+    finally:
+        current_execution_ctx.reset(token)
+
+    assert all(f"--- f{i}.py" in page for i in range(10))
+    assert set(patch.splitlines()) <= set(whole.splitlines())

@@ -104,9 +104,11 @@ async def test_turn_event_handlers_flushes_before_non_token_events() -> None:
     ctx.audit = MagicMock()
     ctx.audit.record_tool_call = AsyncMock()
     ctx.redactor = Redactor()
+    ctx.binding = MagicMock()
     ctx.req = MagicMock(spec=TurnRequest)
     ctx.req.event_bus = event_bus
     ctx.req.db_mgr = None
+    ctx.req.store = MagicMock()
 
     handlers = TurnEventHandlers(ctx)
 

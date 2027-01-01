@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import json
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -24,7 +25,7 @@ from specifications.interfaces.agent import (
 from specifications.interfaces.llm import ModelRequest, StreamChunk, ToolDefinition
 from specifications.interfaces.sandbox import ExecResult, WorkspaceSpec
 from tests.support.sandbox import put_file, running
-from tests.turn_harness import run_turn
+from tests.turn_harness import ScriptedModel, run_turn
 
 
 def test_the_built_in_roles_can_search_and_test() -> None:
@@ -296,3 +297,46 @@ async def test_a_sandbox_of_its_own_that_cannot_be_used_leaves_no_copy(failing: 
         current_execution_ctx.reset(token)
 
     assert set(driver._files) == {"s_parent"}
+
+
+class _EightReviewers(ScriptedModel):
+    """The parent delegates eight reviews at once; every child reports twenty long findings."""
+
+    async def chat_stream(self, request: ModelRequest) -> AsyncIterator[StreamChunk]:
+        if any(tool.name == "report" for tool in request.tools or []):
+            task = next(m.content for m in request.messages if m.role == "user")
+            area = task[task.index("area-") :][:6]
+            findings = [
+                {"file": f"{area}/f{n}.py", "severity": "high", "evidence": "broken " * 80}
+                for n in range(20)
+            ]
+            report = {"summary": f"Summary of {area}. " + "detail " * 600, "findings": findings}
+            yield _call("report", report)
+            return
+        self.requests.append(request)
+        if len(self.requests) == 1:
+            asked = [{"role": "researcher", "task": f"Review area-{i}."} for i in range(8)]
+            yield _call("delegate_subagents_parallel", {"delegations": asked})
+            return
+        yield StreamChunk(text_delta="Done.", is_finished=True)
+
+
+def _call(name: str, arguments: dict[str, Any]) -> StreamChunk:
+    function = {"name": name, "arguments": json.dumps(arguments)}
+    return StreamChunk(
+        tool_call_delta={"index": 0, "id": f"call_{name}", "function": function},
+        is_finished=True,
+        finish_reason="tool_calls",
+    )
+
+
+async def test_parallel_reviews_all_reach_the_parent() -> None:
+    model = _EightReviewers()
+
+    await run_turn("org_eight_reviews", model=model)
+
+    read = [m.content for r in model.requests for m in r.messages if m.role == "tool"][-1]
+    for i in range(8):
+        assert f"Summary of area-{i}." in read
+        assert f"area-{i}/f0.py" in read
+    assert len(read) < 26_000

@@ -612,6 +612,9 @@ class TurnCallbacks:
     # Asked before anything of the turn is written to the conversation's log. ``False``: another
     # replica, which took this one for dead, carries the turn on, and only its account counts.
     holds: Callable[[], Awaitable[bool]] | None = None
+    # Asked at each step: hands the turn the steering messages stored since, which another
+    # replica's senders cannot give it directly.
+    poll_steering: Callable[[], Awaitable[None]] | None = None
     ensure_sandbox: Callable[[str], Awaitable[None]] | None = None
     rename: Callable[[str, str], Awaitable[None]] | None = None
     kb_search: Callable[[str, str | None, int], Awaitable[str]] | None = None

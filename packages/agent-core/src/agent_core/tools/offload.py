@@ -12,6 +12,7 @@ import logging
 from collections import OrderedDict
 from typing import Any
 
+from agent_core.context import current_execution_ctx
 from agent_core.tools.compact_json import compact_structured_payload, is_noisy_source
 from specifications.interfaces.sandbox import SandboxStatus
 from specifications.interfaces.session import SessionFilesProtocol
@@ -25,6 +26,16 @@ OFFLOAD_TAIL_LINES = 20
 MAX_EXCERPT_LINE_CHARS = 400
 # An excerpt may exceed the threshold a little (its lines are whole); past this it is cut by characters.
 EXCERPT_SLACK = 2
+# A page of a pull request's diff or review threads is bounded by the tool that builds it.
+REVIEW_PAGE_CHARS = 20_000
+_REVIEW_PAGES = {
+    "github_pull_request": {"diff", "review_threads"},
+    "forge_change_request": {"diff", "threads"},
+}
+# Reports already rendered within their own budget (``subagent_report``).
+_DELEGATIONS = frozenset({"delegate_subagent", "delegate_subagents_parallel", "subagent_status"})
+# Room for the line a tool adds under a page.
+_FOOTER_CHARS = 400
 
 # Offloaded outputs also stay readable without a sandbox (MCP and other Tier-1 tools), but only
 # for as long as the process needs them: bounded by bytes, least recently used first.
@@ -36,6 +47,33 @@ _cache_bytes = 0
 OUTPUT_DIRECTORY = "/workspace/.majordome/outputs"
 OUTPUT_RETENTION_DAYS = 2
 _cleaned_sessions: set[str] = set()
+
+
+def is_delegation_report(tool_name: str, args: dict[str, Any]) -> bool:
+    return tool_name in _DELEGATIONS or (
+        tool_name == "wait_for" and args.get("target") == "subagent"
+    )
+
+
+def result_limit(tool_name: str, args: dict[str, Any], threshold: int) -> int:
+    """How long this call's result may be before it is offloaded."""
+    actions = args.get("actions")
+    pages = _REVIEW_PAGES.get(tool_name)
+    if (
+        pages
+        and isinstance(actions, list)
+        and any(a in pages for a in actions if isinstance(a, str))
+    ):
+        return max(threshold, REVIEW_PAGE_CHARS)
+    return threshold
+
+
+def result_room(most: int) -> int:
+    """How long a page may be: at most ``most``, and what one result holds without being cut to
+    an excerpt, so that reading on page by page reads everything."""
+    ctx = current_execution_ctx.get()
+    threshold = ctx.policy.output_offload_threshold if ctx else DEFAULT_OFFLOAD_THRESHOLD
+    return max(1, min(most, threshold - _FOOTER_CHARS))
 
 
 def _normalise(path: str) -> str:

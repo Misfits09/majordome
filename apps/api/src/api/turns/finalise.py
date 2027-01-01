@@ -187,7 +187,11 @@ async def publish_followup(ctx: TurnContext, answer: str) -> None:
         return
     req, session = ctx.req, ctx.session
     prefs = await effective_settings(
-        req.db_mgr, session.tenant_org_id, "user_preferences", session.tenant_user_id
+        req.db_mgr,
+        session.tenant_org_id,
+        "user_preferences",
+        session.tenant_user_id,
+        team_id=ctx.binding.policy.attribution.team_id,
     )
     if not prefs.get("suggest_next_questions", True):
         return

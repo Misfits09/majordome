@@ -1869,10 +1869,13 @@ _WRITERS: dict[Writer, tuple[Policy, ...]] = {
 
 def writable_keys(domain: str, writer: Writer) -> set[str]:
     """The keys of ``domain`` that ``writer`` may set (nobody writes an ``instance`` key)."""
-    return {key for key, spec in specs_for(domain).items() if _may_write(spec, writer)}
+    return {key for key, spec in specs_for(domain).items() if _may_write(domain, spec, writer)}
 
 
-def _may_write(spec: SettingSpec, writer: Writer) -> bool:
+def _may_write(domain: str, spec: SettingSpec, writer: Writer) -> bool:
+    # A Slack policy says who reaches the bot before any agent, and so any team, is chosen.
+    if writer == "team" and domain == "slack":
+        return False
     if writer == "member" and not spec.member_override:
         return False
     return spec.policy in _WRITERS[writer]
@@ -2018,7 +2021,7 @@ def validate(
         if spec is None:
             result.errors.append(FieldError(key, "unknown setting"))
             continue
-        if not _may_write(spec, writer):
+        if not _may_write(domain, spec, writer):
             decider = (
                 _DECIDER["org"]
                 if writer in ("member", "team") and spec.policy == "org_default"
