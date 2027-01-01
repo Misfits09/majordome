@@ -108,6 +108,25 @@ test("regenerating an earlier answer asks first; the last one takes one click", 
   expect(await questions(request, id)).toEqual(asked(3));
 });
 
+test("regenerating the last answer asks when the agent answered again after it", async ({ page, request }) => {
+  const id = await conversation(request, 2);
+  const messages = ["question 1.", "answer 1.", "question 2.", "answer 2.", "answer after waking."].map((content) => ({
+    role: content.startsWith("question") ? "user" : "assistant",
+    content,
+  }));
+  await request.post(`${API_URL}/v1/dev/sessions/${id}/transcript`, { data: { messages } });
+  await openConversation(page, id);
+  const kept = (await history(request, id)).map((m) => m.content);
+
+  // By keyboard: the composer's shortcut list may lie over the last answer's buttons.
+  await answer(page, "answer after waking.").getByTestId("answer-regenerate").press("Enter");
+
+  await expect(page.getByTestId("confirm-dialog")).toContainText("This removes 2 answers");
+  await expect(page.getByTestId("regenerate-fork")).toBeVisible();
+  await page.getByTestId("confirm-cancel").click();
+  expect((await history(request, id)).map((m) => m.content)).toEqual(kept);
+});
+
 test("an edit survives a conversation that changed elsewhere, and one that cannot be read again", async ({
   page,
   request,

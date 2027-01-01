@@ -208,6 +208,25 @@ function groupFlightLog(flightLog: FlightLogEntry[], isExecuting: boolean, artif
   return rawStreamItems;
 }
 
+/** What going back to before ``turn`` removes beyond the one answer asked again ("" for nothing):
+ * answers the agent gave after waking, its waits, and a long task. */
+function removedWork(items: StreamItem[], turnOf: Map<string, number>, turn: number, longTask: boolean): string {
+  let answers = 0;
+  const waits: string[] = [];
+  for (const item of items) {
+    if (item.type === "action_group" || (turnOf.get(item.entry.id) ?? 0) < turn) continue;
+    if (item.type === "answer") answers += 1;
+    const wait = item.type === "system" ? waitOf(item.entry) : null;
+    if (wait) waits.push(`${wait.waitType.replaceAll("_", " ")} on ${wait.target}`);
+  }
+  const named = [
+    answers > 1 ? `${answers} answers and their steps` : "",
+    waits.length ? `the wait${waits.length > 1 ? "s" : ""} for ${waits.join(", ")}` : "",
+    longTask ? "the progress of the long task (one started since is cancelled)" : "",
+  ].filter(Boolean);
+  return named.length ? `This removes ${named.join(", ")}. A pending wait is cancelled. ` : "";
+}
+
 export const FlightLogStream: React.FC<FlightLogStreamProps> = ({
   onAnswerQuestion,
   onApprove,
@@ -256,6 +275,7 @@ export const FlightLogStream: React.FC<FlightLogStreamProps> = ({
   const quip = useLoadingQuip(isExecuting && openDecisions.length === 0);
   const turnStartedAt = useMissionStore((state) => state.turnProgress.startedAt);
   const historyUserTurnsBefore = useMissionStore((state) => state.historyUserTurnsBefore);
+  const longTask = useMissionStore((state) => state.goal?.status === "active");
   const now = useNow(isExecuting);
   // The playful line suits a quick turn; on a long one the real progress is what matters.
   const showQuip = turnStartedAt === null || now - turnStartedAt < QUICK_TURN_MS;
@@ -437,6 +457,7 @@ export const FlightLogStream: React.FC<FlightLogStreamProps> = ({
                 sessionId={session && !session.is_draft ? session.session_id : null}
                 turn={turns.ofEntry.get(item.entry.id) ?? 0}
                 lastTurn={turns.total}
+                work={removedWork(rawStreamItems, turns.ofEntry, turns.ofEntry.get(item.entry.id) ?? 0, longTask)}
                 content={item.entry.content}
                 attachments={item.entry.attachments}
                 busy={isExecuting}
@@ -512,6 +533,7 @@ export const FlightLogStream: React.FC<FlightLogStreamProps> = ({
                 sessionId={session && !session.is_draft ? session.session_id : null}
                 turn={turns.ofEntry.get(item.entry.id) ?? 0}
                 lastTurn={turns.total}
+                work={removedWork(rawStreamItems, turns.ofEntry, turns.ofEntry.get(item.entry.id) ?? 0, longTask)}
                 prompt={asked?.content ?? null}
                 attachments={asked?.attachments}
                 busy={isExecuting}
