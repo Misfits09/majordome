@@ -83,7 +83,7 @@ PGOPTIONS="-c app.maintenance=on" pg_dump --enable-row-security \
 
 **Workspaces.** On Kubernetes, turn on `sandbox.snapshots.backup.enabled` (with
 `sandbox.snapshots.volumeSnapshotClass` set for your CSI driver): a CronJob snapshots every session
-volume on `schedule` and keeps the newest `keep` of each. The backups of a session whose workspace is gone are all kept. With `orphanDays` over `0` they are deleted once that
+volume on `schedule` and keeps the newest `keep` ready snapshots of each; the job fails when a snapshot does not become ready within 30 minutes. The backups of a session whose workspace is gone are all kept. With `orphanDays` over `0` they are deleted once that
 many days old: those of deleted sessions, and also of idle sessions whose workspace was released
 (`sandboxes.workspace_release_days`, 7 by default), for which they may be the only copy of work that was not
 pushed. The job runs `sandbox.snapshots.backup.image`: mirror it for an air-gapped cluster. A session's own snapshots are listed and
