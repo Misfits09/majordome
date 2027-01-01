@@ -382,7 +382,6 @@ def test_only_a_gate_takes_a_new_base_or_a_bots_own_branch() -> None:
         {"method": "POST", "path": "/repos/acme/app/check-runs"},
         {"method": "PATCH", "path": "/repos/acme/app/check%2Druns/1"},
         {"method": "POST", "path": "/repos/acme/app/statuses/head111"},
-        {"graphql": "mutation { createCheckRun(input: {}) { id } }", "repository": "acme/app"},
     ],
 )
 async def test_only_a_gates_own_session_is_refused_check_writes(

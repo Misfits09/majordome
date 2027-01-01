@@ -68,16 +68,32 @@ _ALWAYS_DENIED = [
     r"^/orgs/[^/]+/hooks(/|$)",
     r"^/user/(installations|keys|gpg_keys|ssh_signing_keys|emails|social_accounts|codespaces)(/|$)",
 ]
-_DENIED_MUTATIONS = re.compile(
-    r"^(delete|archive|unarchive|transfer|update)Repository$|BranchProtection|Ruleset|DeployKey|"
-    r"Webhook|Secret|Team|Membership|Collaborator|Enterprise|Installation|Environment",
-    re.IGNORECASE,
+# The mutations that only change a repository's pull requests, issues, labels, branches or
+# commits. A mutation not named here (one that creates a repository, say) is refused.
+_ALLOWED_MUTATIONS = frozenset(
+    """
+    createPullRequest updatePullRequest closePullRequest reopenPullRequest mergePullRequest
+    revertPullRequest updatePullRequestBranch enablePullRequestAutoMerge
+    disablePullRequestAutoMerge enqueuePullRequest dequeuePullRequest
+    markPullRequestReadyForReview convertPullRequestToDraft requestReviews requestReviewsByLogin
+    resolveReviewThread unresolveReviewThread dismissPullRequestReview deletePullRequestReview
+    updatePullRequestReview updatePullRequestReviewComment deletePullRequestReviewComment
+    markFileAsViewed unmarkFileAsViewed
+    createIssue updateIssue closeIssue reopenIssue deleteIssue pinIssue unpinIssue
+    markIssueAsDuplicate unmarkIssueAsDuplicate addSubIssue removeSubIssue reprioritizeSubIssue
+    addAssigneesToAssignable removeAssigneesFromAssignable lockLockable unlockLockable
+    updateIssueComment deleteIssueComment minimizeComment unminimizeComment
+    addReaction removeReaction
+    createLabel updateLabel deleteLabel addLabelsToLabelable removeLabelsFromLabelable
+    clearLabelsFromLabelable
+    createRef updateRef updateRefs deleteRef mergeBranch createLinkedBranch deleteLinkedBranch
+    createCommitOnBranch
+    """.split()
 )
 _COMMENT_MUTATIONS = re.compile(
     r"^(addComment|addPullRequestReview\w*|submitPullRequestReview)$", re.IGNORECASE
 )
 _CHECK_WRITES = re.compile(rf"^{_REPO}/(check-runs|check-suites|statuses)(/|$)", re.IGNORECASE)
-_CHECK_MUTATIONS = re.compile(r"(create|update|rerequest)(Check|CommitStatus)", re.IGNORECASE)
 _NOT_AVAILABLE = (
     "This endpoint (secrets, keys, webhooks, installations, administration) is never "
     "available to the agent."
@@ -119,16 +135,17 @@ def _writable(method: str, path: str) -> bool:
 def _graphql_refusal(call: GraphqlCall) -> str | None:
     if call.is_read:
         return None
-    if any(_DENIED_MUTATIONS.search(name) for name in call.mutations):
-        return (
-            "That mutation changes settings, access or secrets and is not available to the agent."
-        )
     if any(_COMMENT_MUTATIONS.match(name) for name in call.mutations):
         # Only a REST or github_pull_request comment carries the mark that keeps it from
         # starting the mission that wrote it.
         return (
             "Post comments and reviews with github_pull_request (comment, review, "
             "reply_to_thread) or the REST endpoint, not with a GraphQL mutation."
+        )
+    if not _ALLOWED_MUTATIONS.issuperset(call.mutations):
+        return (
+            "Only GraphQL mutations on pull requests, issues, labels, branches and commits are "
+            "available to the agent."
         )
     if not REPOSITORY_NAME.match(call.repository):
         return "A GraphQL mutation needs the repository it changes (owner/name)."
@@ -229,8 +246,6 @@ async def _graphql_call(
     if parsed.is_read:
         return _render(await graphql(read, parsed.document, variables))
     access = await _write_access(write_for, parsed.repository)
-    if access.checks_refusal and any(_CHECK_MUTATIONS.search(n) for n in parsed.mutations):
-        raise GithubError(access.checks_refusal)
     result = await graphql(access, parsed.document, variables)
     return f"Mutation done{acted_as(access)}.\n" + _render(result)
 

@@ -284,7 +284,7 @@ class BranchPublisher:
 
     async def publish(self, session_id: str, spec: PublishSpec) -> PublishResult:
         sandbox = _Sandbox(self._driver, session_id, await self._repository_dir(session_id, spec))
-        branch = _validated_branch(spec.branch or await self._current_branch(sandbox))
+        branch = await self._branch_to_publish(sandbox, spec.branch)
         remote = await sandbox.git("git config --get remote.origin.url")
         target = self._target(remote)
         repository = repository_of(remote, target.host, nested=target.kind != "github")
@@ -355,6 +355,18 @@ class BranchPublisher:
             return await resolve_repository_dir(self._driver, session_id, spec.path or None)
         except RepositoryNotFoundError as err:
             raise PublishError(str(err)) from err
+
+    async def _branch_to_publish(self, sandbox: _Sandbox, wanted: str) -> str:
+        # The plan, the bundle and the re-sync all work on HEAD: another name would receive it.
+        if wanted:
+            _validated_branch(wanted)
+        current = await self._current_branch(sandbox)
+        if wanted and wanted != current:
+            raise PublishError(
+                f"Only the checked-out branch ({current}) can be published: switch to {wanted} "
+                "first, then publish again."
+            )
+        return _validated_branch(current)
 
     @staticmethod
     async def _current_branch(sandbox: _Sandbox) -> str:

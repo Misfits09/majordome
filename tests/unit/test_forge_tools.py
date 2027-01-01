@@ -20,6 +20,7 @@ from agent_core.permissions import approval_needed, changes_forge
 from agent_core.tools.forge import FORGE_TOOLS
 from agent_core.tools.registry import ToolRegistry
 from agent_core.tools.repository import InvalidRepositoryError, parse_any_repository
+from api.services.ci_state import forge_verdict
 from api.services.forge_access import forge_access_of
 from api.services.git_credentials import GitCredentialBundle, resolve_session_git_credentials
 from git_engine import forge_http
@@ -103,6 +104,34 @@ async def test_a_gitlab_log_is_only_what_the_job_said(
         "    indented 2026-12-13T09:56:24Z stays",
         "ERROR: Job failed: exit code 1",
     ]
+
+
+@pytest.mark.parametrize(
+    ("status", "bridge", "verdict"),
+    [("failed", "failed", "failed"), ("failed", None, "failed"), ("running", None, "pending")],
+)
+async def test_a_gitlab_pipeline_that_has_not_succeeded_never_reads_as_passed(
+    serve: Callable[[Handler], None], status: str, bridge: str | None, verdict: str
+) -> None:
+    """A child pipeline is reached through a trigger job, which the job list leaves out."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path.endswith("/pipelines"):
+            return httpx.Response(200, json=[{"id": 5, "status": status}])
+        if path.endswith("/bridges"):
+            found = [{"id": 2, "stage": "test", "name": "child", "status": bridge}]
+            return httpx.Response(200, json=found if bridge else [])
+        return httpx.Response(200, json=[{"id": 1, "name": "lint", "status": "success"}])
+
+    serve(handler)
+    jobs = await _engine().forges["gitlab"].jobs("group/sub/app", "a" * 40, "t")
+
+    assert forge_verdict(jobs).state == verdict
+    if bridge:
+        assert [(job.id, job.name) for job in jobs if job.state == "failure"] == [
+            ("", "test/child")
+        ]
 
 
 async def test_a_token_without_a_scope_is_told_which_one(
