@@ -159,11 +159,12 @@ class SlackRevisitsMixin(SlackAssistantState):
         team = str(event.get("team") or self.team_id or "")
         self._bind_tenant(await self._workspace_org(team))
         thread = await self._private_thread_at(channel_id, thread_ts, team)
+        key_ts = await self._dm_session_thread(channel_id, thread_ts, team)
         candidates = (
             [(thread.session_id, thread)]
             if thread is not None
             else [
-                (self.get_session_id(channel_id, thread_ts, private_for=private_for), None)
+                (self.get_session_id(channel_id, key_ts, private_for=private_for), None)
                 for private_for in (user_id, None)
             ]
         )

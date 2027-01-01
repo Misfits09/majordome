@@ -56,6 +56,12 @@ class PrivateThread:
     origin_channel_type: str = "channel"
 
 
+# The ``origin_channel_type`` of a row that is no private thread: the thread of a later direct
+# message, which runs the session of the conversation it continues (keyed on ``origin_thread_ts``).
+# A private request is never made in a direct message, so no private row reads so.
+CONTINUED_DM = "im"
+
+
 class PrivateThreadStore(Protocol):
     """Where a DM thread finds its private session again, on any replica, after a restart."""
 
@@ -217,6 +223,38 @@ class SlackPrivateThreadsMixin(SlackAssistantState):
         self, channel_id: str, thread_ts: str, team_id: str
     ) -> PrivateThread | None:
         """The private thread a direct-message thread is, if it is one."""
+        row = await self._dm_thread_row(channel_id, thread_ts, team_id)
+        return None if row is not None and row.origin_channel_type == CONTINUED_DM else row
+
+    async def _dm_session_thread(self, channel_id: str, thread_ts: str, team_id: str) -> str:
+        """The thread the session of ``thread_ts`` is keyed on: itself, except under a direct
+        message that continued an earlier conversation."""
+        row = await self._dm_thread_row(channel_id, thread_ts, team_id)
+        if row is None or row.origin_channel_type != CONTINUED_DM:
+            return thread_ts
+        return row.origin_thread_ts
+
+    async def _remember_continued_dm(
+        self,
+        org_id: str,
+        *,
+        channel_id: str,
+        thread_ts: str,
+        key_ts: str,
+        session_id: str,
+        user_id: str,
+    ) -> None:
+        row = PrivateThread(
+            channel_id, thread_ts, session_id, user_id, channel_id, key_ts, CONTINUED_DM
+        )
+        try:
+            await self._private_threads.remember(org_id, row)
+        except Exception as err:
+            logger.warning("Could not record the thread continuing %s: %s", session_id, err)
+
+    async def _dm_thread_row(
+        self, channel_id: str, thread_ts: str, team_id: str
+    ) -> PrivateThread | None:
         if not (channel_id.startswith("D") and thread_ts):
             return None
         org_id = await self._workspace_org(team_id or self.team_id or "")

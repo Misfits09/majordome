@@ -423,8 +423,13 @@ class SlackGatesMixin(SlackAssistantState):
             return False
         if not prompt:
             return False
-        task = asyncio.create_task(
-            self.process_incoming_request(
+        # A private session is not the clicked thread's: its DM thread names it. A continued
+        # direct message's is found by ``process_incoming_request``.
+        private = await self._private_thread_at(channel_id, thread_ts, team_id)
+        request = (
+            self._ask_in_private_thread(private, prompt, team_id=team_id or None)
+            if private is not None and private.session_id == session_id
+            else self.process_incoming_request(
                 channel_id=channel_id,
                 thread_ts=thread_ts,
                 raw_text=prompt,
@@ -434,6 +439,7 @@ class SlackGatesMixin(SlackAssistantState):
                 team_id=team_id or None,
             )
         )
+        task = asyncio.create_task(request)
         self._background.add(task)
         task.add_done_callback(self._background.discard)
         return True
@@ -450,12 +456,13 @@ class SlackGatesMixin(SlackAssistantState):
         clicker = str(event.get("user", ""))
         team = str(body.get("team_id") or self.team_id or "")
         private = await self._private_thread_at(channel, thread_ts, team)
+        key_ts = await self._dm_session_thread(channel, thread_ts, team)
         self._bind_tenant(await self._workspace_org(team))
         running = False
         for session_id in (
             *((private.session_id,) if private is not None else ()),
-            self.get_session_id(channel, thread_ts, private_for=clicker),
-            self.get_session_id(channel, thread_ts),
+            self.get_session_id(channel, key_ts, private_for=clicker),
+            self.get_session_id(channel, key_ts),
         ):
             waited_on = session_id in self._active_turns
             if await self._stop_theirs(session_id, clicker):
@@ -556,9 +563,10 @@ class SlackGatesMixin(SlackAssistantState):
         """The sessions a stop in this thread may mean: the sender's private one, the shared
         one, and for a top-level direct message every session of that conversation (it
         continues an earlier thread)."""
+        key_ts = await self._dm_session_thread(channel, thread_ts, str(event.get("team") or ""))
         found = [
-            self.get_session_id(channel, thread_ts, private_for=user),
-            self.get_session_id(channel, thread_ts),
+            self.get_session_id(channel, key_ts, private_for=user),
+            self.get_session_id(channel, key_ts),
         ]
         if event.get("channel_type") == "im" and not event.get("thread_ts"):
             found += await self._running_in(org_id, channel)

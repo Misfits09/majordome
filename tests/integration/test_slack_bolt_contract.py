@@ -15,6 +15,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from slack_assistant.block_kit import session_block_id
 from slack_assistant.bot import SlackBot
 from slack_assistant.policy import SlackOrgPolicy
 from slack_bolt.async_app import AsyncApp
@@ -792,3 +793,126 @@ async def test_a_top_level_dm_stop_reaches_a_turn_this_replica_only_knows_from_t
     await bolt.dispatch({**stop, "event_id": "Ev_TOP_STOP"})
 
     assert cancelled == [session_id]
+
+
+def _answer_click(block: dict[str, Any], thread_ts: str, message_ts: str) -> dict[str, Any]:
+    """The requester's click on the first option of a question posted in their direct messages."""
+    return {
+        "type": "block_actions",
+        "team": {"id": "T1"},
+        "user": {"id": "U1", "team_id": "T1"},
+        "api_app_id": "A1",
+        "channel": {"id": "D1"},
+        "container": {"thread_ts": thread_ts, "message_ts": message_ts},
+        "response_url": "https://slack.test/response",
+        "trigger_id": "t-answer",
+        "actions": [block["elements"][0] | {"block_id": block.get("block_id", "")}],
+    }
+
+
+def _asked_with_buttons(bolt: BoltStack) -> list[dict[str, Any]]:
+    return [
+        block
+        for message in bolt.client.sent("chat.postMessage")
+        for block in (
+            json.loads(message["blocks"])
+            if isinstance(message.get("blocks"), str)
+            else message.get("blocks") or []
+        )
+        if block.get("type") == "actions"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_continued_direct_message_is_one_conversation_in_every_thread_under_it(
+    bolt: BoltStack,
+) -> None:
+    model = bolt.stack.model
+    first, second = "1700000100.000200", "1700000160.000200"
+    session = bolt.assistant.get_session_id("D1", first)
+    await bolt.dispatch(
+        _direct_message(text="the earlier subject", ts=first) | {"event_id": "Ev_1"}
+    )
+    await bolt.settle()
+
+    model.script = [("ask_question", {"question": "Which database?", "options": ["pg", "no"]})]
+    turn = asyncio.create_task(
+        bolt.dispatch(_direct_message(text="add persistence", ts=second) | {"event_id": "Ev_2"})
+    )
+    await _wait_for(lambda: bool(_asked_with_buttons(bolt)))
+    (buttons,) = _asked_with_buttons(bolt)
+    await bolt.dispatch(_answer_click(buttons, second, "9.0"))
+    await asyncio.wait_for(turn, 10)
+    await bolt.settle()
+    assert "Only the person who asked" not in json.dumps(bolt.responses)
+
+    await bolt.dispatch(
+        _direct_message(text="detail that", ts="1700000200.000200", thread_ts=second)
+        | {"event_id": "Ev_3"}
+    )
+    await bolt.settle()
+    assert "the earlier subject" in json.dumps(model.agent_requests()[-1].messages, default=str)
+
+    cancelled: list[str] = []
+
+    async def cancel_turn(session_id: str) -> None:
+        cancelled.append(session_id)
+
+    bolt.assistant.orchestrator.cancel_turn = cancel_turn  # type: ignore[method-assign]
+    model.gate = asyncio.Event()
+    model.started.clear()
+    turn = asyncio.create_task(
+        bolt.dispatch(
+            _direct_message(text="go on", ts="1700000260.000200", thread_ts=second)
+            | {"event_id": "Ev_4"}
+        )
+    )
+    await asyncio.wait_for(model.started.wait(), 5)
+    await _wait_for(lambda: session in bolt.assistant._active_turns)
+    stop = _stop_click("U1", "Ev_DM_STOP")
+    stop["event"] = {**stop["event"], "channel": "D1", "thread_ts": second}
+    try:
+        await bolt.dispatch(stop)
+        assert cancelled == [session]
+    finally:
+        model.gate.set()
+        await asyncio.wait_for(turn, 10)
+
+
+@pytest.mark.asyncio
+async def test_a_private_question_answered_after_a_restart_continues_in_its_session(
+    bolt: BoltStack,
+) -> None:
+    session = _private(bolt)
+    await bolt.dispatch(payload("event_app_mention"))
+    await bolt.settle()
+    thread = await bolt.assistant._known_private_thread(session)
+    assert thread is not None
+
+    async def stored_question(*_: Any) -> str:
+        return "You asked which database; the answer is pg."
+
+    bolt.assistant._answer_stored_question_fn = stored_question
+    # Nothing in memory after the restart: the click carries only what its message holds.
+    block = {
+        "block_id": session_block_id(session),
+        "elements": [
+            {
+                "type": "button",
+                "text": {"type": "plain_text", "text": "pg"},
+                "action_id": "question_option_select_0",
+                "value": "q1:pg",
+            }
+        ],
+    }
+    await bolt.dispatch(_answer_click(block, thread.dm_thread_ts, "9.0"))
+    await _wait_for(lambda: len(bolt.stack.model.agent_requests()) == 2)
+    await bolt.settle()
+
+    resumed = json.dumps(bolt.stack.model.agent_requests()[-1].messages, default=str)
+    assert "the answer is pg" in resumed
+    record = await bolt.stack.store.get_session(session)
+    assert record is not None
+    assert "the answer is pg" in json.dumps(record.conversation_history, default=str)
+    answer = bolt.client.sent("chat.postMessage")[-1]
+    assert (answer["channel"], answer.get("thread_ts")) == ("D1", thread.dm_thread_ts)
