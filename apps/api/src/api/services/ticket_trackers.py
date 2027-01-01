@@ -19,6 +19,7 @@ from typing import Any
 
 import httpx
 
+from api.services.webhook_secrets import has_other_organizations
 from specifications.interfaces.automation import TriggerEvent
 
 logger = logging.getLogger(__name__)
@@ -175,11 +176,30 @@ def _json(body: bytes) -> dict[str, Any]:
     return payload if isinstance(payload, dict) else {}
 
 
-async def post_outcome(metadata: dict[str, Any], text: str, link: str = "") -> bool:
+async def _may_comment(org_id: str, db_mgr: Any) -> bool:
+    """One set of tracker credentials reaches every ticket, whichever organization asks: an
+    instance with several organizations names the one they belong to."""
+    owner = os.getenv("TRACKER_TOKENS_ORG_ID", "").strip()
+    if owner:
+        return owner == org_id
+    if getattr(db_mgr, "session_factory", None) is None:
+        return True
+    async with db_mgr.session() as session:
+        return not await has_other_organizations(session, org_id)
+
+
+async def post_outcome(
+    org_id: str, db_mgr: Any, metadata: dict[str, Any], text: str, link: str = ""
+) -> bool:
     """Comment the session's outcome on the ticket that started it, with the session's address
     when there is one; False when it could not."""
     source, key = str(metadata.get(TICKET_SOURCE_KEY) or ""), str(metadata.get(TICKET_KEY) or "")
     if not key or source not in ("jira_issue", "linear_issue"):
+        return False
+    if not await _may_comment(org_id, db_mgr):
+        logger.warning(
+            "No comment on %s: set TRACKER_TOKENS_ORG_ID to the organization it belongs to", key
+        )
         return False
     summary = text.strip()[:MAX_COMMENT_CHARS]
     try:

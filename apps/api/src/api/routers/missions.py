@@ -589,7 +589,21 @@ def _new_secrets(mission: Mission, kept: dict[str, str]) -> tuple[dict[str, str]
     return stored, shown
 
 
-async def managed_mission(request: Request, mission_id: str) -> tuple[str, Viewer, Mission]:
+def _belongs_to_someone_else(mission: Mission, viewer: Viewer) -> bool:
+    return mission.scope == "user" and mission.user_id != viewer.user_id
+
+
+_OWNER_ONLY = (
+    "Only its owner can change or run a personal mission: an administrator can switch it off, "
+    "move it or delete it."
+)
+
+
+async def managed_mission(
+    request: Request, mission_id: str, *, any_manager: bool = False
+) -> tuple[str, Viewer, Mission]:
+    """A mission the caller manages. Somebody else's personal mission runs as them: only
+    ``any_manager`` (switching off, moving, deleting) lets an administrator through."""
     org_id, viewer = await request_viewer(request)
     mission = await mission_store(request.app).get(org_id, mission_id)
     if mission is None or not (visible(mission, viewer) or manageable(mission, viewer)):
@@ -598,6 +612,8 @@ async def managed_mission(request: Request, mission_id: str) -> tuple[str, Viewe
         raise HTTPException(
             status_code=403, detail="Only those who manage this mission can do this."
         )
+    if not any_manager and _belongs_to_someone_else(mission, viewer):
+        raise HTTPException(status_code=403, detail=_OWNER_ONLY)
     return org_id, viewer, mission
 
 
@@ -751,10 +767,15 @@ async def replace_mission(
 
 
 async def _save_edit(
-    mission_id: str, body: MissionBody, request: Request, fields: set[str]
+    mission_id: str,
+    body: MissionBody,
+    request: Request,
+    fields: set[str],
+    *,
+    any_manager: bool = False,
 ) -> CreatedMissionView:
     """Save ``fields`` of the mission as ``body`` describes it."""
-    org_id, viewer, current = await managed_mission(request, mission_id)
+    org_id, viewer, current = await managed_mission(request, mission_id, any_manager=any_manager)
     _, _, roles = _get_request_identity(request)
     _check_fields(body, _forges(request))
     mission = await _owned(
@@ -794,14 +815,19 @@ async def change_mission(
 ) -> CreatedMissionView:
     """Change some fields of a mission (`{"enabled": false}` switches it off). A list
     (`triggers`, `deliveries`) is replaced whole."""
-    org_id, viewer, mission = await managed_mission(request, mission_id)
+    org_id, viewer, mission = await managed_mission(request, mission_id, any_manager=True)
     changes = body.model_dump(include=body.model_fields_set)
+    others = _belongs_to_someone_else(mission, viewer)
+    if others and (set(changes) - _OWNER - {"enabled"} or changes.get("enabled")):
+        raise HTTPException(status_code=403, detail=_OWNER_ONLY)
     store = mission_store(request.app)
     stored = await store.secrets(org_id, mission_id)
     if set(changes) - {"enabled"}:
         kept = _view(mission, viewer, stored).model_dump(include=set(MissionBody.model_fields))
         fields = {f for name in changes for f in (OWNER_FIELDS if name in _OWNER else {name})}
-        return await _save_edit(mission_id, MissionBody(**{**kept, **changes}), request, fields)
+        return await _save_edit(
+            mission_id, MissionBody(**{**kept, **changes}), request, fields, any_manager=others
+        )
     # Switching a mission off must work even when something else about it is no longer accepted
     # (an agent its runs lost, a schedule): only this field is written.
     try:
@@ -815,7 +841,7 @@ async def change_mission(
 async def delete_mission(mission_id: str, request: Request) -> dict[str, str]:
     """Delete a mission. Its waiting runs are withdrawn and its running ones stopped first (a
     required check reports `failure`)."""
-    _, _, mission = await managed_mission(request, mission_id)
+    _, _, mission = await managed_mission(request, mission_id, any_manager=True)
     if is_built_in(mission):
         raise HTTPException(
             status_code=409,

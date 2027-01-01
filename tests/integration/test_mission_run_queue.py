@@ -725,6 +725,64 @@ async def test_the_built_in_mission_started_without_an_author_has_an_owner(
     assert owners == [f"boss_{deployment.org}", service_member_id(mission.id)]
 
 
+def _push(repository: str, sha: str) -> TriggerEvent:
+    return TriggerEvent(
+        source="github_pr", repository=repository, number=7, title="Change", head_sha=sha,
+        base_branch="main", actor="grace", trusted=True, delivery_id=uuid.uuid4().hex,
+        action="synchronize",
+    )  # fmt: skip
+
+
+async def test_a_postponed_review_never_takes_over_from_a_newer_commits_review(
+    deployment: Deployment, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mission = await deployment.mission(
+        mode="review",
+        triggers=(MissionTrigger("github_pr"),),
+        deliveries=(Delivery("github_check", check_name="gate"),),
+    )
+    repository = f"acme/{uuid.uuid4().hex[:8]}"
+    _fails_once(deployment.state.session_store, "create_session", monkeypatch)
+    deployment.gate = asyncio.Event()
+
+    older = await start_run(deployment.app, mission, _push(repository, "a" * 40), retry="platform")
+    newer = await start_run(deployment.app, mission, _push(repository, "b" * 40))
+    assert (older.status, newer.status) == ("scheduled", "created")
+    await deployment.due_now(mission)
+    await start_due_runs(deployment.app, deployment.admin)
+
+    runs = {r.id: r for r in await deployment.runs(mission)}
+    assert runs[newer.run_id].status == "running"
+    assert runs[older.run_id].status == "skipped"
+    assert "newer commit" in str(runs[older.run_id].error)
+    assert await deployment.waiting(mission) == []
+
+
+async def test_a_mission_that_changed_owner_works_in_a_session_of_its_new_identity(
+    deployment: Deployment,
+) -> None:
+    boss = f"boss_{deployment.org}"
+    mission = await deployment.mission(
+        **ON_COMMENTS, scope="user", user_id=boss, deliveries=(Delivery("session"),)
+    )
+    first = await start_run(deployment.app, mission, _comment("one"), "grace")
+    await deployment.quiet()
+    moved = await deployment.state.mission_store.save(
+        replace(mission, scope="org", user_id=None, run_as=""), lambda _m, kept: kept
+    )
+
+    second = await start_run(deployment.app, moved, _comment("two"), "grace")
+    await deployment.quiet()
+    third = await start_run(deployment.app, moved, _comment("three"), "grace")
+    await deployment.quiet()
+
+    assert second.status == "created" and second.session_id != first.session_id
+    assert (third.status, third.session_id) == ("resumed", second.session_id)
+    sessions = deployment.state.session_store
+    held = await sessions.get_session(second.session_id, deployment.org)
+    assert held is not None and held.tenant_user_id == service_member_id(mission.id)
+
+
 async def test_an_items_earlier_session_is_carried_on_by_its_organization_only(
     deployment: Deployment,
 ) -> None:

@@ -265,6 +265,7 @@ Command (stdio) MCP servers run in their own pod or container, the `mcp-runner` 
 | `JIRA_BASE_URL`, `JIRA_EMAIL`, `JIRA_API_TOKEN` | string | `None` | Where and as whom a session started from a Jira issue comments its outcome on the issue. |
 | `LINEAR_WEBHOOK_SECRET` | string | `None` | The deployment's signing secret of Linear webhooks (`POST /v1/webhooks/linear`); see [webhook secrets](/administer/forges#webhook-secrets). |
 | `LINEAR_API_KEY` | string | `None` | Key a session started from a Linear issue comments its outcome with. |
+| `TRACKER_TOKENS_ORG_ID` | string | `None` | The only organization whose sessions comment with the Jira and Linear credentials above. Required when the deployment serves several organizations: left empty there, nothing is commented. |
 
 ### Microsoft Teams, Mattermost and Discord
 

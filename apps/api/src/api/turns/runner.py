@@ -1192,6 +1192,8 @@ class TurnRunner:
             # A Jira or Linear ticket that started the session hears how it went.
             base = public_base_url()
             await ticket_trackers.post_outcome(
+                session.tenant_org_id,
+                self.req.db_mgr,
                 session.metadata or {},
                 str(details.get("answer") or ""),
                 f"{base}/chat/{session.session_id}" if base else "",

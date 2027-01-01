@@ -39,6 +39,7 @@ from api.services.mission_delayed import (
     DelayedRunStore,
     event_json,
     new_run_id,
+    stamped,
 )
 from api.services.mission_delivery import (
     fail_late_check,
@@ -77,6 +78,7 @@ from api.services.opened_repositories import (
 )
 from api.services.outside_text import quoted, titled
 from api.services.repository_hint import with_repositories_hint
+from api.services.run_credentials import RunCredentialStore
 from api.services.sandbox_network import NETWORK_ACCESS_KEY
 from api.turns.tasks import start_turn
 from specifications.interfaces.automation import (
@@ -131,15 +133,21 @@ async def run_identity(app: FastAPI, mission: Mission, fallback: str) -> str:
     """The member a run acts as: a personal mission's owner; a shared mission's own service
     member (made once, a member of the organization and of its team); for the built-in mission,
     ``fallback`` (the event's author, or who started it by hand) when there is one."""
-    if mission.scope == "user" and mission.user_id:
-        return mission.user_id
-    if fallback and is_built_in(mission):
-        return fallback
-    member = mission.run_as or service_member_id(mission.id)
+    member = _identity_of(mission, fallback)
+    if (mission.scope == "user" and mission.user_id) or (fallback and is_built_in(mission)):
+        return member
     await _made_once(app, mission.org_id, lambda db: _ensure_service_member(db, mission, member))
     if mission.run_as != member:
         await mission_store(app).set_run_as(mission.org_id, mission.id, member)
     return member
+
+
+def _identity_of(mission: Mission, fallback: str) -> str:
+    if mission.scope == "user" and mission.user_id:
+        return mission.user_id
+    if fallback and is_built_in(mission):
+        return fallback
+    return mission.run_as or service_member_id(mission.id)
 
 
 async def _made_once(app: FastAPI, org_id: str, make: Callable[[Any], Awaitable[None]]) -> None:
@@ -236,7 +244,10 @@ def session_id_for(mission: Mission, event: TriggerEvent, *, by_organization: bo
             slug += f"_{hashlib.sha256(mission.org_id.encode()).hexdigest()[:8]}"
     else:
         prefix = f"m{mission.id.removeprefix('mission_')[:8]}"
-    session_id = f"{prefix}_{slug}"
+    return _bounded_id(f"{prefix}_{slug}")
+
+
+def _bounded_id(session_id: str) -> str:
     if len(session_id) <= MAX_SESSION_ID_CHARS:
         return session_id
     # Cut, a long path loses its number: two merge requests would share one session.
@@ -256,6 +267,31 @@ async def _item_session(
             return earlier, held
     session_id = session_id_for(mission, event)
     return session_id, await sessions.get_session(session_id, mission.org_id, include_history=False)
+
+
+async def _run_session(
+    app: FastAPI,
+    mission: Mission,
+    event: TriggerEvent,
+    fallback_owner: str,
+    waiting: DelayedRun | None,
+) -> tuple[str, SessionRecord | None]:
+    """The item's session, unless it belongs to somebody the run no longer acts as (the mission
+    changed owner): a turn runs as its session's owner. The built-in mission's sessions are
+    shared by whoever comments on the item."""
+    sessions = app.state.session_store
+    if waiting is not None and waiting.session_id:
+        session_id = waiting.session_id
+        held = await sessions.get_session(session_id, mission.org_id, include_history=False)
+    else:
+        session_id, held = await _item_session(app, mission, event)
+    if is_built_in(mission):
+        return session_id, held
+    owner = _identity_of(mission, fallback_owner or mission.created_by)
+    while held is not None and held.tenant_user_id != owner:
+        session_id = _bounded_id(f"{session_id}_{hashlib.sha256(owner.encode()).hexdigest()[:6]}")
+        held = await sessions.get_session(session_id, mission.org_id, include_history=False)
+    return session_id, held
 
 
 def _task(mission: Mission, event: TriggerEvent, follow_up: bool, reviewed_sha: str) -> str:
@@ -558,14 +594,9 @@ async def start_run(
     (nobody else can repeat a schedule), or the caller, who gets the error."""
     db_mgr = getattr(app.state, "db_manager", None)
     token = current_tenant_org_id.set(mission.org_id)
+    event = stamped(event)
     try:
-        if waiting is not None and waiting.session_id:
-            session_id = waiting.session_id
-            existing = await app.state.session_store.get_session(
-                session_id, mission.org_id, include_history=False
-            )
-        else:
-            session_id, existing = await _item_session(app, mission, event)
+        session_id, existing = await _run_session(app, mission, event, fallback_owner, waiting)
         reviewed = str(metadata_of(existing).get(REVIEWED_SHA_KEY) or "")
         if _already_reviewed(mission, event, metadata_of(existing)):
             if waiting is not None:
@@ -599,6 +630,8 @@ async def start_run(
             replaces=check_delivery(mission) is not None,
             from_queue=waiting is not None,
         )
+        if admission.status == "skipped":
+            await RunCredentialStore(db_mgr).delete(mission.org_id, run.id)
         if admission.status != "started":
             return _not_started(mission, run, admission)
         try:

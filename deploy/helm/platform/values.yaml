@@ -410,6 +410,9 @@ integrations:
   # The only organization the gitlab.token and bitbucket.token below may be used for (empty: every
   # one). Set it when the deployment serves several organizations.
   forgeTokensOrgId: ""
+  # The only organization whose sessions may comment with the Jira and Linear credentials below.
+  # Required when the deployment serves several organizations: without it nothing is commented.
+  trackerTokensOrgId: ""
   gitlab:
     url: ""  # empty: https://gitlab.com
     webhookSecret: ""

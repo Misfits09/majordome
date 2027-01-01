@@ -22,7 +22,7 @@ from fastapi import FastAPI
 from api.db.session import current_tenant_org_id
 from api.services.fair_share import fair_share_of
 from api.services.mission_admission import WAITS_FOR_MISSION
-from api.services.mission_delayed import DelayedRunStore, new_run_id
+from api.services.mission_delayed import DelayedRunStore, new_run_id, stamped
 from api.services.mission_delivery import mission_store
 from api.services.mission_records import StartRetry
 from api.services.mission_runs import RunOutcome, start_run
@@ -54,6 +54,7 @@ async def start_or_delay(
     """Start the run now, or keep the event until the delay of the trigger that took it. The run
     has its id from here on, whenever it starts."""
     run_id = run_id or new_run_id()
+    event = stamped(event)
     delay = trigger_delay(mission.triggers, event)
     if not delay:
         return await start_run(

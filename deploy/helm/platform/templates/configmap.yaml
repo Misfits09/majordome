@@ -135,6 +135,7 @@ data:
   MATTERMOST_URL: {{ .mattermost.url | default "" | quote }}
   DISCORD_GUILD_IDS: {{ .discord.guildIds | default "" | quote }}
   FORGE_TOKENS_ORG_ID: {{ .forgeTokensOrgId | default "" | quote }}
+  TRACKER_TOKENS_ORG_ID: {{ .trackerTokensOrgId | default "" | quote }}
   CHAT_BRIDGE_ORG_ID: {{ .chatOrgId | default "" | quote }}
   {{- end }}
   MAJORDOME_PERSONAL_MISSION_CHECKS: {{ .Values.backend.personalMissionChecks | default "" | quote }}

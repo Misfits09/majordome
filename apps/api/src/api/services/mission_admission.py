@@ -17,10 +17,11 @@ from typing import Any, Literal
 from sqlalchemy import delete, select, update
 
 from api.db.models import MissionDelayedRunModel, MissionModel, MissionRunModel
-from api.services.mission_delayed import DelayedRun, DelayedRunStore, row_of
+from api.services.mission_delayed import DelayedRun, DelayedRunStore, event_json, row_of
 from api.services.mission_records import START_FAILED, RunStore, run_row
 from api.services.settings import effective_settings
 from specifications.interfaces.automation import (
+    COMMENT_SOURCES,
     LIVE_SOURCE,
     MAX_QUEUED_RUNS_PER_MISSION,
     OPEN_RUN_STATUSES,
@@ -35,6 +36,7 @@ WAITS_FOR_ITEM = "The run waits for the current run on the same item to end."
 WAITS_FOR_MISSION = "The run waits: the mission has as many runs at once as it may have."
 FULL = "This mission has too many runs waiting for another to end."
 OFF = "The mission is switched off, or was deleted."
+SUPERSEDED = "A newer commit arrived: this one is not reviewed."
 
 Status = Literal["started", "queued", "skipped", "duplicate", "full", "off"]
 
@@ -56,6 +58,26 @@ class _Known:
     # The run itself: recorded already, or among the waiting ones.
     recorded: MissionRun | None
     is_waiting: bool
+    # The events of the mission's runs, recorded and waiting, for a review to find the latest head.
+    seen: tuple[dict[str, Any], ...] = ()
+
+
+def _superseded(event: TriggerEvent, seen: tuple[dict[str, Any], ...]) -> bool:
+    """Whether an event taken later named another head for the same pull request."""
+    heads = [
+        other
+        for other in seen
+        if other.get("repository") == event.repository
+        and other.get("number") == event.number
+        and other.get("head_sha")
+        and other.get("source") not in COMMENT_SOURCES
+    ]
+    latest = max(heads, key=lambda other: other.get("received_at") or 0, default=None)
+    return (
+        latest is not None
+        and latest["head_sha"] != event.head_sha
+        and (latest.get("received_at") or 0) > event.received_at
+    )
 
 
 async def concurrent_runs_of(db_mgr: Any, org_id: str) -> int:
@@ -80,6 +102,9 @@ def _decide(
     others = [w for w in known.waiting if w[0] != run.id]
     if run.source == LIVE_SOURCE:
         return Admission("started")  # Its caller is connected; live runs have a cap of their own.
+    reviews_a_head = event.head_sha and event.source not in COMMENT_SOURCES
+    if reviews_a_head and _superseded(event, known.seen):
+        return Admission("skipped", SUPERSEDED)
     sources = [*(o[2] for o in known.open_runs), *(w[2] for w in others)]
     # A person who runs a scheduled run again wants it: only a firing gives way.
     if run.source == "schedule" and event.action != RERUN and "schedule" in sources:
@@ -126,9 +151,12 @@ class RunQueue:
             run.id, run.org_id, run.mission_id, event, fallback_owner, now, now,
             session_id=run.session_id, queued_at=time.time_ns(),
         )  # fmt: skip
-        skipped = replace(run, status="skipped", session_id="", finished_at=now, error=SKIPPED)
+        skipped = replace(run, status="skipped", session_id="", finished_at=now)
+        reviews = replaces or mission.mode == "review"
         if self._db is None:
             known = self._in_memory(run)
+            if reviews:
+                known = replace(known, seen=_seen_in_memory(run.mission_id))
             decided = _decide(run, event, known, limit, replaces, from_queue)
             admission = self._bounded(decided, known)
             self._keep_in_memory(admission, run, skipped, item, waits)
@@ -142,6 +170,8 @@ class RunQueue:
             if enabled is None or not (enabled or run.source == "api"):
                 return Admission("off", OFF)
             known = await _read(session, run)
+            if reviews:
+                known = replace(known, seen=await _seen(session, run.mission_id, event.number))
             decided = _decide(run, event, known, limit, replaces, from_queue)
             admission = self._bounded(decided, known)
             await _write(session, admission, run, skipped, item, waits, from_queue)
@@ -189,7 +219,9 @@ class RunQueue:
                 held[run.id] = waits
         elif admission.status in ("started", "skipped"):
             held.pop(run.id, None)
-            kept = run if admission.status == "started" else skipped
+            kept = (
+                run if admission.status == "started" else replace(skipped, error=admission.reason)
+            )
             RunStore._MEMORY[run.id] = (kept, dict(item))
 
 
@@ -217,6 +249,35 @@ async def _read(session: Any, run: MissionRun) -> _Known:
     )
 
 
+def _seen_in_memory(mission_id: str) -> tuple[dict[str, Any], ...]:
+    ran = (
+        item.get("event") or {}
+        for run, item in RunStore._MEMORY.values()
+        if run.mission_id == mission_id
+    )
+    waits = (
+        event_json(run.event)
+        for run in DelayedRunStore._MEMORY.values()
+        if run.mission_id == mission_id
+    )
+    return (*ran, *waits)
+
+
+async def _seen(session: Any, mission_id: str, number: int) -> tuple[dict[str, Any], ...]:
+    ran, waits = MissionRunModel, MissionDelayedRunModel
+    items = await session.scalars(
+        select(ran.item).where(
+            ran.mission_id == mission_id, ran.item["number"].as_integer() == number
+        )
+    )
+    events = await session.scalars(
+        select(waits.event).where(
+            waits.mission_id == mission_id, waits.event["number"].as_integer() == number
+        )
+    )
+    return (*((item or {}).get("event") or {} for item in items), *events)
+
+
 async def _write(
     session: Any,
     admission: Admission,
@@ -241,4 +302,5 @@ async def _write(
         await session.execute(delete(row).where(row.id == run.id))
         # The same call after its first start failed.
         await session.execute(delete(MissionRunModel).where(MissionRunModel.id == run.id))
-        session.add(run_row(run if admission.status == "started" else skipped, item))
+        kept = run if admission.status == "started" else replace(skipped, error=admission.reason)
+        session.add(run_row(kept, item))

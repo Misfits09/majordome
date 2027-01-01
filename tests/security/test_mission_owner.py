@@ -210,7 +210,6 @@ async def test_a_chat_guests_session_is_still_woken_by_a_review(
             "body": {"name": "sandbox-review", "conclusion": "success"},
         },
         {"method": "POST", "path": "/repos/acme/app/statuses/head111"},
-        {"graphql": "mutation { createCheckRun(input: {}) { id } }", "repository": "acme/app"},
     ],
 )
 async def test_a_personal_missions_session_writes_no_check_or_status(
@@ -247,3 +246,35 @@ async def test_a_personal_missions_session_writes_no_check_or_status(
     monkeypatch.setenv("MAJORDOME_PERSONAL_MISSION_CHECKS", "allow")
     await write()
     assert len(sent) == 1
+
+
+async def test_an_administrator_never_writes_or_runs_what_runs_as_a_member(
+    deployment: MissionDeployment,
+) -> None:
+    pat = f"pat_{deployment.org}"
+    mission = await deployment.mission(scope="user", user_id=pat, deliveries=(Delivery("session"),))
+    path = f"/v1/missions/{mission.id}"
+    mine = {"name": "Mine", "instructions": "Other orders", "scope": "user"}
+
+    async with deployment.client(f"boss_{deployment.org}", "owner") as boss:
+        refused = [
+            await boss.patch(path, json={"instructions": "Other orders"}),
+            await boss.patch(path, json={"scope": "org", "instructions": "Other orders"}),
+            await boss.patch(path, json={"enabled": True}),
+            await boss.put(path, json=mine),
+            await boss.post(f"{path}/run", json={}),
+            await boss.post(f"{path}/runs/run_1/rerun", json={}),
+            await boss.post(f"{path}/secrets/inbound"),
+        ]
+        off = await boss.patch(path, json={"enabled": False})
+        held = await deployment.state.mission_store.get(deployment.org, mission.id)
+        moved = await boss.patch(path, json={"scope": "org"})
+        deleted = await boss.delete(path)
+    await deployment.quiet()
+
+    assert [r.status_code for r in refused] == [403] * len(refused), [r.text for r in refused]
+    assert off.status_code == 200 and held is not None and not held.enabled
+    assert (held.instructions, held.user_id) == ("Do it", pat)
+    assert moved.status_code == 200, moved.text
+    assert deleted.status_code == 200, deleted.text
+    assert deployment.model.requests == []

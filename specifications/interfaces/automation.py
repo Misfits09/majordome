@@ -501,6 +501,9 @@ class TriggerEvent:
     # How many times a run of this event was postponed because it could not start (a harness's
     # usage or concurrency limit); bounds the retries.
     attempt: int = 0
+    # When the platform first took the event (nanoseconds), kept when it is run again later: a
+    # review of a head that a later event replaced is not done.
+    received_at: int = 0
 
 
 # ``paused``: the caller of a live run left; it can come back (``LiveOptions.resume_minutes``).
