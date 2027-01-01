@@ -115,7 +115,6 @@ class CliAdapter(ABC):
     # An interrupt also stops the commands the turn started (else the process is closed).
     stops_commands: bool = True
     # The CLI holds the turn's spend cap itself (else the engine does).
-    enforces_budget: bool = False
     # The session's permission mode (``plan`` ... ``bypass``), set by the engine at start.
     permission_mode: str = "auto"
 

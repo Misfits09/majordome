@@ -16216,7 +16216,7 @@
   "info": {
     "description": "FastAPI service hosting the ReAct agent engine and embedded Slack Assistant.",
     "title": "Majordome Control Plane",
-    "version": "0.21.0"
+    "version": "0.21.1"
   },
   "openapi": "3.1.0",
   "paths": {

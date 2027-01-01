@@ -43,6 +43,11 @@ def event_json(event: TriggerEvent) -> dict[str, Any]:
     return {key: list(value) if key in _TUPLES else value for key, value in asdict(event).items()}
 
 
+def stamped(event: TriggerEvent) -> TriggerEvent:
+    """``event`` with the moment the platform first took it."""
+    return event if event.received_at else replace(event, received_at=time.time_ns())
+
+
 def event_from_json(raw: dict[str, Any]) -> TriggerEvent:
     known = {f.name for f in fields(TriggerEvent)}
     values = {key: value for key, value in raw.items() if key in known}

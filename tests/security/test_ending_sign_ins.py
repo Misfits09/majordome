@@ -262,3 +262,22 @@ def test_an_open_sidebar_follows_its_members_role_and_closes_with_their_access(
         with pytest.raises(WebSocketDisconnect) as closed:
             ws.receive_json()
     assert closed.value.code == 1008
+
+
+def test_a_preview_link_lasts_as_long_as_the_sign_in_that_made_it(client: TestClient) -> None:
+    _, browser = _with_own_password(client)
+    created = client.post("/v1/sessions", json={"title": "pv"}, headers=browser)
+    assert created.status_code == 200, created.text
+    path = f"/v1/sessions/{created.json()['session_id']}/preview"
+
+    def link() -> str:
+        return str(client.post(path, json={"port": 3000}, headers=browser).json()["url"])
+
+    url = link()
+    # Past the access check: only the sandbox is missing.
+    assert client.get(url).status_code == 409
+
+    ended = client.post("/api/auth/logout-everywhere", headers=browser)
+    assert ended.status_code == 200, ended.text
+
+    assert client.get(url).status_code == 403

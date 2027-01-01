@@ -27,7 +27,7 @@ rules:
     verbs: ["get", "list"]
   - apiGroups: ["snapshot.storage.k8s.io"]
     resources: ["volumesnapshots"]
-    verbs: ["get", "list", "create", "delete"]
+    verbs: ["get", "list", "watch", "create", "delete"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -107,6 +107,7 @@ spec:
                   # A list that fails must fail the job, not leave it to report success.
                   set -o pipefail
                   stamp=$(date -u +%Y%m%d%H%M)
+                  : > /tmp/taken
                   # A restored volume has a name of its own, and the label its session's backups rotate under.
                   kubectl -n "$NS" get pvc -l 'app.kubernetes.io/managed-by=majordome,!majordome.fly/restoring' \
                     -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.metadata.labels.majordome/backup-of}{"\n"}{end}' \
@@ -124,13 +125,31 @@ spec:
                     ${class}
                     source: {persistentVolumeClaimName: "${pvc}"}
                   SNAP
-                    kubectl -n "$NS" get volumesnapshot -l majordome/backup-of="${of}" --sort-by=.metadata.creationTimestamp -o name \
-                      | head -n -"${KEEP}" | xargs -r kubectl -n "$NS" delete
+                    echo "backup-${pvc}-${stamp} ${of}" >> /tmp/taken
                   done
+                  # Only a ready snapshot is a backup: it alone counts towards KEEP, and an unready
+                  # one goes once a later one is ready.
+                  failed=0
+                  deadline=$(($(date +%s) + 1800))
+                  while read -r name of; do
+                    left=$((deadline - $(date +%s)))
+                    [ "$left" -gt 0 ] || left=0
+                    if ! kubectl -n "$NS" wait "volumesnapshot/$name" --for=jsonpath='{.status.readyToUse}'=true --timeout="${left}s"; then
+                      echo "snapshot $name did not become ready" >&2
+                      failed=1
+                    fi
+                    kubectl -n "$NS" get volumesnapshot -l majordome/backup-of="${of}" --sort-by=.metadata.creationTimestamp \
+                      -o jsonpath='{range .items[*]}{.metadata.name}{" "}{.status.readyToUse}{"\n"}{end}' \
+                      | awk -v keep="$KEEP" '{ name[NR] = $1; ready[NR] = $2 == "true" }
+                          END { for (i = NR; i > 0; i--) {
+                                  if (ready[i]) { if (++kept <= keep) continue } else if (!kept) continue
+                                  print "volumesnapshot/" name[i] } }' \
+                      | xargs -r kubectl -n "$NS" delete
+                  done < /tmp/taken
                   # The rotation above only sees sessions that still have a workspace. Where asked, the
                   # backups of the others go once they are ORPHAN_DAYS old: of deleted sessions, and
                   # of idle ones whose workspace was released, which these may be the only copy of.
-                  [ "$ORPHAN_DAYS" -gt 0 ] || exit 0
+                  [ "$ORPHAN_DAYS" -gt 0 ] || exit "$failed"
                   cutoff=$(date -u -d "@$(($(date -u +%s) - ORPHAN_DAYS * 86400))" +%Y-%m-%dT%H:%M:%SZ)
                   alive=$(kubectl -n "$NS" get pvc -l 'app.kubernetes.io/managed-by=majordome' \
                     -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{.metadata.labels.majordome/backup-of}{"\n"}{end}')
@@ -141,6 +160,7 @@ spec:
                       echo "volumesnapshot/$name"
                     fi
                   done | xargs -r kubectl -n "$NS" delete
+                  exit "$failed"
               resources:
                 requests: {cpu: 50m, memory: 64Mi}
                 limits: {cpu: 200m, memory: 128Mi}

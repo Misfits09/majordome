@@ -92,7 +92,7 @@ async def test_a_pod_another_replica_took_up_during_the_snapshot_is_not_paused()
     driver, core_v1 = _cluster(annotations)
 
     async def snapshot(_: str) -> None:
-        annotations["majordome.fly/active-execs"] = "1"
+        annotations["majordome.fly/protected-until"] = str(int(time.time()) + 300)
 
     driver.before_idle_pause = snapshot
     assert await driver.pause_inactive_sandboxes() == []

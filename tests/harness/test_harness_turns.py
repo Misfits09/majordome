@@ -30,6 +30,7 @@ from sandbox_driver.fake_driver import FakeSandboxDriver
 from turn_harness import TurnOutcome, run_turn
 
 from specifications.interfaces.agent import SteeringMessage, TurnOverlay
+from specifications.interfaces.harness import HarnessFile
 from specifications.interfaces.turn_marks import LAST_TURN_ERROR_KEY
 
 REPO = Path(__file__).resolve().parents[2]
@@ -853,3 +854,46 @@ async def test_deleting_a_session_ends_the_cli_kept_warm_for_it(harness: Harness
     await purge_session(state, record)
 
     assert process.channel.closed and not orchestrator.harness._processes
+
+
+async def test_a_skill_the_turn_no_longer_has_is_gone_from_the_clis_home(
+    harness: Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from api.services.harness import launch
+
+    offered = ["kept", "dropped"]
+
+    async def skills(_: object) -> tuple[HarnessFile, ...]:
+        return tuple(HarnessFile(f"skills/{name}/SKILL.md", name) for name in offered)
+
+    monkeypatch.setattr(launch, "skill_files", skills)
+    org = "harness_skills"
+    agent = await harness.agent(org)
+    driver = harness.driver()
+    folder = harness.tmp / "sandbox" / "workspace/.majordome/harness/claude/plugin/skills"
+    harness.script([{"answer": "ok"}])
+
+    await harness.turn(org, agent, driver=driver)
+    assert sorted(p.name for p in folder.iterdir()) == ["dropped", "kept"]
+    offered.remove("dropped")
+    await harness.turn(org, agent, driver=driver)
+
+    assert [p.name for p in folder.iterdir()] == ["kept"]
+
+
+async def test_the_turns_spend_cap_stops_claude_code(harness: Harness) -> None:
+    org = "harness_claude_cap"
+    agent = await harness.agent(org)
+    await save_org_config(None, org, "budgets", {"max_turn_cost_usd": 0.01}, [])
+    harness.script(
+        [
+            {"usage": 100_000},
+            {"tool": "Bash", "input": {"command": "true"}, "result": ""},
+            {"stubborn": 1},
+            {"answer": "Still going."},
+        ]
+    )
+
+    outcome = await harness.turn(org, agent)
+
+    assert "reached the turn's spend limit" in str(_status(outcome))

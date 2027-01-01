@@ -830,17 +830,29 @@ class ToolRegistry:
             "and only call a name it returns."
         )
 
+    @staticmethod
+    def _read_only_refusal(name: str) -> str:
+        ctx = current_execution_ctx.get()
+        offered = ctx.allowed_tools if ctx else None
+        # A sandbox MCP client has no plan to present: it is told only that nothing changes.
+        way_out = (
+            " Finish investigating, then call `exit_plan_mode` to request human approval "
+            "before making any changes."
+            if offered is None or "exit_plan_mode" in offered
+            else ""
+        )
+        return (
+            f"Blocked: '{name}' is not permitted while the session is in plan mode "
+            f"(read-only).{way_out}"
+        )
+
     async def call_tool(self, name: str, arguments: dict[str, Any]) -> str:
         """Execute a tool by name, enforcing the plan-mode and scope-allowlist gates."""
         # First, so a made-up name is never offered to a human for approval as a "command".
         if not self._is_known_tool(name):
             return self.unknown_tool_message(name)
         if self._plan_mode_blocked(name, arguments):
-            return (
-                f"Blocked: '{name}' is not permitted while the session is in plan mode "
-                "(read-only). Finish investigating, then call `exit_plan_mode` to request "
-                "human approval before making any changes."
-            )
+            return self._read_only_refusal(name)
         if missing := self._capability_missing(name):
             return (
                 f"Blocked: '{name}' needs a sandbox with the '{missing}' capability, and this "

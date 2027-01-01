@@ -21,9 +21,10 @@ case "$*" in
     *"get pvc"*"!majordome.fly/restoring"*) cat /tmp/state/claims ;;
     *"get pvc"*) tr ' ' '\n' < /tmp/state/claims ;;
     *"apply -f -"*) cat >/dev/null ;;
+    *" wait "*) test ! -e /tmp/state/unready ;;
     *"get volumesnapshot -l majordome/backup-of="*)
         of=${*#*backup-of=}; of=${of%% *}
-        awk -v of="$of" '$2 == of { print "volumesnapshot/" $1 }' /tmp/state/snapshots ;;
+        awk -v of="$of" '$2 == of { print $1, ($4 == "" ? "true" : $4) }' /tmp/state/snapshots ;;
     *"get volumesnapshot"*) cat /tmp/state/snapshots ;;
     *delete*) shift 3; printf '%s\n' "$@" >> /tmp/state/deleted ;;
 esac
@@ -122,3 +123,23 @@ def test_the_job_runs_an_image_that_exists(tmp_path: Path, written: str | None) 
     given = {"image": written} if written else {}
 
     assert _job(tmp_path, **given)["image"] == "alpine/kubectl:1.35.4"
+
+
+@NEEDS_HELM
+def test_unready_snapshots_replace_no_backup_and_fail_the_job(tmp_path: Path) -> None:
+    # Last night's and tonight's never became ready: the good ones behind them are the backups.
+    stub = STUB.replace(
+        '*" wait "*) test ! -e /tmp/state/unready ;;',
+        "*\" wait \"*) printf '%s pvc-live %s false\\n' live-stuck 2099-01-01 "
+        ">> /tmp/state/snapshots; exit 1 ;;",
+    ).replace(
+        "*delete*) shift 3; printf '%s\\n' \"$@\" >>",
+        "*delete*) shift 3; printf 'deleted:%s\\n' \"$@\" >&2; printf '%s\\n' \"$@\" >>",
+    )
+
+    with pytest.raises(AssertionError) as failed:
+        _deleted(tmp_path, stub=stub, keep=2)
+
+    assert "did not become ready" in str(failed.value)
+    assert "deleted:volumesnapshot/live-oldest" in str(failed.value)
+    assert "deleted:volumesnapshot/live-older" not in str(failed.value)

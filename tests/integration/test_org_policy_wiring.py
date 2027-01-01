@@ -195,10 +195,9 @@ def test_session_privacy_default_applies_unless_chosen_explicitly(client: TestCl
     assert explicit["is_shared"] is False
 
 
-def _server(server_id: str, transport: str) -> dict[str, Any]:
+def _server(name: str, transport: str) -> dict[str, Any]:
     return {
-        "id": server_id,
-        "name": server_id,
+        "name": name,
         "transport": transport,
         "endpoint_or_command": "https://mcp.example.com/mcp",
         "scope": "user",
@@ -217,19 +216,16 @@ def test_mcp_policy_limits_transports_and_personal_server_count(client: TestClie
     blocked = client.post("/v1/mcp/servers", json=_server("m1", "sse"), headers=MEMBER)
     assert blocked.status_code == 400 and "transport" in blocked.json()["detail"]
 
-    assert (
-        client.post("/v1/mcp/servers", json=_server("m1", "http"), headers=MEMBER).status_code
-        == 200
-    )
+    added = client.post("/v1/mcp/servers", json=_server("m1", "http"), headers=MEMBER)
+    assert added.status_code == 200, added.text
+    server_id = added.json()["id"]
     # Updating the same server is not a new one...
-    assert (
-        client.post("/v1/mcp/servers", json=_server("m1", "http"), headers=MEMBER).status_code
-        == 200
-    )
+    again = {**_server("m1", "http"), "id": server_id}
+    assert client.post("/v1/mcp/servers", json=again, headers=MEMBER).status_code == 200
     # ...but a second personal server exceeds the cap.
     over = client.post("/v1/mcp/servers", json=_server("m2", "http"), headers=MEMBER)
     assert over.status_code == 400 and "limit" in over.json()["detail"]
-    client.delete("/v1/mcp/servers/m1", headers=MEMBER)
+    client.delete(f"/v1/mcp/servers/{server_id}", headers=MEMBER)
 
 
 # --- Slack org policy -------------------------------------------------------------------
@@ -268,4 +264,4 @@ def test_an_organization_server_must_use_a_transport_the_organization_allows(
 
     assert blocked.status_code == 400 and "transport" in blocked.json()["detail"]
     assert allowed.status_code == 200, allowed.text
-    client.delete("/v1/mcp/servers/o2", headers=ADMIN)
+    client.delete(f"/v1/mcp/servers/{allowed.json()['id']}", headers=ADMIN)

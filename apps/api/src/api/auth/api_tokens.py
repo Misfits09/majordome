@@ -33,6 +33,7 @@ from api.auth.context import RequestContext
 from api.auth.roles import roles_for
 from api.db.models import ApiTokenModel, UserModel
 from api.db.session import DatabaseSessionManager
+from api.services.guest_ids import TOKEN_GUEST_PREFIX
 from api.services.memberships import role_in
 
 TOKEN_PREFIX = "rcpat_"
@@ -45,7 +46,7 @@ DEFAULT_LIFETIME_DAYS = 90
 # at most once a minute keeps a busy script from turning every request into a write.
 LAST_USED_RESOLUTION_SECONDS = 60
 
-GUEST_ID_PREFIX = "apitoken:"
+GUEST_ID_PREFIX = TOKEN_GUEST_PREFIX
 GUEST_ROLE = "guest"
 GUEST_SETTINGS_KEY = "api_token_guest"
 GUEST_TOKEN_SOURCE = "guest_token"

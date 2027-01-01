@@ -5,6 +5,7 @@ from collections.abc import Callable, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import replace
 
+from api.services.guest_ids import is_guest_id
 from specifications.interfaces.session import (
     SessionCursor,
     SessionListView,
@@ -30,9 +31,11 @@ def _is_visible_to(
     if record.tenant_user_id == user_id:
         return True
     meta = record.metadata if isinstance(record.metadata, dict) else {}
+    collaborators = record.collaborators or meta.get("collaborators", [])
+    if is_guest_id(user_id):
+        return user_id in collaborators
     if record.is_shared or bool(meta.get("is_shared", False)):
         return True
-    collaborators = record.collaborators or meta.get("collaborators", [])
     return (
         user_id in collaborators
         or bool(set(shared_teams_of(meta)) & set(teams))

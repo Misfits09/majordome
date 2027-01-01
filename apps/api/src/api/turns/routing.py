@@ -32,6 +32,7 @@ async def _resolve_turn_routing(
     agent_model: str | None,
     request_model: str | None,
     global_default_model: str,
+    team_id: str | None = None,
 ) -> tuple[ModelRouter, str, str]:
     """Resolve the effective model and routing policy for one turn.
 
@@ -40,7 +41,7 @@ async def _resolve_turn_routing(
     maps each role of work to a model according to the routing mode.
     """
     models = await effective_settings(db_mgr, org_id, "models")
-    prefs = await effective_settings(db_mgr, org_id, "user_preferences", user_id)
+    prefs = await effective_settings(db_mgr, org_id, "user_preferences", user_id, team_id=team_id)
 
     routing_config = {
         "routing_mode": models.get("routing_mode"),

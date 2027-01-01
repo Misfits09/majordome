@@ -15,10 +15,12 @@ from typing import Any
 import httpx
 import pytest
 from agent_core.context import ExecutionContext, current_execution_ctx
+from agent_core.dispatcher import ToolDispatcher
 from agent_core.permissions import approval_needed, changes_forge
 from agent_core.tools.forge import FORGE_TOOLS
 from agent_core.tools.registry import ToolRegistry
 from agent_core.tools.repository import InvalidRepositoryError, parse_any_repository
+from api.services.ci_state import forge_verdict
 from api.services.forge_access import forge_access_of
 from api.services.git_credentials import GitCredentialBundle, resolve_session_git_credentials
 from git_engine import forge_http
@@ -102,6 +104,34 @@ async def test_a_gitlab_log_is_only_what_the_job_said(
         "    indented 2026-12-13T09:56:24Z stays",
         "ERROR: Job failed: exit code 1",
     ]
+
+
+@pytest.mark.parametrize(
+    ("status", "bridge", "verdict"),
+    [("failed", "failed", "failed"), ("failed", None, "failed"), ("running", None, "pending")],
+)
+async def test_a_gitlab_pipeline_that_has_not_succeeded_never_reads_as_passed(
+    serve: Callable[[Handler], None], status: str, bridge: str | None, verdict: str
+) -> None:
+    """A child pipeline is reached through a trigger job, which the job list leaves out."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path.endswith("/pipelines"):
+            return httpx.Response(200, json=[{"id": 5, "status": status}])
+        if path.endswith("/bridges"):
+            found = [{"id": 2, "stage": "test", "name": "child", "status": bridge}]
+            return httpx.Response(200, json=found if bridge else [])
+        return httpx.Response(200, json=[{"id": 1, "name": "lint", "status": "success"}])
+
+    serve(handler)
+    jobs = await _engine().forges["gitlab"].jobs("group/sub/app", "a" * 40, "t")
+
+    assert forge_verdict(jobs).state == verdict
+    if bridge:
+        assert [(job.id, job.name) for job in jobs if job.state == "failure"] == [
+            ("", "test/child")
+        ]
 
 
 async def test_a_token_without_a_scope_is_told_which_one(
@@ -358,3 +388,36 @@ def test_an_api_token_goes_with_its_e_mail() -> None:
     basic = base64.b64encode(b"ada@x.io:ATATT").decode()
     assert authorization("ada@x.io:ATATT") == {"Authorization": f"Basic {basic}"}
     assert authorization("repo-token") == {"Authorization": "Bearer repo-token"}
+
+
+async def test_a_diff_page_reaches_the_agent_whole(serve: Callable[[Handler], None]) -> None:
+    patch = "\n".join(f"+value_{n:03} = compute({n})" for n in range(300))
+    many = [{"new_path": f"f{i}.py", "diff": patch} for i in range(10)]
+    serve(lambda _request: httpx.Response(200, json=many))
+    bundle = GitCredentialBundle(None, "public", "A", "a@x.io")
+    bundle.forge_tokens = {"gitlab": "t"}
+    registry = ToolRegistry(driver=FakeSandboxDriver(), session_id="s1")
+    registry.bind_git_engine(_engine())
+    dispatcher = ToolDispatcher(registry=registry)
+    token = current_execution_ctx.set(
+        ExecutionContext(
+            session_id="s1",
+            event_queue=asyncio.Queue(),
+            parent_model="m",
+            callbacks=TurnCallbacks(forge_access=forge_access_of(bundle)),
+        )
+    )
+
+    async def read(**more: Any) -> str:
+        arguments = {"repository": GITLAB, "number": 1, "actions": ["diff"], **more}
+        call = {"id": "c", "name": "forge_change_request", "arguments": json.dumps(arguments)}
+        return (await dispatcher.execute_single_tool("s1", call, asyncio.Queue()))[2]
+
+    try:
+        page = await read()
+        whole = "\n".join([await read(file="f3.py", page=n) for n in (1, 2)])
+    finally:
+        current_execution_ctx.reset(token)
+
+    assert all(f"--- f{i}.py" in page for i in range(10))
+    assert set(patch.splitlines()) <= set(whole.splitlines())

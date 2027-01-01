@@ -88,6 +88,7 @@ from specifications.interfaces.events import (
 )
 from specifications.interfaces.sandbox import SandboxDriverProtocol
 from specifications.interfaces.session import SessionRecord, SessionStoreProtocol
+from specifications.interfaces.turn_marks import latest_turn
 
 logger = logging.getLogger(__name__)
 
@@ -149,6 +150,8 @@ class SessionSocket:
         self._caller: RequestContext | None = None
         self._stored_decision: dict[str, Any] | None = None
         self._running_turn: dict[str, Any] | None = None
+        # The snapshot held the answer of a turn whose closing event was still to come.
+        self._is_answer_recorded = False
         self._goals = getattr(state, "goal_store", None)
         self._goal: GoalUpdatedPayload | None = None
         self._session: Any = None
@@ -367,12 +370,15 @@ class SessionSocket:
         latest = bus.latest_seq(session_id)
         in_flight_cursor = _in_flight_turn_cursor(history, latest)
         running_turn = getattr(self, "_running_turn", None)
-        catch_up_from = min(seq_before_read, in_flight_cursor)
+        recorded = _recorded_through(self._session, history, latest)
+        self._is_answer_recorded = recorded == latest
+        catch_up_from = max(min(seq_before_read, in_flight_cursor), recorded)
         catch_up, continuous = bus.replay_since(session_id, catch_up_from)
         session_dict = asdict(self._session)
         session_dict.pop("history_read", None)
         session_dict["metadata"] = shown_metadata(session_dict.get("metadata"))
-        if _ended_before(history, seq_before_read):
+        is_next_running = recorded <= in_flight_cursor < latest
+        if _ended_before(history, seq_before_read) or (recorded and not is_next_running):
             # The turn marks its record idle just after its closing event: a record read in
             # between says it still runs, and no event is left to tell this client otherwise.
             session_dict["is_processing"] = False
@@ -437,6 +443,10 @@ class SessionSocket:
                 break
             if event.seq <= floor_seq:
                 continue
+            if self._is_answer_recorded:
+                if event.event_type in (EventType.TOKEN, EventType.REASONING_TOKEN):
+                    continue  # another replica's, still on its way when the record was read
+                self._is_answer_recorded = not _ends_or_starts_turn(event)
             if event.event_type is EventType.SESSION_UPDATED and await self._closed_to_reader():
                 break
             try:
@@ -765,6 +775,31 @@ def _in_flight_turn_cursor(history: list[SessionEvent], latest: int) -> int:
             # between still needs the whole turn.
             start = None
     return latest if start is None else start
+
+
+def _ends_or_starts_turn(event: SessionEvent) -> bool:
+    return event.event_type is EventType.STATUS_CHANGED and bool(
+        event.payload.get("final") or event.payload.get("turn_start")
+    )
+
+
+def _recorded_through(record: SessionRecord, history: list[SessionEvent], latest: int) -> int:
+    """The last event whose content the record holds with the answer of a turn that ended.
+
+    A turn stores its answer just before its closing event: replaying what it published until
+    then, over a record read in between, would show the answer twice.
+    """
+    turn = latest_turn(record)
+    if turn is None or not turn.ended:
+        return 0
+    is_its_turn = False
+    for event in history:
+        if not _ends_or_starts_turn(event):
+            continue
+        if is_its_turn:
+            return event.seq - 1
+        is_its_turn = event.payload.get("turn_id") == turn.id
+    return latest if is_its_turn else 0
 
 
 def _ended_before(history: list[SessionEvent], seq: int) -> bool:

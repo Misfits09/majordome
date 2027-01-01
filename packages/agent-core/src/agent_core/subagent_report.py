@@ -32,6 +32,8 @@ LIST_ITEM_CHARS = 300
 DIFF_STAT_CHARS = 1_500
 DATA_CHARS = 2_000
 RENDERED_MAX_CHARS = 12_000
+# What one parallel delegation's reports hold together, split between the children.
+PARALLEL_RENDERED_CHARS = 24_000
 
 
 def _text(value: Any, limit: int) -> str:
@@ -178,24 +180,25 @@ def _header(result: SubagentTaskResult) -> list[str]:
     ]
 
 
-def render_for_parent(result: SubagentTaskResult) -> str:
+def render_for_parent(result: SubagentTaskResult, max_chars: int = RENDERED_MAX_CHARS) -> str:
     """What the parent reads of a child's result: every field clamped, the whole within
-    ``RENDERED_MAX_CHARS``, and a note of where the full report is."""
+    ``max_chars``, and a note of where the full report is."""
     report = result.report
     summary = report.summary if report is not None and report.summary else result.summary
-    lines = [*_header(result), "", _clamped(summary, SUMMARY_CHARS)]
+    lines = [*_header(result), "", _clamped(summary, min(SUMMARY_CHARS, max_chars // 3))]
+    # Before the findings, so that a small share never cuts how to merge the branch.
+    lines += _changes_section(result)
     if report is not None:
         lines += _findings_section(report.findings)
-    lines += _changes_section(result)
     if report is not None:
         lines += _list_section("Open questions", report.open_questions)
         lines += _list_section("Next steps", report.next_steps)
         if report.data:
             lines.append(f"Data: {_clamped(str(report.data), DATA_CHARS)}")
     text = "\n".join(lines)
-    if len(text) > RENDERED_MAX_CHARS:
+    if len(text) > max_chars:
         text = (
-            f"{text[:RENDERED_MAX_CHARS]}\n[... report cut at {RENDERED_MAX_CHARS} characters; "
+            f"{text[:max_chars]}\n[... report cut at {max_chars} characters; "
             "the whole report is in the session's Subagents tab]"
         )
     return text

@@ -15,19 +15,10 @@ from agent_core.argument_redaction import redact_arguments, redact_value
 from agent_core.decisions import GATE_SETTLED
 from agent_core.permissions import rememberable_command
 from agent_core.subagent_events import CHILD_TOOL_COMPLETED, CHILD_TOOL_STARTED
-from agent_core.tools.git_tools import (
-    PUBLISHED_WITHOUT_PULL_REQUEST,
-    PULL_REQUEST_CREATED,
-    parse_pull_request_url,
-)
 from agent_core.turn_end import ANSWER_KEPT, COST_LIMIT_STATUS
 
-from api.services import outbound_webhooks
 from api.services.approval_rules import REPOSITORY, allowed_scopes, offered_options
 from api.services.github_watches import GithubWatchStore
-from api.services.metrics import record_tool_call
-from api.services.mission_records import RUN_ID_KEY, note_pull_request
-from api.services.pull_request_results import record_opened
 from api.services.queued_messages import QueuedMessageStore
 from api.services.session_support import _new_message_id
 from api.services.turn_trace import record_running_tool_call, user_turn_index
@@ -39,7 +30,8 @@ from api.turns.held_stream import HeldStream
 from api.turns.model_usage import record_model_call
 from api.turns.needs_input import announce_request, announce_settled
 from api.turns.subagent_callbacks import child_step
-from specifications.interfaces.agent import AgentEvent, RunningTurnLive
+from api.turns.tool_calls import call_recorder, record_child_call
+from specifications.interfaces.agent import PLAN_APPROVAL_ACTION, AgentEvent, RunningTurnLive
 from specifications.interfaces.events import EventType, SessionEvent
 from specifications.interfaces.llm import ChatMessage
 from specifications.interfaces.session import SessionRecord
@@ -83,41 +75,8 @@ _ENDS_TEXT = frozenset(
     }
 )
 
+
 # Tools whose success means commits left the sandbox: each publication is audited on its own.
-PUBLISHING_TOOLS = frozenset({"git_push", "git_open_pr"})
-
-
-async def _pull_request_opened(ctx: TurnContext, pull: tuple[str, int], result: str) -> None:
-    """Report the pull request to the organization's webhooks, and to the mission run it
-    belongs to (its ``pull_request`` delivery checks it was opened)."""
-    url = result.split(": ", 1)[-1].split()[0]
-    await outbound_webhooks.emit(
-        ctx.req.db_mgr,
-        ctx.session.tenant_org_id,
-        "pr.opened",
-        {"session_id": ctx.session_id, "repository": pull[0], "number": pull[1], "url": url},
-    )
-    metadata = ctx.session.metadata
-    if result.startswith(PULL_REQUEST_CREATED):
-        by = ctx.binding.policy.attribution
-        await record_opened(
-            ctx.req.db_mgr, ctx.session.tenant_org_id, ctx.session_id, metadata, pull, url,
-            agent_id=by.agent_id, team_id=by.team_id,
-        )  # fmt: skip
-    if isinstance(metadata, dict) and metadata.get(RUN_ID_KEY):
-        await ctx.req.store.mutate_session(
-            ctx.session_id, ctx.session.tenant_org_id, note_pull_request(url)
-        )
-
-
-def published_result(result: object) -> bool:
-    """Whether a publishing tool's result says a branch or pull request left the sandbox."""
-    text = str(result or "")
-    return text.startswith(
-        ("Published ", "Pushed ", "Pull request opened", PUBLISHED_WITHOUT_PULL_REQUEST)
-    )
-
-
 class TokenCoalescer:
     """Buffers streaming token deltas to reduce event volume and bus write amplification.
 
@@ -394,6 +353,7 @@ class TurnEventHandlers:
 
     async def _child_step(self, event: AgentEvent) -> None:
         """A subagent's own step: shown nested under the delegation, never one of the turn's."""
+        await record_child_call(self.ctx, event)
         if (mapped := child_step(event)) is not None:
             await self._publish(mapped[0], self._scrubbed(mapped[1]))
 
@@ -501,29 +461,15 @@ class TurnEventHandlers:
             # The "redaction applied" marker lives on the stored trace/event so a reader knows
             # the result was scrubbed, not that the tool returned this.
             tool_data["redacted"] = total_redacted
-        # Tool metric recorded at the app layer, not in the registry, so the agent-core
-        # package never imports the application (layering invariant).
-        record_tool_call(tool_name, tool_data.get("duration_ms", 0) / 1000.0 or None)
-        await ctx.audit.record_tool_call(
-            org_id=ctx.session.tenant_org_id,
-            actor_user_id=ctx.session.tenant_user_id,
-            session_id=ctx.session_id,
-            tool_name=tool_name,
+        # Recorded at the app layer, not in the registry, so the agent-core package never
+        # imports the application (layering invariant).
+        await call_recorder(ctx).record(
+            tool_name,
+            result_output,
             status=str(tool_data.get("status") or "completed"),
             duration_ms=int(tool_data.get("duration_ms") or 0),
-            redacted=bool(total_redacted > 0),
             redaction_count=total_redacted,
         )
-        if tool_name in PUBLISHING_TOOLS and published_result(result_output):
-            await ctx.audit.record_git_publish(
-                org_id=ctx.session.tenant_org_id,
-                actor_user_id=ctx.session.tenant_user_id,
-                session_id=ctx.session_id,
-                tool_name=tool_name,
-                outcome=str(result_output).splitlines()[0],
-            )
-            if tool_name == "git_open_pr" and (pull := parse_pull_request_url(str(result_output))):
-                await _pull_request_opened(ctx, pull, str(result_output))
         await self._publish(EventType.TOOL_COMPLETED, tool_data)
         call_id_str = str(tool_data.get("id") or "")
         if reasoning := self._step_reasoning.pop(call_id_str, ""):
@@ -653,6 +599,8 @@ class TurnEventHandlers:
             # Bypass mode: nothing waits for a person, but the organization's deny list above
             # still wins.
             decision = "auto_approve"
+        if decision == "auto_approve" and action_type == PLAN_APPROVAL_ACTION:
+            decision = "require_human"  # a plan is a person's to approve, whatever the policy
         await ctx.audit.record_approval_request(
             org_id=ctx.session.tenant_org_id,
             actor_user_id=ctx.session.tenant_user_id,

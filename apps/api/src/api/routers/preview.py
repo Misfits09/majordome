@@ -77,6 +77,7 @@ async def create_preview_link(
         body.port,
         roles=tuple(roles),
         source=identity.source if identity else "session",
+        session_version=identity.session_version if identity else 0,
     )
     return PreviewLink(url=f"/v1/preview/{token}/", port=body.port, expires_at=expires_at)
 
@@ -85,14 +86,16 @@ async def _require_access(state: State, grant: preview_token.PreviewGrant) -> No
     """403 once the link's person may no longer work in the session (unshared, removed from
     it or their team, made a viewer), 404 once it is gone."""
     db_mgr = getattr(state, "db_manager", None)
-    # A link made with a personal API token follows its member's present role, like a sign-in.
-    source = "session" if grant.source == MEMBER_TOKEN_SOURCE else grant.source
+    # A link made with a personal API token follows its member's present role, like a bearer:
+    # no sign-in stands behind it that could have been ended.
+    source = "oidc" if grant.source == MEMBER_TOKEN_SOURCE else grant.source
     person = RequestContext(
         user_id=grant.user_id,
         org_id=grant.org_id,
         email="",
         roles=list(grant.roles),
         source=source,
+        session_version=grant.session_version,
     )
     # The route is outside the authentication middleware, which binds the tenant otherwise.
     tenant = current_tenant_org_id.set(grant.org_id)

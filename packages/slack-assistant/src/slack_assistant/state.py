@@ -193,6 +193,21 @@ class SlackAssistantState:
     ) -> PrivateThread | None:
         raise NotImplementedError
 
+    async def _dm_session_thread(self, channel_id: str, thread_ts: str, team_id: str) -> str:
+        raise NotImplementedError
+
+    async def _remember_continued_dm(
+        self,
+        org_id: str,
+        *,
+        channel_id: str,
+        thread_ts: str,
+        key_ts: str,
+        session_id: str,
+        user_id: str,
+    ) -> None:
+        raise NotImplementedError
+
     async def _ask_in_private_thread(
         self, thread: PrivateThread, text: str, *, team_id: str | None, **request: Any
     ) -> None:

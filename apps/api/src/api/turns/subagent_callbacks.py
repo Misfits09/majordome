@@ -27,6 +27,7 @@ from api.services.turn_trace import amend_turn_usage
 from api.turns.context import TurnContext
 from api.turns.model_usage import record_model_call
 from api.turns.provisioning import child_workspace_spec, session_sandbox_resources
+from api.turns.tool_calls import record_child_call
 from specifications.interfaces.agent import (
     AgentEvent,
     SubagentConfig,
@@ -196,6 +197,7 @@ def _event_sink(ctx: TurnContext) -> Callable[[AgentEvent], Awaitable[None]]:
             if ctx.trace.closed:
                 await amend_turn_usage(ctx.req.db_mgr, ctx.trace)
             return
+        await record_child_call(ctx, event)
         mapped = session_event(event)
         if mapped is None:
             return

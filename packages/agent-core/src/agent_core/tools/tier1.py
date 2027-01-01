@@ -3,29 +3,18 @@
 import anyio
 import httpx
 
-from agent_core.context import current_execution_ctx
-from agent_core.tools.offload import DEFAULT_OFFLOAD_THRESHOLD
+from agent_core.tools.offload import result_room
 from agent_core.tools.safe_http import UnsafeURLError, safe_get
 from agent_core.tools.search_providers import SearchProviderError, provider_from_env
 from agent_core.tools.web_content import UnreadableContentError, readable_text
 
 WEB_PAGE_CHARS = 20_000
-# Room for the line under a page that names it and says how to read on.
-_FOOTER_CHARS = 400
 _FOOTER_URL_CHARS = 200
-
-
-def _page_chars(asked: int) -> int:
-    """How long a page may be: what one result holds without being cut to an excerpt, so that
-    reading on from each footer reads the whole document."""
-    ctx = current_execution_ctx.get()
-    result = ctx.policy.output_offload_threshold if ctx else DEFAULT_OFFLOAD_THRESHOLD
-    return max(1, min(max(1_000, asked), WEB_PAGE_CHARS, result - _FOOTER_CHARS))
 
 
 def _page(text: str, url: str, start: int, max_chars: int) -> str:
     """One window of a page's text, saying where it is and how to read on."""
-    size = _page_chars(max_chars)
+    size = result_room(min(max(1_000, max_chars), WEB_PAGE_CHARS))
     begin = max(0, start)
     window = text[begin : begin + size]
     end = begin + len(window)

@@ -59,6 +59,13 @@ IGNORED_BY_COMPOSE_0_20 = frozenset(
 def log_environment_notices(environ: Mapping[str, str] | None = None) -> None:
     """Names only: many of these hold secrets."""
     environ = os.environ if environ is None else environ
+    trusted = environ.get("MAJORDOME_TRUST_PROXY_HEADERS", "").strip().lower()
+    proved = environ.get("MAJORDOME_PROXY_SECRET") or environ.get("MAJORDOME_IDENTITY_PROXIES")
+    if trusted in ("true", "1", "yes") and not proved:
+        logger.warning(
+            "MAJORDOME_TRUST_PROXY_HEADERS is on, but the identity headers are ignored: set "
+            "MAJORDOME_PROXY_SECRET, which your proxy sends, or MAJORDOME_IDENTITY_PROXIES."
+        )
     former = sorted(name for name in environ if name.startswith(FORMER_PREFIX))
     if former:
         logger.warning(

@@ -33,10 +33,10 @@ from api.services.session_git import session_git
 from api.services.session_support import active_repository_of
 from api.services.settings import effective_settings, load_org_config
 from api.services.teams import turn_teams
+from api.services.tool_records import CallRecorder
 from api.services.turn_service import parse_hooks, permission_mode_for
 from api.services.turn_trace import LEASE_HEARTBEAT_SECONDS, LEASE_TTL_SECONDS
 from api.services.workspace_release import RELEASED_AT, released_notice
-from api.turns.events import PUBLISHING_TOOLS, published_result
 from specifications.interfaces.agent import AgentEvent, ModelAttribution, TurnPolicy
 from specifications.interfaces.llm import MODEL_FREE_CALL_ROLE, ModelScope, current_model_scope
 from specifications.interfaces.sandbox import SandboxStatus
@@ -95,7 +95,7 @@ async def run_tool_call(
     scope_token = current_model_scope.set(model_scope)
     try:
         async with _kept_awake(platform, record):
-            outcome = await _dispatch(platform, exec_ctx, name, arguments)
+            outcome = await _dispatch(platform, record, exec_ctx, name, arguments)
     finally:
         current_model_scope.reset(scope_token)
         current_execution_ctx.reset(ctx_token)
@@ -126,48 +126,27 @@ def forget_session(session_id: str) -> None:
 
 
 async def _dispatch(
-    platform: Platform, exec_ctx: ExecutionContext, name: str, arguments: dict[str, Any]
+    platform: Platform,
+    record: SessionRecord,
+    exec_ctx: ExecutionContext,
+    name: str,
+    arguments: dict[str, Any],
 ) -> ToolCallOutcome:
     call = {"id": f"mcp_{uuid.uuid4().hex[:12]}", "name": name, "arguments": json.dumps(arguments)}
     _, _, output, duration_ms = await platform.dispatcher.execute_single_tool(
         exec_ctx.session_id, call, exec_ctx.event_queue
     )
     status = _status_of(exec_ctx.event_queue) or "completed"
-    await _audit(platform, exec_ctx, name, status, duration_ms, output)
+    recorder = CallRecorder(
+        platform.db_mgr, platform.store, AuditService(platform.db_mgr), exec_ctx.tenant_org_id,
+        exec_ctx.policy.attribution.requester_user_id, exec_ctx.session_id, record.metadata,
+    )  # fmt: skip
+    await recorder.record(name, output, status=status, duration_ms=duration_ms)
     return ToolCallOutcome(
         text=output,
         is_error=status != "completed" or output.startswith(_FAILURE_PREFIXES),
         duration_ms=duration_ms,
     )
-
-
-async def _audit(
-    platform: Platform,
-    exec_ctx: ExecutionContext,
-    name: str,
-    status: str,
-    duration_ms: int,
-    output: str,
-) -> None:
-    """The audit rows a turn writes for the same call: the call, and a publication."""
-    audit = AuditService(platform.db_mgr)
-    actor = exec_ctx.policy.attribution.requester_user_id
-    await audit.record_tool_call(
-        org_id=exec_ctx.tenant_org_id,
-        actor_user_id=actor,
-        session_id=exec_ctx.session_id,
-        tool_name=name,
-        status=status,
-        duration_ms=duration_ms,
-    )
-    if name in PUBLISHING_TOOLS and published_result(output):
-        await audit.record_git_publish(
-            org_id=exec_ctx.tenant_org_id,
-            actor_user_id=actor,
-            session_id=exec_ctx.session_id,
-            tool_name=name,
-            outcome=output.splitlines()[0],
-        )
 
 
 def _status_of(events: asyncio.Queue[AgentEvent | None]) -> str | None:
@@ -231,6 +210,7 @@ async def _execution_context(
         allowed_tools=frozenset(SANDBOX_MCP_TOOLS),
         callbacks=model_free_callbacks(scope, redactor.redact_text),
         policy=policy,
+        plan_mode=policy.permission_mode == "plan",
         sandbox_capabilities=capabilities,
         active_repository=policy.active_repository,
         agent_env=dict(policy.agent_env),

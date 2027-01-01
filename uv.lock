@@ -24,7 +24,7 @@ members = [
 
 [[package]]
 name = "agent-core"
-version = "0.21.0"
+version = "0.21.1"
 source = { editable = "packages/agent-core" }
 dependencies = [
     { name = "beautifulsoup4" },
@@ -276,7 +276,7 @@ wheels = [
 
 [[package]]
 name = "api"
-version = "0.21.0"
+version = "0.21.1"
 source = { editable = "apps/api" }
 dependencies = [
     { name = "agent-core" },
@@ -916,7 +916,7 @@ wheels = [
 
 [[package]]
 name = "chat-bridges"
-version = "0.21.0"
+version = "0.21.1"
 source = { editable = "packages/chat-bridges" }
 dependencies = [
     { name = "httpx" },
@@ -951,7 +951,7 @@ wheels = [
 
 [[package]]
 name = "config-engine"
-version = "0.21.0"
+version = "0.21.1"
 source = { editable = "packages/config-engine" }
 dependencies = [
     { name = "cryptography" },
@@ -1470,7 +1470,7 @@ wheels = [
 
 [[package]]
 name = "git-engine"
-version = "0.21.0"
+version = "0.21.1"
 source = { editable = "packages/git-engine" }
 dependencies = [
     { name = "cryptography" },
@@ -2202,7 +2202,7 @@ wheels = [
 
 [[package]]
 name = "llm-gateway"
-version = "0.21.0"
+version = "0.21.1"
 source = { editable = "packages/llm-gateway" }
 dependencies = [
     { name = "config-engine" },
@@ -2221,7 +2221,7 @@ requires-dist = [
 
 [[package]]
 name = "majordome"
-version = "0.21.0"
+version = "0.21.1"
 source = { virtual = "." }
 dependencies = [
     { name = "agent-core" },
@@ -2294,7 +2294,7 @@ dev = [
 
 [[package]]
 name = "majordome-runner"
-version = "0.21.0"
+version = "0.21.1"
 source = { editable = "packages/harness-runner" }
 dependencies = [
     { name = "websockets" },
@@ -2429,7 +2429,7 @@ wheels = [
 
 [[package]]
 name = "mcp-runner"
-version = "0.21.0"
+version = "0.21.1"
 source = { editable = "packages/mcp-runner" }
 dependencies = [
     { name = "anyio" },
@@ -3683,7 +3683,7 @@ wheels = [
 
 [[package]]
 name = "sandbox-driver"
-version = "0.21.0"
+version = "0.21.1"
 source = { editable = "packages/sandbox-driver" }
 dependencies = [
     { name = "docker" },
@@ -3709,7 +3709,7 @@ wheels = [
 
 [[package]]
 name = "slack-assistant"
-version = "0.21.0"
+version = "0.21.1"
 source = { editable = "packages/slack-assistant" }
 dependencies = [
     { name = "agent-core" },

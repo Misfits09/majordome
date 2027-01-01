@@ -33,6 +33,8 @@ export const UserMessageActions: React.FC<{
   turn: number;
   /** The last turn of the conversation. */
   lastTurn: number;
+  /** What replacing it removes besides its answer, in words. */
+  work: string;
   content: string;
   attachments?: AttachmentInfo[];
   busy: boolean;
@@ -40,6 +42,7 @@ export const UserMessageActions: React.FC<{
   sessionId,
   turn,
   lastTurn,
+  work,
   content,
   attachments = [],
   busy,
@@ -83,6 +86,7 @@ export const UserMessageActions: React.FC<{
       {error && <p role="alert" className="text-xs text-red-700 dark:text-red-300">{error}</p>}
       <p className="text-xs text-neutral-600 dark:text-neutral-400">
         {turn < lastTurn ? `${laterTurns(lastTurn - turn)} from the conversation. ` : ""}
+        {work}
         {filesLeftBehind(attachments)}Files in the workspace stay as they are.
       </p>
       <div className="flex gap-2">
@@ -128,6 +132,8 @@ export const AnswerActions: React.FC<{
   turn: number;
   /** The last turn of the conversation. */
   lastTurn: number;
+  /** What regenerating removes besides this answer, in words. */
+  work: string;
   prompt: string | null;
   /** The files sent with ``prompt``. */
   attachments?: AttachmentInfo[];
@@ -139,6 +145,7 @@ export const AnswerActions: React.FC<{
   sessionId,
   turn,
   lastTurn,
+  work,
   prompt,
   attachments = [],
   busy,
@@ -172,12 +179,13 @@ export const AnswerActions: React.FC<{
     if (!prompt) return;
     const removed = turn < lastTurn ? `${laterTurns(lastTurn - turn)} from the conversation. ` : "";
     const missing = filesLeftBehind(attachments);
+    const loses = removed || work;
     if (
-      (removed || missing) &&
+      (loses || missing) &&
       !(await confirm({
-        title: removed ? "Regenerate an earlier answer?" : "Regenerate without its files?",
-        message: `${removed}${missing}Files in the workspace stay as they are.${removed ? " To keep the turns, fork from this answer and ask again there." : ""}`,
-        confirmLabel: removed ? "Remove and regenerate" : "Regenerate",
+        title: removed ? "Regenerate an earlier answer?" : work ? "Regenerate and remove this work?" : "Regenerate without its files?",
+        message: `${removed}${work}${missing}Files in the workspace stay as they are.${loses ? ` To keep ${removed ? "the turns" : "it"}, fork from this answer and ask again there.` : ""}`,
+        confirmLabel: loses ? "Remove and regenerate" : "Regenerate",
         tone: "danger",
         extra: (close) => (
           <Button

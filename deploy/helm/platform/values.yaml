@@ -111,7 +111,7 @@ backend:
   extraVolumeMounts: []
   image:
     repository: ghcr.io/misfits09/majordome-backend
-    tag: "0.21.0"
+    tag: "0.21.1"
     pullPolicy: IfNotPresent
   # More than one replica (here or by autoscaling) needs attachments.s3.bucket: uploaded files
   # are otherwise on one pod's volume, and the chart refuses to install.
@@ -410,6 +410,9 @@ integrations:
   # The only organization the gitlab.token and bitbucket.token below may be used for (empty: every
   # one). Set it when the deployment serves several organizations.
   forgeTokensOrgId: ""
+  # The only organization whose sessions may comment with the Jira and Linear credentials below.
+  # Required when the deployment serves several organizations: without it nothing is commented.
+  trackerTokensOrgId: ""
   gitlab:
     url: ""  # empty: https://gitlab.com
     webhookSecret: ""
@@ -457,7 +460,7 @@ mcpRunner:
   enabled: true
   image:
     repository: ghcr.io/misfits09/majordome-mcp-runner
-    tag: "0.21.0"
+    tag: "0.21.1"
     pullPolicy: IfNotPresent
   # Secret shared with the backend. Empty generates one and keeps it across upgrades.
   token: ""
@@ -523,7 +526,7 @@ frontend:
   extraVolumeMounts: []
   image:
     repository: ghcr.io/misfits09/majordome-frontend
-    tag: "0.21.0"
+    tag: "0.21.1"
     pullPolicy: IfNotPresent
   replicas: 2
   service:

@@ -18,6 +18,7 @@ from api.bootstrap.background import BackgroundServices
 from api.bootstrap.chat import start_chat_bridges
 from api.bootstrap.core import CoreServices, assemble_core
 from api.bootstrap.environment_notices import log_environment_notices
+from api.bootstrap.git_listener import GitListener
 from api.bootstrap.slack import SlackBotManager, start_slack
 from api.db.session import current_tenant_org_id
 from api.logging_config import bind_log_context, setup_logging
@@ -132,13 +133,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     background.start()
     slack = start_slack(app, core, SlackAssistantSettings())
     chat = start_chat_bridges(app, core)
+    git_listener = GitListener(app)
+    await git_listener.start()
 
     # The mounted MCP application's own lifespan (its session manager) is not run by Starlette.
     async with sandbox_mcp_app.lifespan(sandbox_mcp_app):
         yield
 
     await chat.stop()
-    await _shut_down(app, core, background, slack)
+    await _shut_down(app, core, background, slack, git_listener)
 
 
 async def _shut_down(
@@ -146,6 +149,7 @@ async def _shut_down(
     core: CoreServices,
     background: BackgroundServices,
     slack: SlackBotManager | None,
+    git_listener: GitListener,
 ) -> None:
     """Drain, then stop background work and release shared resources, dependents last."""
     # Enter draining before cancelling background work so /v1/ready reports `draining` for
@@ -156,6 +160,7 @@ async def _shut_down(
 
     await terminal_shells.shut_down()
     await background.wait_for_running_turns(drain_wait_seconds())
+    await git_listener.stop()  # only now: a running turn clones and fetches through it
     await background.stop()
     if core.orchestrator.harness is not None:
         # The warm CLIs end with the process; their sessions resume their threads next turn.
@@ -204,7 +209,7 @@ async def _cleanup_warm_pool(driver: SandboxDriverProtocol) -> None:
 app = FastAPI(
     title="Majordome Control Plane",
     description="FastAPI service hosting the ReAct agent engine and embedded Slack Assistant.",
-    version="0.21.0",
+    version="0.21.1",
     lifespan=lifespan,
 )
 sandbox_mcp_app = sandbox_mcp_http_app(app.state)

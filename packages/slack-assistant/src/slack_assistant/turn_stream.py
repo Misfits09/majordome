@@ -364,7 +364,7 @@ class SlackTurnStreamMixin(SlackAssistantState):
         async def ask(shown: TurnView) -> None:
             await self._say_gate(
                 shown,
-                build_question_blocks(question),
+                build_question_blocks(question, session_id=view.session_id),
                 text=without_broadcasts(question.question_text[:NOTICE_CHARS]),
                 what=f"a question: {question.question_text}",
             )

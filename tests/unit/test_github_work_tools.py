@@ -370,7 +370,7 @@ async def test_the_generic_tool_reads_pages_and_writes_with_the_repositorys_cred
         {"method": "POST", "path": "/repos/acme/app/labels", "body": {"name": "triage"}},
     )
     mutation = await registry.call_tool(
-        "github_api", {"graphql": "mutation { addStar(input: {}) { clientMutationId } }"}
+        "github_api", {"graphql": "mutation { addReaction(input: {}) { clientMutationId } }"}
     )
     denied = await registry.call_tool(
         "github_api",

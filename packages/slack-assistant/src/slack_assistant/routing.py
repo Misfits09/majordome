@@ -157,6 +157,7 @@ class SlackRoutingMixin(SlackAssistantState):
         """The route already chosen for this thread (the requester's private session first)."""
         if self.session_store is None:
             return ""
+        thread_ts = await self._dm_session_thread(channel_id, thread_ts, "")
         candidates = [self.get_session_id(channel_id, thread_ts)]
         if user_id:
             candidates.insert(0, self.get_session_id(channel_id, thread_ts, private_for=user_id))

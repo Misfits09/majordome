@@ -133,11 +133,36 @@ async def test_a_refused_mutation_is_judged_by_its_fields_not_its_text(session: 
         repository="acme/app",
     )
     await turn.github_api(
-        graphql='mutation { addDiscussionComment(input: {body: "updateRepository"}) { x } }',
+        graphql='mutation { updateIssue(input: {body: "updateRepository"}) { x } }',
         repository="acme/app",
     )
 
-    assert "not available to the agent" in refused
+    assert "available to the agent" in refused
+    assert [token for _, _, token, _ in turn.sent] == [WRITE]
+
+
+OUTSIDE_A_REPOSITORYS_WORK = [
+    "createRepository",
+    "cloneTemplateRepository",
+    "createSponsorship",
+    "createProjectV2",
+    "transferIssue",
+    "createCheckRun",
+]
+
+
+@pytest.mark.parametrize("name", OUTSIDE_A_REPOSITORYS_WORK)
+async def test_only_mutations_on_a_repositorys_work_are_run(session: Any, name: str) -> None:
+    turn = session("bypass")
+    allowed = "createCommitOnBranch(input: {}) { x }"
+
+    refused = await turn.github_api(
+        graphql=f"mutation {{ {allowed} harmless: {name}(input: {{}}) {{ x }} }}",
+        repository="acme/app",
+    )
+    await turn.github_api(graphql=f"mutation {{ {allowed} }}", repository="acme/app")
+
+    assert "Only GraphQL mutations on pull requests" in refused
     assert [token for _, _, token, _ in turn.sent] == [WRITE]
 
 
@@ -278,11 +303,11 @@ async def test_the_person_is_asked_about_the_call_that_will_be_sent(session: Any
 
     await turn.github_api(method="POST", path="/repos/acme/app/iss%75es/?x=1", body={"t": 1})
     await turn.github_api(
-        graphql="mutation { harmless: addStar(input: {}) { x } }", repository="acme/app"
+        graphql="mutation { harmless: addReaction(input: {}) { x } }", repository="acme/app"
     )
     await turn.github_api(method="POST", path="/repos/acme/app/hooks", body={})
 
     assert [description for description, _ in turn.asked] == [
         "github_api: POST /repos/acme/app/issues",
-        "github_api: GraphQL mutation addStar on acme/app",
+        "github_api: GraphQL mutation addReaction on acme/app",
     ]

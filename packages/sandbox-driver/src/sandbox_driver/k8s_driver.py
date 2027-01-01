@@ -181,6 +181,10 @@ def _is_abandoned(claim: Any) -> bool:
 
 CLUSTER_AUTOSCALER_SAFE_TO_EVICT = "cluster-autoscaler.kubernetes.io/safe-to-evict"
 KARPENTER_DO_NOT_DISRUPT = "karpenter.sh/do-not-disrupt"
+PROTECTED_UNTIL_ANNOTATION = "majordome.fly/protected-until"
+# Protection is a lease: the process that wrote it renews it, and one nobody renews is stale.
+PROTECTION_LEASE_SECONDS = 300.0
+PROTECTION_RENEW_SECONDS = 60.0
 
 
 # Waiting reasons that do not clear by waiting longer: the image or the container config is
@@ -425,6 +429,7 @@ class K8sSandboxDriver(SessionEnvMixin, IdlePauseMixin, WorkspaceOps, WorkspaceS
         self._protection_applied: dict[str, bool] = {}
         self._protection_locks: dict[str, asyncio.Lock] = {}
         self._protection_tasks: set[asyncio.Task[None]] = set()
+        self._lease_renewals: dict[str, asyncio.Task[None]] = {}
         # The pod each protection state was written to: a recreated pod starts unprotected.
         self._pod_uids: dict[str, str] = {}
         self._lifecycle_locks: dict[str, asyncio.Lock] = {}
@@ -1605,10 +1610,35 @@ class K8sSandboxDriver(SessionEnvMixin, IdlePauseMixin, WorkspaceOps, WorkspaceS
         lock = self._protection_locks.setdefault(session_id, asyncio.Lock())
         async with lock:
             wanted = self._wants_protection(session_id)
+            self._keep_lease(session_id, wanted)
             if self._protection_applied.get(session_id) == wanted:
                 return
             await self.set_eviction_protection(session_id, protected=wanted)
             self._protection_applied[session_id] = wanted
+
+    def _keep_lease(self, session_id: str, wanted: bool) -> None:
+        renewal = self._lease_renewals.get(session_id)
+        if not wanted:
+            if renewal is not None:
+                renewal.cancel()
+                del self._lease_renewals[session_id]
+        elif renewal is None or renewal.done():
+            task = asyncio.create_task(self._renew_lease(session_id))
+            self._lease_renewals[session_id] = task
+
+    async def _renew_lease(self, session_id: str) -> None:
+        while self._wants_protection(session_id):
+            await asyncio.sleep(PROTECTION_RENEW_SECONDS)
+            async with self._protection_locks[session_id]:
+                if not self._wants_protection(session_id):
+                    break
+                try:
+                    await self.set_eviction_protection(session_id, protected=True)
+                except Exception as err:  # the next renewal tries again
+                    logger.warning("Failed renewing protection of %s: %s", session_id, err)
+        # The hold ran out on its own: release the pod now.
+        self._lease_renewals.pop(session_id, None)
+        await self._sync_protection(session_id)
 
     async def set_eviction_protection(self, session_id: str, protected: bool) -> None:
         """Dynamically toggle eviction protection for Cluster Autoscaler and Karpenter.
@@ -1627,13 +1657,14 @@ class K8sSandboxDriver(SessionEnvMixin, IdlePauseMixin, WorkspaceOps, WorkspaceS
         pod_name = await self._pod_name_of(session_id)
         held_until = self._held_until.get(session_id, 0)
         active_execs = self._running_commands.get(session_id, 0)
+        leased_until = max(held_until, time.time() + PROTECTION_LEASE_SECONDS) if protected else 0
         patch = {
             "metadata": {
                 "annotations": {
                     CLUSTER_AUTOSCALER_SAFE_TO_EVICT: "false" if protected else "true",
                     KARPENTER_DO_NOT_DISRUPT: "true" if protected else "false",
                     "majordome.fly/hold-until": str(int(held_until)),
-                    "majordome.fly/protected-until": str(int(held_until)),
+                    PROTECTED_UNTIL_ANNOTATION: str(int(leased_until)),
                     "majordome.fly/active-execs": str(active_execs),
                 }
             }
@@ -2146,6 +2177,8 @@ class K8sSandboxDriver(SessionEnvMixin, IdlePauseMixin, WorkspaceOps, WorkspaceS
         claims = await core_v1.list_namespaced_persistent_volume_claim(
             namespace=self.namespace, label_selector=selector
         )
+        for pod in pods.items:
+            await self._release_stale_protection(core_v1, pod)
         resources: list[Any] = [*pods.items, *claims.items]
         found = {
             annotated_session(resource) or labelled_session(resource) for resource in resources
@@ -2153,6 +2186,37 @@ class K8sSandboxDriver(SessionEnvMixin, IdlePauseMixin, WorkspaceOps, WorkspaceS
         for session_id in found - _cut_ids({*found, *self._last_activity}) - {""}:
             if session_id not in self._last_activity:
                 self.record_activity(session_id)
+
+    async def _release_stale_protection(self, core_v1: Any, pod: Any) -> None:
+        """Clear the protection a process that ended left on a pod."""
+        annotations = _annotations_of(pod)
+        marked = (
+            annotations.get(CLUSTER_AUTOSCALER_SAFE_TO_EVICT) == "false"
+            or annotations.get(KARPENTER_DO_NOT_DISRUPT) == "true"
+        )
+        # A pod this platform never leased keeps what its template or an operator put on it.
+        if not marked or PROTECTED_UNTIL_ANNOTATION not in annotations:
+            return
+        if _lease_is_live(annotations, time.time()):
+            return
+        patch = {
+            "metadata": {
+                "annotations": {
+                    CLUSTER_AUTOSCALER_SAFE_TO_EVICT: "true",
+                    KARPENTER_DO_NOT_DISRUPT: "false",
+                    "majordome.fly/active-execs": "0",
+                }
+            }
+        }
+        try:
+            await core_v1.patch_namespaced_pod(
+                name=pod.metadata.name, namespace=self.namespace, body=patch
+            )
+        except ApiException as err:
+            if err.status != 404:
+                logger.warning(
+                    "Failed releasing stale protection of %s: %s", pod.metadata.name, err
+                )
 
     async def _pod_is_cluster_protected(self, session_id: str, now: float) -> bool:
         """Check if annotations on Kubernetes indicate another replica is actively using the pod."""
@@ -2162,19 +2226,9 @@ class K8sSandboxDriver(SessionEnvMixin, IdlePauseMixin, WorkspaceOps, WorkspaceS
                 name=await self._pod_name_of(session_id), namespace=self.namespace
             )
             pod = await res if inspect.isawaitable(res) else res
-            raw_ann = getattr(getattr(pod, "metadata", None), "annotations", None)
-            ann = raw_ann if isinstance(raw_ann, dict) else {}
-            if ann.get(CLUSTER_AUTOSCALER_SAFE_TO_EVICT) == "false":
-                return True
-            if ann.get(KARPENTER_DO_NOT_DISRUPT) == "true":
-                return True
-            if float(ann.get("majordome.fly/hold-until", 0)) > now:
-                return True
-            if int(ann.get("majordome.fly/active-execs", 0)) > 0:
-                return True
+            return _lease_is_live(_annotations_of(pod), now)
         except Exception:
-            pass
-        return False
+            return False
 
     async def _is_used_elsewhere(self, session_id: str) -> bool:
         return await self._pod_is_cluster_protected(session_id, time.time())
@@ -2236,6 +2290,19 @@ class K8sSandboxDriver(SessionEnvMixin, IdlePauseMixin, WorkspaceOps, WorkspaceS
         )
         cleaned = await self.cleanup_inactive_sandboxes(is_live=is_live)
         return paused, cleaned
+
+
+def _annotations_of(pod: Any) -> dict[str, str]:
+    found = getattr(getattr(pod, "metadata", None), "annotations", None)
+    return found if isinstance(found, dict) else {}
+
+
+def _lease_is_live(annotations: Mapping[str, str], now: float) -> bool:
+    ends = (PROTECTED_UNTIL_ANNOTATION, "majordome.fly/hold-until")
+    try:
+        return any(float(annotations.get(name, 0)) > now for name in ends)
+    except ValueError:
+        return False
 
 
 def _sizing(

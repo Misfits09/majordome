@@ -14,7 +14,7 @@ from agent_core.subagent_worktree import _GIT_IDENTITY
 from agent_core.tools.git_tools import git_open_pr, git_push, parse_pull_request_url
 from agent_core.tools.registry import ToolRegistry
 from api.services.settings import save_org_config
-from api.turns.events import published_result
+from api.services.tool_records import published_result
 from git_engine.config import GitEngineSettings
 from git_engine.engine import GitEngine
 

@@ -23,6 +23,7 @@ import os
 import posixpath
 import re
 import shlex
+import shutil
 import tempfile
 import time
 import uuid
@@ -368,6 +369,9 @@ class FakeSandboxDriver(
         self.exec_envs.append(self.merged_env(session_id, env))
 
         result = self._resolve(command, files)
+        if self.mirror_root and (removed := _REMOVE_FOLDER.match(command)):
+            mirrored = os.path.join(self.mirror_root, removed["folder"].lstrip("/"))
+            await asyncio.to_thread(shutil.rmtree, mirrored, True)
         if on_stdout_chunk:
             for stream in (result.stdout, result.stderr):
                 for line in (stream or "").splitlines(keepends=True):
@@ -500,6 +504,7 @@ class FakeSandboxDriver(
             _handle_echo,
             _handle_cat,
             _handle_rm,
+            _handle_remove_folder,
             _handle_leads_outside,
             _handle_file_read,
             _handle_file_write,
@@ -587,6 +592,15 @@ def _handle_rm(command: str, files: dict[str, str]) -> ExecResult | None:
         for key in [k for k in files if k == target or k.startswith(f"{target}/")]:
             del files[key]
     return ExecResult(0, "", "", 0)
+
+
+# ``agent_core.harness.folders``: a folder removed without following links.
+_REMOVE_FOLDER = re.compile(r'^for p in .*; rm -rf -- "(?P<folder>[^"]+)"$')
+
+
+def _handle_remove_folder(command: str, files: dict[str, str]) -> ExecResult | None:
+    removed = _REMOVE_FOLDER.match(command)
+    return None if removed is None else _handle_rm(f'rm -rf "{removed["folder"]}"', files)
 
 
 def _handle_cat(command: str, files: dict[str, str]) -> ExecResult | None:

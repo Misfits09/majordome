@@ -20,6 +20,7 @@ from api.services.turn_trace import LEASE_TTL_SECONDS, TurnTraceAccumulator
 from api.turns.limits import TurnLimits, last_limits
 from specifications.interfaces.agent import (
     APPROVAL_RULE_SCOPES,
+    PLAN_APPROVAL_ACTION,
     AnswerNotTakenError,
     TurnOverlay,
 )
@@ -96,6 +97,22 @@ async def answer_approval(
     """
     # Read before the turn resumes: what was decided is what the person was shown.
     asked = published_approval(event_bus, session_id, action_id)
+    if approved and event_bus and (asked or {}).get("action_type") == PLAN_APPROVAL_ACTION:
+        from api.services.plan_approval import approve_by_button
+
+        record = await session_store.get_session(session_id, org_id, include_history=False)
+        if record is None:
+            raise KeyError(f"Session {session_id} does not exist")
+        await approve_by_button(
+            orchestrator=orchestrator,
+            store=session_store,
+            event_bus=event_bus,
+            db_mgr=db_mgr,
+            record=record,
+            action_id=action_id,
+            decided_by=decided_by,
+        )
+        return None
     if approved:
         await require_their_yes(session_store, org_id, session_id, asked, decided_by)
     await orchestrator.submit_human_approval(

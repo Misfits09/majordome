@@ -73,7 +73,11 @@ from agent_core.subagent_scope import OwnTree, SubagentFrame, current_tool_call_
 from agent_core.summarizer import model_summarizer
 from agent_core.tools.clamp import WINDOWED_TOOLS, capturing_cuts, clamp_tool_result
 from agent_core.tools.live_output import LiveOutput, current_live_output
-from agent_core.tools.offload import DEFAULT_OFFLOAD_THRESHOLD, offload_tool_output
+from agent_core.tools.offload import (
+    DEFAULT_OFFLOAD_THRESHOLD,
+    offload_tool_output,
+    result_limit,
+)
 from agent_core.tools.patch_files import edited_paths
 from agent_core.tools.registry import ToolRegistry
 from agent_core.transcript import INTERRUPTED_TOOL_RESULT
@@ -1465,7 +1469,11 @@ class _SubagentExecution:
                 output,
                 self._sandbox_id,
                 call_id,
-                threshold=ctx.policy.output_offload_threshold if ctx else DEFAULT_OFFLOAD_THRESHOLD,
+                threshold=result_limit(
+                    name,
+                    args,
+                    ctx.policy.output_offload_threshold if ctx else DEFAULT_OFFLOAD_THRESHOLD,
+                ),
                 driver=self._runner.registry._driver,
                 session_files=ctx.callbacks.session_files if ctx and ctx.callbacks else None,
                 tool_name=name,

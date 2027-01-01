@@ -30,7 +30,7 @@ from api.services.session_git import (
     session_git,
 )
 from api.services.session_support import active_repository_of
-from api.turns.events import published_result
+from api.services.tool_records import published_result
 from specifications.interfaces.events import EventType, SessionEvent
 from specifications.interfaces.git_host import FORGE_LABELS, ForgeError
 from specifications.interfaces.session import SessionRecord

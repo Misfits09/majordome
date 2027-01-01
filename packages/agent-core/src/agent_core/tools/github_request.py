@@ -49,8 +49,7 @@ _ALERT_PATH = re.compile(
     rf"{_REPO}/(code-scanning|dependabot|secret-scanning)/alerts/\d+$", re.IGNORECASE
 )
 _CRITICAL_MUTATION = re.compile(
-    r"^(delete|merge|transfer)|^(enablePullRequestAutoMerge|enqueuePullRequest|updateRefs?"
-    r"|dismissRepositoryVulnerabilityAlert|cloneTemplateRepository)$",
+    r"^(delete|merge)|^(enablePullRequestAutoMerge|enqueuePullRequest|updateRefs?)$",
     re.IGNORECASE,
 )
 # Repository resources whose addresses hold a name people choose (a file, a label, a branch): an

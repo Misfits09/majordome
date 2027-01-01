@@ -107,6 +107,8 @@ class McpServerTarget:
     name: str
     transport: str
     url: str
+    # The stored server behind ``server_id``, which may be a member's or a run's own.
+    stored_id: str = ""
     updated_at: int = 0
     headers: dict[str, str] = field(default_factory=dict, repr=False)
     # Values never shown to the agent, whatever the server answers (a run's caller supplied them).
@@ -183,9 +185,11 @@ def build_targets(
         elif not url.startswith(("http://", "https://")):
             continue
         auth = _field(row, "encrypted_auth", {}) or {}
+        stored_id = str(_field(row, "stored_id") or _field(row, "id"))
         targets.append(
             McpServerTarget(
                 server_id=str(_field(row, "id")),
+                stored_id=stored_id,
                 name=str(_field(row, "name", "")),
                 transport=transport,
                 url=url,
@@ -196,7 +200,7 @@ def build_targets(
                 setup=str(auth.get("install_command") or ""),
                 guidance=str(_field(row, "guidance", "") or ""),
                 stored_tools=stored_definitions(_field(row, "tools", []) or []),
-                features=(features or {}).get(str(_field(row, "id")).split(":", 1)[0], ()),
+                features=(features or {}).get(stored_id, ()),
             )
         )
     return targets

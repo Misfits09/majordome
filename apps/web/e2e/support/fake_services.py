@@ -88,6 +88,8 @@ async def gitlab(path: str, request: Request) -> Any:
         return [{"id": 5, "status": "failed"}]
     if path.endswith("/pipelines/5/jobs"):
         return [{"id": 51, "name": "unit", "stage": "test", "status": "failed"}]
+    if path.endswith("/pipelines/5/bridges"):
+        return []
     if path.endswith("/jobs/51/trace"):
         return "E   assert 10.00 == 10.01"
     return {"id": next(ids), **(body or {})}

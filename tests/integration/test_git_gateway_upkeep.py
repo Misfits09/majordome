@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import socket
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable
@@ -12,6 +13,7 @@ import httpx
 import pytest
 from api.auth import git_gateway_token
 from api.auth.git_gateway_token import GitGatewayGrant
+from api.main import app as api_app
 from api.routers.git_gateway import router
 from api.services import git_gateway as gateway_module
 from api.services.credentials import delete_user_credential, store_user_credential
@@ -20,6 +22,7 @@ from api.services.git_gateway_env import CAPABILITY_HEADER
 from api.services.git_gateway_slots import GatewaySlots
 from api.store import InMemorySessionStore
 from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
 from specifications.interfaces.session import SessionRecord
 
@@ -225,3 +228,21 @@ async def test_a_client_that_left_gives_its_slot_back(
     with pytest.raises(RuntimeError):
         await _fetch(gateway, record, grant)
     assert _all_free(gateway.slots)
+
+
+def test_the_sandboxes_port_serves_the_gateway_and_nothing_else(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with socket.socket() as spare:
+        spare.bind(("127.0.0.1", 0))
+        port = spare.getsockname()[1]
+    monkeypatch.setenv("MAJORDOME_GIT_LISTENER_PORT", str(port))
+
+    with TestClient(api_app), httpx.Client(base_url=f"http://127.0.0.1:{port}") as sandbox:
+        for path in ("/metrics", "/v1/sessions", "/health", "/v1/git"):
+            assert sandbox.get(path).status_code == 404, path
+        assert sandbox.post("/api/auth/local/login", json={}).status_code == 404
+        asked = sandbox.get("/v1/git/acme/app.git/info/refs?service=git-upload-pack")
+        assert asked.status_code == 401, asked.text
+    with pytest.raises(httpx.ConnectError):
+        httpx.get(f"http://127.0.0.1:{port}/metrics")

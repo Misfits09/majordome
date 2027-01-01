@@ -49,6 +49,9 @@ RECONNECT_DELAY_SECONDS = 2.0
 # How long a publisher waits to hear its own event before delivering it out of turn.
 ECHO_TIMEOUT_SECONDS = 2.0
 CONNECT_TIMEOUT_SECONDS = 10.0
+# A peer that vanishes without closing the connection raises nothing: the listener is asked.
+HEARTBEAT_SECONDS = 5.0
+HEARTBEAT_TIMEOUT_SECONDS = 5.0
 # Read by SQLAlchemy's asyncpg dialect itself; asyncpg does not take them.
 _ENGINE_ONLY_ARGUMENTS = (
     "prepared_statement_cache_size",
@@ -128,6 +131,7 @@ class PostgresEventBus(AsyncIOEventBus):
         self._inbox: asyncio.Queue[str] = asyncio.Queue()
         self._listening = asyncio.Event()
         self._dropped = asyncio.Event()
+        self._suspect = asyncio.Event()
         self._tasks: set[asyncio.Task[None]] = set()
         # This replica's events announced but not heard back yet, by message id.
         self._unheard: dict[str, Announcement] = {}
@@ -163,7 +167,7 @@ class PostgresEventBus(AsyncIOEventBus):
                 self._listener.add_termination_listener(self._on_listener_closed)
                 await self._listener.add_listener(CHANNEL, self._on_notification)
                 self._listening.set()
-                await self._dropped.wait()
+                await self._watch(self._listener)
                 logger.warning("Event bus listener connection closed; reconnecting.")
             except asyncio.CancelledError:
                 raise
@@ -173,8 +177,24 @@ class PostgresEventBus(AsyncIOEventBus):
                 await self._drop_listener()
             await asyncio.sleep(RECONNECT_DELAY_SECONDS)
 
+    async def _watch(self, listener: asyncpg.Connection) -> None:
+        """Return once the listener is closed; raise once it no longer answers."""
+        while True:
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._suspect.wait(), HEARTBEAT_SECONDS)
+            self._suspect.clear()
+            if self._dropped.is_set():
+                return
+            try:
+                await listener.execute("SELECT 1", timeout=HEARTBEAT_TIMEOUT_SECONDS)
+            except Exception:
+                listener.terminate()  # closing it politely would wait on the same silence
+                raise
+            self._listening.set()
+
     def _on_listener_closed(self, _connection: object) -> None:
         self._dropped.set()
+        self._suspect.set()
 
     async def _drop_listener(self) -> None:
         listener, self._listener = self._listener, None
@@ -201,8 +221,12 @@ class PostgresEventBus(AsyncIOEventBus):
         announcement = Announcement(event, uuid.uuid4().hex[:12])
         numbered = await self._writer.send(announcement)
         if numbered and announcement.announced and self._listening.is_set():
-            with contextlib.suppress(TimeoutError):
+            try:
                 await asyncio.wait_for(asyncio.shield(announcement.heard), ECHO_TIMEOUT_SECONDS)
+            except TimeoutError:
+                # Nothing waits for an echo again until the listener has answered.
+                self._listening.clear()
+                self._suspect.set()
         unheard = self._unheard.pop(announcement.message_id, None)
         if announcement.announced and unheard is None:
             return  # Heard, and delivered in its place among the peers' events.

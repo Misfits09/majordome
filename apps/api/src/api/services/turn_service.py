@@ -432,6 +432,7 @@ class TurnService:
             agent_model=agent.model if agent else None,
             request_model=request_model,
             global_default_model=global_default_model or self._default_model,
+            team_id=team_of(agent),
         )
         policy = await self._resolve_policy(
             db_mgr,

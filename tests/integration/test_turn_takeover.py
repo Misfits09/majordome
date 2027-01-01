@@ -682,3 +682,34 @@ async def test_two_replicas_that_claim_at_once_resume_a_turn_once(deployment: De
     deployment.driver.release.set()
     with a.acting():
         await asyncio.wait_for(turn, 10)
+
+
+async def test_a_message_steering_from_another_replica_reaches_the_running_turn(
+    deployment: Deployment,
+) -> None:
+    deployment.model = Model(SLOW)
+    a, b = Replica(deployment, "a"), Replica(deployment, "b")
+    with a.acting():
+        turn = await _running(deployment, a, "Apply it")
+    with b.acting():
+        held = await hold_for_running_turn(
+            session_store=deployment.store,
+            orchestrator=b.orchestrator,
+            event_bus=deployment.bus,
+            db_mgr=deployment.db,
+            org_id=deployment.org,
+            session_id=deployment.session_id,
+            prompt="Use staging instead",
+            delivery="steer",
+            message_id="m-steer",
+            author_user_id=f"user_{deployment.org}",
+            overlay=None,
+        )
+    assert held is not None and held.delivery == "steer"
+    with a.acting():
+        deployment.driver.release.set()
+        await asyncio.wait_for(turn, 10)
+
+    read = [m.content for m in deployment.model.work[-1].messages if m.role == "user"]
+    assert read.count("Use staging instead") == 1
+    assert deployment.endings() == ["completed"], "no second turn for it"

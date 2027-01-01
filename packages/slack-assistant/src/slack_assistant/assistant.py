@@ -739,7 +739,8 @@ class SlackAssistant(
         self, set_title: AsyncSetTitle, channel_id: str, thread_ts: str, text: str
     ) -> None:
         """Name an assistant thread after its first request (later ones keep the title)."""
-        if await self._session_record(self.get_session_id(channel_id, thread_ts)) is not None:
+        key_ts = await self._dm_session_thread(channel_id, thread_ts, "")
+        if await self._session_record(self.get_session_id(channel_id, key_ts)) is not None:
             return
         title = " ".join(clean_mention_text(text).split())[:60]
         if not title:
@@ -949,7 +950,11 @@ class SlackAssistant(
         approvals, tracing, audit, redaction, persistence - is the same pipeline the web
         cockpit uses, so a Slack session is a first-class, cockpit-visible session.
         """
-        key_ts = session_thread_ts or thread_ts
+        key_ts = session_thread_ts or (
+            thread_ts
+            if private_thread is not None
+            else await self._dm_session_thread(channel_id, thread_ts, team_id or "")
+        )
         admitted = await self._admit(
             channel_id=channel_id,
             thread_ts=thread_ts,
@@ -982,6 +987,15 @@ class SlackAssistant(
             channel_id, key_ts, private_for=user_id if admitted.private else None
         )
         self._session_meta[session_id] = (channel_id, thread_ts)
+        if admitted.is_dm and key_ts != thread_ts:
+            await self._remember_continued_dm(
+                admitted.workspace_org,
+                channel_id=channel_id,
+                thread_ts=thread_ts,
+                key_ts=key_ts,
+                session_id=session_id,
+                user_id=user_id or "",
+            )
         await self._ensure_session_record(
             session_id=session_id,
             admitted=admitted,

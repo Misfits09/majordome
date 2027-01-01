@@ -28,7 +28,12 @@ from agent_core.subagent_scope import CHILD_RUNNING_TOOLS, current_tool_call_id
 from agent_core.tool_slot import ToolSlot, current_tool_slot
 from agent_core.tools.clamp import WINDOWED_TOOLS, capturing_cuts
 from agent_core.tools.live_output import LiveOutput, current_live_output
-from agent_core.tools.offload import DEFAULT_OFFLOAD_THRESHOLD, offload_tool_output
+from agent_core.tools.offload import (
+    DEFAULT_OFFLOAD_THRESHOLD,
+    is_delegation_report,
+    offload_tool_output,
+    result_limit,
+)
 from agent_core.tools.patch_files import edited_paths
 from agent_core.tools.registry import ToolRegistry
 from agent_core.transcript import INTERRUPTED_TOOL_RESULT
@@ -319,6 +324,7 @@ class ToolDispatcher:
             isinstance(output, str)
             and tool_name not in WINDOWED_TOOLS
             and not is_skill_text(tool_name, output)
+            and not (status == "completed" and is_delegation_report(tool_name, args))
         ):
             driver = getattr(self.registry, "driver", None)
             threshold = (
@@ -330,7 +336,7 @@ class ToolDispatcher:
                 output,
                 session_id=session_id,
                 call_id=call_id,
-                threshold=threshold,
+                threshold=result_limit(tool_name, args, threshold),
                 driver=driver,
                 session_files=ctx.callbacks.session_files if ctx and ctx.callbacks else None,
                 tool_name=tool_name,

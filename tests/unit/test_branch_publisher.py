@@ -741,6 +741,24 @@ async def test_force_with_lease_replays_through_github_app_mode(rig: Rig) -> Non
     )
 
 
+@pytest.mark.parametrize("named", ["main", "feat/other", "feat/new"])
+async def test_only_the_checked_out_branch_is_published(rig: Rig, named: str) -> None:
+    plain = PublishSpec(signing_mode=SigningMode.NONE, token="t", force_with_lease=True)
+    git(rig.work, "checkout", "-q", "-b", "feat/other")
+    rig.commit("other.txt", "theirs\n", "Other work")
+    await rig.publisher().publish("s1", plain)
+    git(rig.work, "checkout", "-q", "-b", "feat/mine", "origin/main")
+    rig.commit("mine.txt", "mine\n", "My work")
+    refs = git(rig.bare, "for-each-ref")
+    local = git(rig.work, "for-each-ref", "refs/heads")
+
+    with pytest.raises(PublishError, match="checked-out branch"):
+        await rig.publisher().publish("s1", replace(plain, branch=named))
+
+    assert git(rig.bare, "for-each-ref") == refs
+    assert git(rig.work, "for-each-ref", "refs/heads") == local
+
+
 async def test_dynamic_base_detection_picks_closest_ancestor_branch(rig: Rig) -> None:
     # Create origin/beta with multiple commits and a merge commit
     git(rig.other, "fetch", "-q", "origin")

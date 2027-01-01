@@ -150,3 +150,33 @@ async def test_a_token_without_an_expiry_still_works_a_day_later(
 
         assert turn.needs_sign_in == [] and turn.provider is not None
         await turn.provider.aclose()
+
+
+async def test_a_servers_id_never_borrows_another_servers_account(provider: Provider) -> None:
+    sent: list[str] = []
+
+    def refuses(given: str) -> bool:
+        sent.append(given)
+        return False
+
+    async with serve(_tracker(), refuses) as url:
+        _register("https://tracker.example.test/mcp", _account(provider, expires_in=3600))
+        own = _account(provider, expires_in=3600)
+        own["access_token_enc"] = cipher.encrypt("invented-member-access")
+        del own["refresh_token_enc"]
+        mcp_turn._mcp_servers_store["mcp-tracker:x"] = {
+            **mcp_turn._mcp_servers_store["mcp-tracker"],
+            "id": "mcp-tracker:x",
+            "scope": "user",
+            "user_id": "alice",
+            "name": "Mine",
+            "endpoint_or_command": url,
+            "encrypted_auth": own,
+        }
+        del mcp_turn._mcp_servers_store["mcp-tracker"]["endpoint_or_command"]
+
+        turn = await _turn()
+        if turn.provider is not None:
+            await turn.provider.aclose()
+
+    assert sent and set(sent) == {"Bearer invented-member-access"}

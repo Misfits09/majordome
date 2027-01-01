@@ -30,6 +30,8 @@ class PreviewGrant:
     # again is their present role, which only an identity kept here (dev, proxy) cannot re-read.
     roles: tuple[str, ...]
     source: str
+    # The sign-in the link was made with; ending it ends the link.
+    session_version: int
 
 
 def mint(
@@ -40,6 +42,7 @@ def mint(
     *,
     roles: tuple[str, ...] = ("member",),
     source: str = "session",
+    session_version: int = 0,
 ) -> tuple[str, int]:
     now = int(time.time())
     expires_at = now + PREVIEW_TTL_SECONDS
@@ -52,6 +55,7 @@ def mint(
             "port": port,
             "roles": list(roles),
             "src": source,
+            "ver": session_version,
             "iat": now,
             "exp": expires_at,
         },
@@ -73,4 +77,5 @@ def verify(token: str) -> PreviewGrant:
         expires_at=int(claims["exp"]),
         roles=tuple(str(role) for role in claims.get("roles") or ("member",)),
         source=str(claims.get("src") or "session"),
+        session_version=int(claims.get("ver") or 0),
     )

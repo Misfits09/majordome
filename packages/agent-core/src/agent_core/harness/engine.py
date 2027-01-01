@@ -30,6 +30,7 @@ from agent_core.harness.channel import SupervisorChannel
 from agent_core.harness.claude import ClaudeCodeAdapter
 from agent_core.harness.cli_tools import PlatformCall
 from agent_core.harness.codex import CodexAdapter
+from agent_core.harness.folders import check_removed, remove_folder_command
 from agent_core.harness.protocol import CliAdapter, CliImage, StepUsage, TurnEnd
 from agent_core.harness.spend import HarnessSpend, first_step_estimate
 from agent_core.harness.workspace_diff import RunCommand, file_diff
@@ -68,6 +69,7 @@ SETTLE_SECONDS = 2.0
 INTERRUPT_GRACE_SECONDS = 10.0
 # How long a CLI may stay silent after a turn of its own while it still owes the platform's
 # message an answer (it starts at once; this only keeps a CLI that never does from hanging).
+STEERING_POLL_SECONDS = 2.0
 FOLLOW_UP_SECONDS = 30.0
 # Attachments as the CLI is given them: a text file's content, all contents together, the
 # files named one by one, and a failed hook's report.
@@ -137,6 +139,12 @@ class SandboxHost:
             await self._driver.exec_command(
                 session_id, f"chmod +x {shlex.quote(path)}", timeout_seconds=20
             )
+
+    async def remove_folder(self, session_id: str, path: str) -> None:
+        result = await self._driver.exec_command(
+            session_id, remove_folder_command(path), timeout_seconds=60
+        )
+        check_removed(path, result)
 
     async def open(
         self, session_id: str, argv: list[str], env: dict[str, str], workdir: str
@@ -333,6 +341,9 @@ class _Run:
         self.waiting = False
         self._refusals: set[str] = set()
         self._steering: list[_Steered] = []
+        # Stored messages already handed over: a poll finds them again until marked taken.
+        self._heard: set[str] = set()
+        self._polled_at = 0.0
         self._delivering = asyncio.Lock()
         self._live = False
         self._sent = False
@@ -422,9 +433,7 @@ class _Run:
         process = self.process
         if process is None:
             return
-        capped = (
-            cap is not None and not process.adapter.enforces_budget and self._spent_usd >= cap > 0
-        )
+        capped = cap is not None and self._spent_usd >= cap > 0
         if refusal is not None or (capped and not self._capped):
             self._over_budget = self._over_budget or refusal
             self._capped = self._capped or capped
@@ -560,11 +569,22 @@ class _Run:
         sole = self.launch.sole_author if self.launch is not None else ""
         if sole and message.author_user_id != sole:
             return False  # it stays stored, and runs as a turn of its author's own
+        if message.message_id:
+            if message.message_id in self._heard:
+                return True
+            self._heard.add(message.message_id)
         # Before the CLI can act on it: its next memory call is then no longer the owner's.
         if message.author_user_id not in (None, self.ctx.tenant_user_id):
             self.ctx.others_spoke = True
         self._hand_over(_Steered(uuid.uuid4().hex, message.content, message))
         return True
+
+    async def _poll_steering(self, *, now: bool = False) -> None:
+        poll = self.ctx.callbacks.poll_steering
+        if poll is None or (not now and time.monotonic() - self._polled_at < STEERING_POLL_SECONDS):
+            return
+        self._polled_at = time.monotonic()
+        await poll()
 
     def withdraw(self, message_id: str) -> None:
         for entry in self._steering:
@@ -848,6 +868,9 @@ class _Run:
             *adapter.config_files(mcp_command),
             *(HarnessFile(adapter.place(f.path), f.content, f.executable) for f in launch.files),
         ]
+        # The home outlives the turn, and a CLI loads every skill it finds there: only those of
+        # this launch may be left.
+        await host.remove_folder(self.session_id, adapter.place("skills/").rstrip("/"))
         for item in files:
             await host.write_file(self.session_id, item.path, item.content, item.executable)
         await self.status(f"Starting {self._title}…")
@@ -909,6 +932,7 @@ class _Run:
             kind = frame.get("t")
             if kind == "cli":
                 end = await process.adapter.on_line(str(frame.get("data") or ""))
+                await self._poll_steering(now=end is not None)
                 if self._unsent() is not None and not self._delivering.locked():
                     self._deliver_soon()
                 if end is None:

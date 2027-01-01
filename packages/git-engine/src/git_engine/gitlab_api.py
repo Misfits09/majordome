@@ -52,6 +52,16 @@ def _job_state(job: dict[str, Any]) -> str:
     return JOB_STATES.get(status, "pending")
 
 
+def _ci_job(job: dict[str, Any], job_id: str) -> CiJob:
+    downstream = job.get("downstream_pipeline") or {}
+    return CiJob(
+        id=job_id,
+        name=f"{job.get('stage')}/{job.get('name')}",
+        state=_job_state(job),
+        url=str(downstream.get("web_url") or job.get("web_url") or ""),
+    )
+
+
 def _plain_trace(text: str) -> str:
     lines = _SECTION.sub("", _LINE_STAMP.sub("", text)).splitlines()
     return "\n".join(line for line in lines if line.strip())
@@ -344,24 +354,23 @@ class GitLabApi:
         )
         if not pipelines:
             return []
-        found = await self._all(f"{project}/pipelines/{pipelines[0]['id']}/jobs", token)
-        if not found and pipelines[0].get("status") == "failed":
-            # A configuration GitLab refused: the pipeline failed before it had any job.
-            return [CiJob("", "pipeline", "failure", str(pipelines[0].get("web_url") or ""))]
-        overall = []
-        if len(found) >= MAX_PAGES * PER_PAGE:
-            # Not every job was read: the pipeline's own status speaks for the rest.
-            state = JOB_STATES.get(str(pipelines[0].get("status")), "pending")
-            overall = [CiJob("", "pipeline", state, str(pipelines[0].get("web_url") or ""))]
-        return overall + [
-            CiJob(
-                id=str(job["id"]),
-                name=f"{job.get('stage')}/{job.get('name')}",
-                state=_job_state(job),
-                url=str(job.get("web_url") or ""),
-            )
-            for job in found
-        ]
+        pipeline = pipelines[0]
+        path = f"{project}/pipelines/{pipeline['id']}"
+        found = await self._all(f"{path}/jobs", token)
+        # Trigger jobs (child and multi-project pipelines) are listed apart; their ids are not
+        # job ids, so no log or retry is offered for them.
+        bridges = await self._all(f"{path}/bridges", token)
+        jobs = [_ci_job(job, str(job["id"])) for job in found]
+        jobs += [_ci_job(bridge, "") for bridge in bridges]
+        state = JOB_STATES.get(str(pipeline.get("status")), "pending")
+        # Not every job was read, or none says why the pipeline has not passed: its own status
+        # speaks (a refused configuration, for one, fails before it has any job).
+        unexplained = state in ("failure", "pending") and not any(
+            job.state in ("failure", state) for job in jobs
+        )
+        if unexplained or max(len(found), len(bridges)) >= MAX_PAGES * PER_PAGE:
+            jobs.insert(0, CiJob("", "pipeline", state, str(pipeline.get("web_url") or "")))
+        return jobs
 
     async def job_log(self, repository: str, job_id: str, token: str) -> str:
         path = f"{_project(repository)}/jobs/{quote(job_id, safe='')}/trace"

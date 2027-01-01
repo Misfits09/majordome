@@ -775,8 +775,8 @@ export class MissionWebSocket {
 
   /**
    * Folds in what the snapshot record cannot hold yet, so a tab that connects while a turn
-   * runs (or as it ends) still shows the answer. Tokens of an already stored answer are
-   * ignored by the store, so overlap with the record is harmless.
+   * runs (or as it ends) still shows the answer. The server leaves out the text of an answer
+   * that the record already holds.
    */
   private applySyncPlan(plan: SyncPlan): void {
     this.textCoveredThrough = plan.textCoveredThrough;

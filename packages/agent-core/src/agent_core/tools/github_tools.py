@@ -17,6 +17,7 @@ import httpx
 
 from agent_core.tools.clamp import clamp_output
 from agent_core.tools.github_client import GithubError, latest_comments
+from agent_core.tools.offload import result_room
 from agent_core.tools.repository import InvalidRepositoryError, parse_repository
 from specifications.interfaces.agent import GithubAccess
 
@@ -184,7 +185,7 @@ async def read_file(
         text = base64.b64decode(data.get("content") or "").decode("utf-8")
     except (binascii.Error, UnicodeDecodeError):
         return f"{repo.slug}:{clean} is not a text file."
-    return f"{repo.slug}:{clean}\n" + clamp_output(text, 12000)
+    return f"{repo.slug}:{clean}\n" + clamp_output(text, max_bytes=result_room(12_000))
 
 
 async def _explain_missing_path(

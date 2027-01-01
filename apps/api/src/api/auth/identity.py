@@ -16,6 +16,7 @@ verifies them first and attaches the identity, which every later call then retur
 
 from __future__ import annotations
 
+import hmac
 import logging
 import os
 from typing import TYPE_CHECKING
@@ -59,8 +60,24 @@ def trust_proxy_headers() -> bool:
     return _flag("MAJORDOME_TRUST_PROXY_HEADERS")
 
 
+PROXY_SECRET_HEADER = "X-Majordome-Proxy-Secret"
+
+
+def _from_identity_proxy(conn: HTTPConnection) -> bool:
+    """Whether the request is the authenticating proxy's: it carries the proxy's secret, or comes
+    from a listed address. ``*`` lists every one."""
+    from api.services.client_address import from_listed_proxy  # it imports this module
+
+    secret = os.getenv("MAJORDOME_PROXY_SECRET", "")
+    sent = conn.headers.get(PROXY_SECRET_HEADER, "")
+    if secret and hmac.compare_digest(sent.encode(), secret.encode()):
+        return True
+    listed = os.getenv("MAJORDOME_IDENTITY_PROXIES", "").strip()
+    return listed == "*" or from_listed_proxy(conn, listed)
+
+
 def _header_context(conn: HTTPConnection) -> RequestContext | None:
-    if not (trust_proxy_headers() or dev_identity_enabled()):
+    if not (dev_identity_enabled() or (trust_proxy_headers() and _from_identity_proxy(conn))):
         return None
     user_id = conn.headers.get("X-Tenant-User-Id")
     if not user_id:

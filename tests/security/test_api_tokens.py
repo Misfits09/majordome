@@ -336,6 +336,25 @@ def test_a_guest_token_holds_its_own_conversations_and_nothing_else(client: Test
 
 
 @needs_postgres
+def test_a_guest_token_never_enters_a_session_shared_with_the_organization(
+    client: TestClient,
+) -> None:
+    org, admin, alice = _ids()
+    created = _create_guest(client, org, admin)
+    guest = _bearer(str(created["token"]))
+    body = {"title": "ours", "is_shared": True}
+    shared = client.post("/v1/sessions", json=body, headers=_member(org, alice))
+    assert shared.status_code == 200, shared.text
+    session = f"/v1/sessions/{shared.json()['session_id']}"
+    own = client.post("/v1/sessions", json={"title": "its own"}, headers=guest).json()["session_id"]
+
+    assert client.get(session, headers=guest).status_code == 403
+    turn = client.post(f"{session}/turns", json={"prompt": "push it"}, headers=guest)
+    assert turn.status_code == 403, turn.text
+    assert client.delete(f"{session}/turns", headers=guest).status_code == 403
+    assert [s["session_id"] for s in client.get("/v1/sessions", headers=guest).json()] == [own]
+
+
 def test_a_guest_token_keeps_the_guest_role_and_cannot_share_or_open_a_terminal(
     client: TestClient,
 ) -> None:

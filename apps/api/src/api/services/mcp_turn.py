@@ -89,7 +89,7 @@ async def _rows_with_member_tokens(
         if not is_member_mode(auth):
             resolved.append(row)
             continue
-        row_id = str(_row_value(row, "id"))
+        row_id = _stored_id(row)
         tokens = await store.get(org_id, row_id, user_id)
         if tokens and oauth_token_needs_refresh({**auth, **tokens}):
             fresh = await renewed_account(db_mgr, _mcp_servers_store, org_id, row_id, user_id)
@@ -102,6 +102,7 @@ async def _rows_with_member_tokens(
         resolved.append(
             {
                 "id": f"{row_id}:{user_id}",
+                "stored_id": row_id,
                 "name": _row_value(row, "name"),
                 "transport": _row_value(row, "transport"),
                 "scope": _row_value(row, "scope") or "org",
@@ -134,7 +135,7 @@ async def _rows_with_member_env(
         if not overridable_names(auth) or not is_shared(str(_row_value(row, "scope") or "org")):
             resolved.append(row)
             continue
-        row_id = str(_row_value(row, "id"))
+        row_id = _stored_id(row)
         own = await member_values(store, org_id, row_id, user_id)
         merged = apply_member_values(auth, own)
         if merged is None:
@@ -142,6 +143,7 @@ async def _rows_with_member_env(
         resolved.append(
             {
                 "id": f"{row_id}:{user_id}" if own else row_id,
+                "stored_id": row_id,
                 "name": _row_value(row, "name"),
                 "transport": _row_value(row, "transport"),
                 "scope": _row_value(row, "scope") or "org",
@@ -164,14 +166,15 @@ def _with_caller_values(rows: list[Any], given: Sealed, run_id: str) -> list[Any
         if not caller_value_names(auth):
             resolved.append(row)
             continue
-        row_id = str(_row_value(row, "id"))
-        mine = given.get(row_id.split(":", 1)[0])
+        row_id = _stored_id(row)
+        mine = given.get(row_id)
         merged = apply_caller_values(auth, str(_row_value(row, "endpoint_or_command")), mine)
         if merged is None or mine is None:
             continue
         resolved.append(
             {
                 "id": f"{row_id}:{run_id}",
+                "stored_id": row_id,
                 "name": _row_value(row, "name"),
                 "transport": _row_value(row, "transport"),
                 "scope": _row_value(row, "scope") or "org",
@@ -205,7 +208,8 @@ def _renewal(
     in_use = {server_id: token_of(_row_auth(row)) for server_id, row in by_id.items()}
 
     async def renew(server_id: str) -> tuple[dict[str, str], tuple[str, ...]] | None:
-        row, base_id = by_id[server_id], server_id.split(":", 1)[0]
+        row = by_id[server_id]
+        base_id = _stored_id(row)
         auth = _row_auth(row)
         if caller_value_names(auth):
             if ask is None:
@@ -271,6 +275,11 @@ async def servers_by_id(
 
 def _row_value(row: Any, name: str) -> Any:
     return row.get(name) if isinstance(row, dict) else getattr(row, name, None)
+
+
+def _stored_id(row: Any) -> str:
+    """The stored server behind a row, never read out of its id."""
+    return str(_row_value(row, "stored_id") or _row_value(row, "id"))
 
 
 def _row_auth(row: Any) -> dict[str, Any]:
@@ -358,6 +367,13 @@ async def _load_rows(
             )
         )
         return list(result.scalars().all())
+
+
+def _warn_of_composite_ids(rows: list[Any]) -> None:
+    """Ids are generated without a colon: one stored with it was chosen by a client."""
+    chosen = [str(_row_value(r, "id")) for r in rows if ":" in str(_row_value(r, "id"))]
+    if chosen:
+        logger.warning("MCP servers stored under a client-chosen id, to be removed: %s", chosen)
 
 
 async def _current_accounts(db_mgr: Any, org_id: str, rows: list[Any]) -> None:
@@ -450,7 +466,7 @@ def _reviewer(db_mgr: Any, org_id: str, rows: list[Any], changed_tools: str) -> 
         features: tuple[str, ...],
         truncated: bool,
     ) -> set[str]:
-        server_id = target.server_id.split(":", 1)[0]
+        server_id = target.stored_id
         row = stored.get(server_id)
         if row is None or not tools:
             return set()
@@ -510,6 +526,7 @@ async def _mcp_tools_for_turn(
     rows = await _load_rows(db_mgr, org_id, user_id, agent_team_id)
     # The rows as stored: the steps below rebuild them for this member and run.
     stored = list(rows)
+    _warn_of_composite_ids(stored)
     rows = await _usable_accounts(db_mgr, org_id, rows, needs_sign_in)
     rows = await _rows_with_member_tokens(db_mgr, org_id, user_id, rows, needs_sign_in)
     rows = await _rows_with_member_env(db_mgr, org_id, user_id, rows)

@@ -31,6 +31,7 @@ os.environ.setdefault("MAJORDOME_PROVIDER_WAIT_SECONDS", "0")
 # identity; production mode (see tests/security) turns both off explicitly.
 os.environ.setdefault("DEV_AUTH_BYPASS", "true")
 os.environ.setdefault("MAJORDOME_TRUST_PROXY_HEADERS", "true")
+os.environ.setdefault("MAJORDOME_IDENTITY_PROXIES", "*")  # the test client has no address
 # Tests build the schema with create_all; real deployments only ever run Alembic.
 os.environ.setdefault("MAJORDOME_AUTO_CREATE_SCHEMA", "true")
 # Every event published on the bus is validated against its payload contract.

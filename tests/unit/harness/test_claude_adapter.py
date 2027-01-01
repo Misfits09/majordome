@@ -211,7 +211,8 @@ def test_the_command_line_names_every_file_and_never_the_secret() -> None:
     assert argv[argv.index("--resume") + 1] == "t-1"
     disallowed = argv[argv.index("--disallowedTools") + 1].split(",")
     assert {"Bash", "ScheduleWakeup", "CronCreate", "Monitor", "AskUserQuestion"} <= set(disallowed)
-    assert argv[argv.index("--max-budget-usd") + 1] == "2.50"
+    # The engine holds the turn's cap: the CLI's own counts every turn of a warm process.
+    assert "--max-budget-usd" not in argv
     assert not any("secret" in part for part in argv)
     assert adapter.secret_fd_env() == "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR"
     assert not any("secret" in value for value in adapter.env().values())

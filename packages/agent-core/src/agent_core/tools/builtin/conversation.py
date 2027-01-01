@@ -318,6 +318,12 @@ def _register_planning_tools(registry: ToolRegistry) -> None:
         decided = registry._turn_callback("plan_decision")
         choice = await decided(ctx.session_id, proposed_at) if decided and ctx else None
         if str(decision).startswith(APPROVAL_GRANTED_PREFIX):
+            # A read-only session is left only for the mode a stored decision names.
+            if ctx is not None and ctx.policy.permission_mode == "plan":
+                if choice is None or choice.permission_mode in ("", "plan"):
+                    return "\n".join(
+                        ["Plan approved, but this session stays read-only: change nothing.", *lines]
+                    )
             if ctx is not None:
                 ctx.plan_mode = False
             lines.extend(plan_review.apply_decision(ctx, choice) if choice else [])

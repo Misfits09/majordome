@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
 from kubernetes_asyncio.stream import ws_client
+from sandbox_driver import k8s_driver
 from sandbox_driver.k8s_driver import K8sSandboxDriver
 
 
@@ -67,3 +70,53 @@ async def test_background_processes_keep_the_pod_protected_until_their_hold_ends
     driver.hold_awake("s1", 0)
     await asyncio.sleep(0)
     assert writes == [True, False]
+
+
+async def test_a_pod_left_protected_by_a_process_that_ended_is_released() -> None:
+    written: dict[str, str] = {}
+    gone = K8sSandboxDriver(namespace="ns", core_v1_api=MagicMock(), ws_core_v1_api=MagicMock())
+    gone._running_commands["s1"] = 1
+
+    async def keep(*, body: dict[str, Any], **_: Any) -> None:
+        written.update(body["metadata"]["annotations"])
+
+    core = MagicMock()
+    core.patch_namespaced_pod = AsyncMock(side_effect=keep)
+    gone._ensure_clients = AsyncMock(return_value=(core, MagicMock()))  # type: ignore[method-assign]
+    await gone.set_eviction_protection("s1", protected=True)
+
+    pod = MagicMock()
+    pod.metadata.annotations = written
+    pod.metadata.labels = {}
+    core.read_namespaced_pod = AsyncMock(return_value=pod)
+    core.list_namespaced_pod = AsyncMock(return_value=MagicMock(items=[pod]))
+    core.list_namespaced_persistent_volume_claim = AsyncMock(return_value=MagicMock(items=[]))
+    fresh = K8sSandboxDriver(namespace="ns", core_v1_api=core, ws_core_v1_api=MagicMock())
+    fresh._ensure_clients = gone._ensure_clients  # type: ignore[method-assign]
+
+    # While the lease is live another replica leaves the pod alone.
+    await fresh.adopt_existing_sandboxes()
+    assert await fresh._is_used_elsewhere("s1")
+    assert written["cluster-autoscaler.kubernetes.io/safe-to-evict"] == "false"
+
+    with patch("sandbox_driver.k8s_driver.time.time", return_value=time.time() + 3600):
+        await fresh.adopt_existing_sandboxes()
+        assert not await fresh._is_used_elsewhere("s1")
+    assert written["cluster-autoscaler.kubernetes.io/safe-to-evict"] == "true"
+    assert written["karpenter.sh/do-not-disrupt"] == "false"
+
+
+async def test_a_running_command_renews_its_lease(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(k8s_driver, "PROTECTION_RENEW_SECONDS", 0.01)
+    release = asyncio.Event()
+    driver, writes = _driver(release)
+
+    running = asyncio.create_task(driver.exec_command("s1", "sleep a"))
+    await asyncio.sleep(0.1)
+    assert len(writes) > 2 and all(writes)
+    release.set()
+    await running
+    ended = len(writes)
+    await asyncio.sleep(0.05)
+
+    assert writes[-1] is False and len(writes) == ended

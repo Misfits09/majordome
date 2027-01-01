@@ -185,6 +185,10 @@ _RETENTION_KEY_BY_TABLE: dict[str, str] = {
 }
 
 
+def _by(subagent_id: str | None) -> dict[str, str]:
+    return {"subagent_id": subagent_id} if subagent_id else {}
+
+
 @dataclass(frozen=True)
 class AuditEvent:
     """One durable governance record, decoupled from the ORM entity."""
@@ -601,6 +605,7 @@ class AuditService:
         duration_ms: int = 0,
         redacted: bool = False,
         redaction_count: int = 0,
+        subagent_id: str | None = None,
     ) -> AuditEvent:
         return await self.record(
             "tool_call",
@@ -611,7 +616,7 @@ class AuditService:
             result_summary=f"{tool_name}: {status}",
             redacted=redacted,
             redaction_count=redaction_count,
-            metadata={"duration_ms": duration_ms, "status": status},
+            metadata={"duration_ms": duration_ms, "status": status, **_by(subagent_id)},
         )
 
     async def record_git_publish(
@@ -622,6 +627,7 @@ class AuditService:
         session_id: str,
         tool_name: str,
         outcome: str,
+        subagent_id: str | None = None,
     ) -> AuditEvent:
         """A branch left a sandbox: which tool, and the publication's own one-line summary."""
         return await self.record(
@@ -631,7 +637,7 @@ class AuditService:
             session_id=session_id,
             tool_name=tool_name,
             result_summary=outcome[:500],
-            metadata={"tool": tool_name},
+            metadata={"tool": tool_name, **_by(subagent_id)},
         )
 
     async def record_model_call(

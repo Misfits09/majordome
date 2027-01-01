@@ -80,6 +80,12 @@ def client_ip(conn: HTTPConnection) -> Address | None:
     return address
 
 
+def from_listed_proxy(conn: HTTPConnection, listed: str) -> bool:
+    """Whether the connection comes from one of the ``listed`` CIDR ranges."""
+    peer = _hop(conn.client.host) if conn.client else None
+    return peer is not None and in_ranges(peer, _networks(listed))
+
+
 def behind_unlisted_proxy(conn: HTTPConnection) -> bool:
     """Whether the request came through a private-network proxy that is not listed, so that
     everyone behind it is seen at its one address."""

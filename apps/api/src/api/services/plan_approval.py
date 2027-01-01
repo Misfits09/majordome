@@ -17,9 +17,12 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from api.auth.access import owns_or_administers_session
 from api.auth.capabilities import Capability, member_has
+from api.auth.roles import roles_for
 from api.services.approval_rules import published_approval
 from api.services.audit import AuditService
+from api.services.memberships import role_in
 from api.services.turn_service import permission_mode_for
 from api.turns.gates import NotTheirsError, require_their_turn, require_their_yes
 from specifications.interfaces.agent import (
@@ -235,6 +238,49 @@ async def _announce(
         approved=decision.approved,
         approved_by=decider.user_id,
     )
+
+
+async def _may_change_mode(db_mgr: Any, record: SessionRecord, user_id: str) -> bool:
+    if record.tenant_user_id == user_id:
+        return True
+    if db_mgr is None or getattr(db_mgr, "session_factory", None) is None:
+        return False
+    async with db_mgr.session(tenant_org_id=record.tenant_org_id) as session:
+        role = await role_in(session, user_id, record.tenant_org_id)
+    return role is not None and owns_or_administers_session(record, user_id, roles_for(role))
+
+
+async def approve_by_button(
+    *,
+    orchestrator: Any,
+    store: SessionStoreProtocol,
+    event_bus: EventBusProtocol,
+    db_mgr: Any,
+    record: SessionRecord,
+    action_id: str,
+    decided_by: str,
+) -> None:
+    """A plan approved by a plain yes (a chat button, the approvals route), through the plan
+    card's checks: the work continues in the session's or the person's own mode."""
+    current = (record.metadata or {}).get("permission_mode")
+    mode = await permission_mode_for(
+        db_mgr, record.tenant_org_id, decided_by, None, current if current != "plan" else None
+    )
+    decider = PlanDecider(
+        store=store,
+        orchestrator=orchestrator,
+        event_bus=event_bus,
+        db_mgr=db_mgr,
+        user_id=decided_by,
+        may_change_mode=await _may_change_mode(db_mgr, record, decided_by),
+    )
+    choice = PlanDecisionInput(action_id, True, "ask" if mode == "plan" else mode)
+    try:
+        await decide_plan(decider, record, choice)
+    except PlanDecisionError as err:
+        if err.status == 404:
+            raise KeyError(str(err)) from err
+        raise NotTheirsError(str(err)) from err
 
 
 def _tasks_from(raw: Any) -> tuple[PlanTaskEdit, ...]:

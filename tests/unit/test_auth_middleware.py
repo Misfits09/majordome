@@ -6,6 +6,7 @@ from typing import Any
 import jwt
 import pytest
 from api.auth import JWTValidationError, JWTValidator, RequestContext
+from api.main import app as api_app
 from api.middleware.auth import AuthMiddleware
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -144,3 +145,27 @@ def test_auth_middleware_flow(rsa_key_pair, monkeypatch):
         "org": "space_agency",
         "team": "rover_ops",
     }
+
+
+@pytest.mark.parametrize(
+    ("peer", "sent", "believed"),
+    [
+        ("10.244.3.17", {}, False),
+        ("10.244.3.17", {"X-Majordome-Proxy-Secret": "a guess"}, False),
+        ("10.244.3.17", {"X-Majordome-Proxy-Secret": "invented-proxy-secret"}, True),
+        ("192.0.2.4", {}, True),
+    ],
+)
+def test_identity_headers_are_believed_from_the_proxy_alone(
+    monkeypatch: pytest.MonkeyPatch, peer: str, sent: dict[str, str], believed: bool
+) -> None:
+    monkeypatch.delenv("DEV_AUTH_BYPASS", raising=False)
+    monkeypatch.setenv("MAJORDOME_TRUST_PROXY_HEADERS", "true")
+    monkeypatch.setenv("MAJORDOME_PROXY_SECRET", "invented-proxy-secret")
+    monkeypatch.setenv("MAJORDOME_IDENTITY_PROXIES", "192.0.2.0/28")
+    headers = {"X-Tenant-User-Id": "boss", "X-User-Role": "admin", **sent}
+
+    with TestClient(api_app, client=(peer, 50000)) as client:
+        answer = client.get("/v1/sessions", headers=headers)
+
+    assert answer.status_code == (200 if believed else 401), answer.text

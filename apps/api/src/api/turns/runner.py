@@ -350,10 +350,13 @@ class TurnRunner:
                     self.state.outcome = Outcome.SUPERSEDED
                 return False
         self._begun = True
-        await self._hand_over_pending()
+        await self._hand_over_pending(resumed=bool(self.req.resume_attempt))
         return True
 
-    async def _hand_over_pending(self) -> None:
+    async def _hand_over_steering(self) -> None:
+        await self._hand_over_pending(resumed=False)
+
+    async def _hand_over_pending(self, *, resumed: bool) -> None:
         """Give the agent what was sent while this turn was waiting to start, or while the work
         it carries on was interrupted. What may not join it waits for a turn of its own."""
         req, org = self.req, self._org_id
@@ -371,7 +374,7 @@ class TurnRunner:
                     if (stored := (message.limits or {}).get("overlay"))
                     else None
                 )
-                joins = message.delivery == "steer" or bool(req.resume_attempt)
+                joins = message.delivery == "steer" or resumed
                 if (
                     joins
                     and message.limits is not None
@@ -798,12 +801,16 @@ class TurnRunner:
             req.event_bus, session.session_id, session.tenant_org_id, {"is_processing": True}
         )
 
+        agent_team = ctx.binding.policy.attribution.team_id
         member_prefs = await effective_settings(
-            req.db_mgr, session.tenant_org_id, "user_preferences", session.tenant_user_id
+            req.db_mgr,
+            session.tenant_org_id,
+            "user_preferences",
+            session.tenant_user_id,
+            team_id=agent_team,
         )
         git_bundle = await self._resolve_git(ctx, member_prefs)
         # Before the prompt, which names the servers the member still has to sign in to.
-        agent_team = ctx.binding.policy.attribution.team_id
         given, run_id = await credentials_of_run(req.db_mgr, session)
         live = await link_of_turn(req.db_mgr, req.event_bus, session, req.orchestrator.gates.parked)
         link, caller_tools = live if live is not None else (None, None)
@@ -863,7 +870,11 @@ class TurnRunner:
                 else ...
             ),
             callbacks=replace(
-                callbacks, stop=self.stop, opened=self._begin, holds=self._still_ours
+                callbacks,
+                stop=self.stop,
+                opened=self._begin,
+                holds=self._still_ours,
+                poll_steering=self._hand_over_steering,
             ),
             synthetic_prompt=self.req.synthetic_prompt or bool(self.req.resume_attempt),
         )
@@ -1181,6 +1192,8 @@ class TurnRunner:
             # A Jira or Linear ticket that started the session hears how it went.
             base = public_base_url()
             await ticket_trackers.post_outcome(
+                session.tenant_org_id,
+                self.req.db_mgr,
                 session.metadata or {},
                 str(details.get("answer") or ""),
                 f"{base}/chat/{session.session_id}" if base else "",
