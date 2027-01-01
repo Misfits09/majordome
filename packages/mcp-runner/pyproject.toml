@@ -13,7 +13,7 @@ dependencies = [
 
 [project.optional-dependencies]
 # The control plane side (the transport the API uses to reach a runner).
-client = ["fastmcp>=4.2.10"]
+client = ["fastmcp>=4.2.11"]
 
 [build-system]
 requires = ["hatchling"]
