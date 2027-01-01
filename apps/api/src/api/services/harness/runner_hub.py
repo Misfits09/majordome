@@ -28,6 +28,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
+from agent_core.harness.folders import check_removed, remove_folder_command
 from majordome_runner.link import RESUME_GRACE_SECONDS, Link
 
 from specifications.interfaces.sandbox import ExecResult, ProcessChannel
@@ -303,6 +304,10 @@ class RunnerHost:
                 "executable": executable,
             }
         )
+
+    async def remove_folder(self, session_id: str, path: str) -> None:
+        result = await self.exec(session_id, remove_folder_command(path), "/workspace", 60)
+        check_removed(path, result)
 
     async def open(
         self, session_id: str, argv: list[str], env: dict[str, str], workdir: str

@@ -60,7 +60,6 @@ _MAX_ERROR_CHARS = 1000
 class ClaudeCodeAdapter(CliAdapter):
     kind = "claude_code"
     supports_steering = True  # verified: a mid-turn user message is taken at the next step
-    enforces_budget = True  # --max-budget-usd
 
     def __init__(self, launch: HarnessLaunch, sink: HarnessSink) -> None:
         super().__init__(launch, sink)
@@ -156,8 +155,6 @@ class ClaudeCodeAdapter(CliAdapter):
             argv += ["--resume", launch.thread_id]
         if effort := launch.spec.reasoning_effort:
             argv += ["--effort", _EFFORTS.get(effort, effort)]
-        if launch.max_budget_usd:
-            argv += ["--max-budget-usd", f"{launch.max_budget_usd:.2f}"]
         disallowed = sorted({*launch.disallowed_cli_tools, *CLAUDE_UNAVAILABLE_TOOLS})
         return [*argv, "--disallowedTools", ",".join(disallowed)]
 

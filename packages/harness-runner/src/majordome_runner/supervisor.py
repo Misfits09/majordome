@@ -416,23 +416,34 @@ async def serve() -> int:
     supervisor = Supervisor(out)
     reader = await _stdin_reader()
     await out.send({"t": "ready", "version": VERSION})
+    frames = asyncio.ensure_future(_serve_frames(reader, supervisor, out))
+    # Being told to end must stop the CLI too, which no signal to this process reaches.
+    for signum in (signal.SIGTERM, signal.SIGHUP):
+        asyncio.get_running_loop().add_signal_handler(signum, frames.cancel)
     try:
-        while True:
-            line = await _read_line(reader)
-            if line is None:
-                break
-            if line in (b"", b"\x00"):
-                continue
-            try:
-                frame = json.loads(line)
-            except ValueError:
-                await out.send({"t": "error", "message": "unreadable frame"})
-                continue
-            if not await supervisor.handle(frame):
-                break
+        with contextlib.suppress(asyncio.CancelledError):
+            await frames
     finally:
         await supervisor.stop()
     return 0
+
+
+async def _serve_frames(
+    reader: asyncio.StreamReader, supervisor: Supervisor, out: FrameWriter
+) -> None:
+    while True:
+        line = await _read_line(reader)
+        if line is None:
+            return
+        if line in (b"", b"\x00"):
+            continue
+        try:
+            frame = json.loads(line)
+        except ValueError:
+            await out.send({"t": "error", "message": "unreadable frame"})
+            continue
+        if not await supervisor.handle(frame):
+            return
 
 
 async def mcp_client(socket_path: str) -> int:

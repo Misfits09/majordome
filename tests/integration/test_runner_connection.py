@@ -4,7 +4,10 @@ replaced connection does to the runner, its jobs and what the platform believes 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
+import os
+import signal
 import sys
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
@@ -26,6 +29,7 @@ from api.services.harness.runners import (
 from api.store import InMemorySessionStore
 from fastapi import FastAPI
 from majordome_runner import agent, credentials, hosts
+from majordome_runner import supervisor as supervisor_module
 from majordome_runner.agent import Runner
 
 from specifications.interfaces.harness import HarnessSpec, HarnessUnavailableError
@@ -171,6 +175,7 @@ async def test_a_connection_lost_while_resending_still_ends_the_jobs_in_time(
 ) -> None:
     # Longer than the first retry, so the new connection arrives while the job still runs.
     monkeypatch.setattr(agent, "RESUME_GRACE_SECONDS", 3.0)
+    monkeypatch.setattr(agent, "STOP_SECONDS", 0.5)
     await _session(platform, "runner_midway", "session_midway")
     runner, info, running = await _connected(platform, "runner_midway")
     host = platform.hub.host_for(info.id)
@@ -325,3 +330,37 @@ async def test_retries_start_soon_again_after_a_connection_that_lasted(
 
     assert await asyncio.wait_for(runner.run_forever(), 5) is False
     assert waited == [1.0, 2.0, 4.0, 1.0]
+
+
+@pytest.mark.parametrize("ending", ["stop", signal.SIGTERM, signal.SIGHUP])
+async def test_ending_a_job_ends_the_program_its_supervisor_runs(
+    ending: str | signal.Signals,
+) -> None:
+    supervisor = str(Path(supervisor_module.__file__))
+    process = await asyncio.create_subprocess_exec(
+        sys.executable, supervisor, "serve",
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+    )  # fmt: skip
+    job = agent.Job(process, "session_end", hosts.NativeHost(Path("/nowhere")))
+    # A CLI that works on after its input ends, as one in the middle of a turn does.
+    busy = "import os, time\nprint(os.getpid(), flush=True)\ntime.sleep(60)\n"
+    await job.feed(
+        json.dumps({"t": "start", "argv": [sys.executable, "-c", busy]}).encode() + b"\n"
+    )
+    assert process.stdout is not None
+    frame: dict[str, Any] = {}
+    while frame.get("t") != "cli":
+        frame = json.loads(await asyncio.wait_for(process.stdout.readline(), 8))
+    group = int(frame["data"])
+    try:
+        if isinstance(ending, str):
+            await job.stop()
+        else:
+            process.send_signal(ending)
+            await asyncio.wait_for(process.wait(), 8)
+        with pytest.raises(ProcessLookupError):
+            os.killpg(group, 0)
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(group, signal.SIGKILL)

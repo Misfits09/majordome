@@ -29,8 +29,8 @@ from majordome_runner.link import RESUME_GRACE_SECONDS, Link
 logger = logging.getLogger("majordome_runner")
 
 PING_SECONDS = 20.0
-# How long a job being stopped may take before it is killed.
-STOP_SECONDS = 5.0
+# How long a stopped job may take at each step: more than the supervisor needs to end its CLI.
+STOP_SECONDS = 10.0
 # A connection that lasted this long was a good one: the next retry starts soon again.
 SETTLED_SECONDS = 30.0
 # How often the runner tidies up: idle containers, and the folders of deleted sessions.
@@ -115,15 +115,23 @@ class Job:
             self.process.stdin.close()
 
     async def stop(self) -> None:
+        # The CLI has a process group of its own: only its supervisor can stop it, which it
+        # does at end of input. A signal comes after that, for one that did not.
         self.close_stdin()
-        if self.process.returncode is None:
+        if await self._ended():
+            return
+        with contextlib.suppress(ProcessLookupError):
+            self.process.terminate()
+        if not await self._ended():
             with contextlib.suppress(ProcessLookupError):
-                self.process.terminate()
-            try:
-                await asyncio.wait_for(self.process.wait(), STOP_SECONDS)
-            except asyncio.TimeoutError:  # noqa: UP041 (distinct on Python 3.10)
-                with contextlib.suppress(ProcessLookupError):
-                    self.process.kill()
+                self.process.kill()
+
+    async def _ended(self) -> bool:
+        try:
+            await asyncio.wait_for(self.process.wait(), STOP_SECONDS)
+        except asyncio.TimeoutError:  # noqa: UP041 (distinct on Python 3.10)
+            return False
+        return True
 
 
 class Runner:
@@ -260,8 +268,7 @@ class Runner:
         self.jobs.clear()
         self._link, self._link_id = Link(), ""
         self._room.set()
-        for job in jobs:
-            await job.stop()
+        await asyncio.gather(*(job.stop() for job in jobs))
 
     async def _incoming(self, message: dict[str, Any]) -> None:
         op = message.get("op")

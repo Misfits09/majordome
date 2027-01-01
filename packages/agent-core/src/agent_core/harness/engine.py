@@ -30,6 +30,7 @@ from agent_core.harness.channel import SupervisorChannel
 from agent_core.harness.claude import ClaudeCodeAdapter
 from agent_core.harness.cli_tools import PlatformCall
 from agent_core.harness.codex import CodexAdapter
+from agent_core.harness.folders import check_removed, remove_folder_command
 from agent_core.harness.protocol import CliAdapter, CliImage, StepUsage, TurnEnd
 from agent_core.harness.spend import HarnessSpend, first_step_estimate
 from agent_core.harness.workspace_diff import RunCommand, file_diff
@@ -138,6 +139,12 @@ class SandboxHost:
             await self._driver.exec_command(
                 session_id, f"chmod +x {shlex.quote(path)}", timeout_seconds=20
             )
+
+    async def remove_folder(self, session_id: str, path: str) -> None:
+        result = await self._driver.exec_command(
+            session_id, remove_folder_command(path), timeout_seconds=60
+        )
+        check_removed(path, result)
 
     async def open(
         self, session_id: str, argv: list[str], env: dict[str, str], workdir: str
@@ -426,9 +433,7 @@ class _Run:
         process = self.process
         if process is None:
             return
-        capped = (
-            cap is not None and not process.adapter.enforces_budget and self._spent_usd >= cap > 0
-        )
+        capped = cap is not None and self._spent_usd >= cap > 0
         if refusal is not None or (capped and not self._capped):
             self._over_budget = self._over_budget or refusal
             self._capped = self._capped or capped
@@ -863,6 +868,9 @@ class _Run:
             *adapter.config_files(mcp_command),
             *(HarnessFile(adapter.place(f.path), f.content, f.executable) for f in launch.files),
         ]
+        # The home outlives the turn, and a CLI loads every skill it finds there: only those of
+        # this launch may be left.
+        await host.remove_folder(self.session_id, adapter.place("skills/").rstrip("/"))
         for item in files:
             await host.write_file(self.session_id, item.path, item.content, item.executable)
         await self.status(f"Starting {self._title}…")

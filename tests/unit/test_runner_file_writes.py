@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 
 import pytest
+from agent_core.harness.folders import remove_folder_command
 from majordome_runner import hosts
 
 
@@ -50,3 +51,26 @@ async def test_links_and_climbing_paths_planted_in_a_session_reach_nothing_outsi
     written = skills / "run.sh"
     assert not written.is_symlink() and written.read_text() == "platform"
     assert written.stat().st_mode & 0o111
+
+
+async def test_removing_the_skills_folder_follows_no_link_out_of_the_session(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(hosts, "HOME", tmp_path / "my home")
+    host = hosts.NativeHost(tmp_path / "tools")
+    mine = tmp_path / "mine"
+    (mine / "skills").mkdir(parents=True)
+    folder = "/workspace/.majordome/plugin/skills"
+    await host.write_file("s1", f"{folder}/old/SKILL.md", "old", False)
+
+    removed = await host.exec("s1", remove_folder_command(folder), "/workspace", 20)
+    workspace = hosts.session_dir("s1") / "workspace"
+    assert removed["exit_code"] == 0
+    assert not (workspace / ".majordome/plugin/skills").exists()
+
+    (workspace / ".majordome/plugin").rmdir()
+    (workspace / ".majordome/plugin").symlink_to(mine)
+    await host.exec("s1", remove_folder_command(folder), "/workspace", 20)
+
+    assert (mine / "skills").is_dir()
+    assert not (workspace / ".majordome/plugin").is_symlink()

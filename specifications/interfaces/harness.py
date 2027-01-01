@@ -431,6 +431,10 @@ class HarnessHostProtocol(Protocol):
         """Write a file the CLI reads (settings, skills); never a secret."""
         ...
 
+    async def remove_folder(self, session_id: str, path: str) -> None:
+        """Remove a folder of the harness home and all it holds; raise when it cannot."""
+        ...
+
     async def open(
         self, session_id: str, argv: list[str], env: dict[str, str], workdir: str
     ) -> ProcessChannel:
