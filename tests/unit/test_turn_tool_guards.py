@@ -3,20 +3,26 @@
 from __future__ import annotations
 
 import asyncio
+from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
 from agent_core.context import ExecutionContext, current_execution_ctx
+from agent_core.orchestrator import AsyncReActOrchestrator
 from agent_core.permissions import approval_needed, is_read_call, touches_workspace
 from agent_core.tools.registry import ToolRegistry
 from api.events import AsyncIOEventBus
 from api.services.artifacts import InMemoryArtifactStore
+from api.services.settings import save_org_config
+from api.store import InMemorySessionStore
 from api.turns.callbacks import _make_artifact_callbacks
+from api.turns.gates import NotTheirsError, answer_approval
 from sandbox_driver.fake_driver import FakeSandboxDriver
 
 from specifications.interfaces.agent import APPROVAL_GRANTED_PREFIX
 from specifications.interfaces.events import EventType
 from specifications.interfaces.session import SessionArtifact
+from tests.turn_harness import TurnOutcome, run_turn
 
 
 @pytest.mark.asyncio
@@ -117,3 +123,102 @@ async def test_exit_plan_mode_only_clears_on_approval() -> None:
         assert ctx.plan_mode is False
     finally:
         current_execution_ctx.reset(token)
+
+
+async def _plan_turn(
+    org: str, decided_by: str, metadata: dict[str, Any] | None = None
+) -> tuple[TurnOutcome, list[str]]:
+    """A turn that presents a plan and then writes, with ``decided_by`` clicking a plain yes."""
+    bus, store = AsyncIOEventBus(), InMemorySessionStore()
+    orchestrators: list[AsyncReActOrchestrator] = []
+    refusals: list[str] = []
+
+    async def click() -> None:
+        session_id = f"session_{org}"
+        while True:
+            await asyncio.sleep(0.01)
+            asked = [
+                e
+                for e in bus.replay_since(session_id, 0)[0]
+                if e.event_type is EventType.APPROVAL_REQUIRED
+            ]
+            if asked:
+                break
+        action_id = asked[0].payload["action_id"]
+        gate = {
+            "orchestrator": orchestrators[0],
+            "session_store": store,
+            "event_bus": bus,
+            "db_mgr": None,
+            "org_id": org,
+            "session_id": session_id,
+            "action_id": action_id,
+        }
+        try:
+            await answer_approval(**gate, approved=True, decided_by=decided_by)
+        except NotTheirsError as err:
+            refusals.append(str(err))
+            await answer_approval(**gate, approved=False, decided_by="u1")
+
+    clicking = asyncio.create_task(click())
+    driver = FakeSandboxDriver()
+    outcome = await run_turn(
+        org,
+        script=[
+            ("enter_plan_mode", {}),
+            ("exit_plan_mode", {"summary": "Write the file."}),
+            ("file_write", {"path": "x.txt", "content": "changed"}),
+        ],
+        metadata=metadata,
+        driver=driver,
+        store=store,
+        bus=bus,
+        on_orchestrator=orchestrators.append,
+    )
+    await asyncio.wait_for(clicking, 5)
+    return outcome, refusals
+
+
+def _wrote(outcome: TurnOutcome) -> bool:
+    return any("x.txt" in files for files in outcome.driver._files.values())
+
+
+async def test_a_plain_yes_never_lifts_a_locked_read_only_mode() -> None:
+    await save_org_config(
+        None, "org_plan_lock", "user_preferences", {"permission_mode": "plan"}, ["permission_mode"]
+    )
+
+    outcome, refusals = await _plan_turn("org_plan_lock", "u1")
+
+    assert refusals and "locked" in refusals[0]
+    assert not _wrote(outcome)
+
+
+async def test_only_the_owner_or_an_administrator_approves_a_plan_by_button() -> None:
+    outcome, refusals = await _plan_turn("org_plan_other", "someone_else")
+
+    assert refusals and "owner or an administrator" in refusals[0]
+    assert not _wrote(outcome)
+
+
+async def test_the_owners_yes_leaves_their_read_only_session_in_their_own_mode() -> None:
+    await save_org_config(
+        None, "org_plan_owner", "user_preferences", {"permission_mode": "auto"}, []
+    )
+
+    outcome, refusals = await _plan_turn("org_plan_owner", "u1", {"permission_mode": "plan"})
+
+    assert not refusals
+    assert _wrote(outcome)
+    assert outcome.session.metadata["permission_mode"] == "auto"
+
+
+async def test_a_plan_is_never_approved_by_policy() -> None:
+    await save_org_config(
+        None, "org_plan_auto", "governance", {"approval_policy": {"auto_approve": ["medium"]}}, []
+    )
+
+    outcome, _ = await _plan_turn("org_plan_auto", "u1")
+
+    asked = outcome.events_of("approval_required")
+    assert asked and asked[0].payload["policy_decision"] == "require_human"

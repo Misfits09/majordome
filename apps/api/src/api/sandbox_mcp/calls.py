@@ -231,6 +231,7 @@ async def _execution_context(
         allowed_tools=frozenset(SANDBOX_MCP_TOOLS),
         callbacks=model_free_callbacks(scope, redactor.redact_text),
         policy=policy,
+        plan_mode=policy.permission_mode == "plan",
         sandbox_capabilities=capabilities,
         active_repository=policy.active_repository,
         agent_env=dict(policy.agent_env),

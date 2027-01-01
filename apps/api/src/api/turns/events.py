@@ -39,7 +39,7 @@ from api.turns.held_stream import HeldStream
 from api.turns.model_usage import record_model_call
 from api.turns.needs_input import announce_request, announce_settled
 from api.turns.subagent_callbacks import child_step
-from specifications.interfaces.agent import AgentEvent, RunningTurnLive
+from specifications.interfaces.agent import PLAN_APPROVAL_ACTION, AgentEvent, RunningTurnLive
 from specifications.interfaces.events import EventType, SessionEvent
 from specifications.interfaces.llm import ChatMessage
 from specifications.interfaces.session import SessionRecord
@@ -653,6 +653,8 @@ class TurnEventHandlers:
             # Bypass mode: nothing waits for a person, but the organization's deny list above
             # still wins.
             decision = "auto_approve"
+        if decision == "auto_approve" and action_type == PLAN_APPROVAL_ACTION:
+            decision = "require_human"  # a plan is a person's to approve, whatever the policy
         await ctx.audit.record_approval_request(
             org_id=ctx.session.tenant_org_id,
             actor_user_id=ctx.session.tenant_user_id,

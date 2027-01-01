@@ -312,3 +312,27 @@ def test_the_reaper_sees_the_latest_activity_of_turns_and_mcp_calls() -> None:
     assert merged == {"a": 40.0, "b": 50.0, "c": 5.0}
     assert latest_activity(None, None) is None
     assert latest_activity(None, {"a": 1.0}) == {"a": 1.0}
+
+
+async def test_a_read_only_organization_changes_nothing_through_the_mcp(org: str) -> None:
+    platform = await _enabled(org)
+    await save_org_config(
+        None, org, "user_preferences", {"permission_mode": "plan"}, ["permission_mode"]
+    )
+    member = _member(org)
+    opened = await platform.service.open_sandbox(member, None, None)
+
+    wrote = await platform.service.call_tool(
+        member, opened.sandbox_id, "file_write", {"path": "x.txt", "content": "changed"}
+    )
+    ran = await platform.service.call_tool(
+        member, opened.sandbox_id, "bash_exec", {"command": "touch y.txt", "cwd": "."}
+    )
+    read = await platform.service.call_tool(
+        member, opened.sandbox_id, "list_dir", {"path": "."}
+    )
+
+    assert "Blocked" in wrote.text and "Blocked" in ran.text
+    assert "exit_plan_mode" not in wrote.text, "the client has no such tool"
+    assert "Blocked" not in read.text
+    assert not any("touch y.txt" in command for _, command in platform.driver.exec_calls)
