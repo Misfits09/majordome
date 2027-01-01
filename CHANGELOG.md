@@ -9,21 +9,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added
-- `orchestrator`:
-- `sandboxes`:
-- `api`:
-- `web`:
-- `settings`:
-- `git`:
-- `helm`:
-
 ### Changed
+- Identity headers need `MAJORDOME_PROXY_SECRET` or `MAJORDOME_IDENTITY_PROXIES`: set one before upgrading.
+- With several organizations, Jira and Linear comments need `TRACKER_TOKENS_ORG_ID`.
+- Kubernetes sandboxes reach the git gateway on port 8081 only.
+- Registering an MCP server under an unknown id is refused.
+- Administrators can only switch off, move or delete others' personal missions.
+- Teams can no longer write the Slack policy.
+- The agent publishes only the checked-out branch.
 
 ### Fixed
 - An answer no longer shows twice when the page is reloaded as the turn ends.
+- A report survives the reminder to ask for a decision.
+- Parallel subagent reports and pull request diffs reach the agent whole, within larger limits.
+- Steering messages reach turns running on another replica.
+- Team defaults apply to model, branch prefix, suggestions and wake-ups.
+- Failed GitLab child pipelines no longer read as passed.
+- Older postponed or rerun reviews no longer replace newer ones.
+- Replies and questions in continued Slack direct messages keep their session.
+- Preview links work after a password change.
+- Regenerate asks before removing work done after the agent woke.
+- Stopping a runner job also stops its Claude Code or Codex.
+- Claude Code's spend limit applies per turn, not per process.
+- Slow MCP probes no longer exhaust database connections.
+- A silently dead event listener is detected and replaced.
+- Backup rotation keeps ready snapshots and fails on unready ones.
+- Kubernetes pods left protected by a stopped process are released.
 
 ### Security
+- A personal MCP server can no longer receive a shared server's account.
+- Sandboxes can no longer pass for the authenticating proxy.
+- Guest tokens open only sessions they own or are named in.
+- Plan approvals by button or API follow the plan card's checks.
+- The sandbox MCP enforces the read-only permission mode.
+- Transferred missions no longer run as their former owner.
+- GraphQL writes by the agent are limited to repository work.
+- Removed or disallowed skills no longer stay in harness sessions.
+- Subagent tool calls and pull requests are audited.
 
 ## [0.21.0] - 2026-12-31
 
