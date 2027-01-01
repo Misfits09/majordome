@@ -25,5 +25,9 @@ spec:
       {{- if and (eq .Values.backend.service.type "NodePort") .Values.backend.service.nodePort }}
       nodePort: {{ .Values.backend.service.nodePort }}
       {{- end }}
+    - port: 8081
+      targetPort: git
+      protocol: TCP
+      name: git
   selector:
     {{- include "majordome.backendSelectorLabels" . | nindent 4 }}

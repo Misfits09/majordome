@@ -172,3 +172,22 @@ def test_the_chart_renders_with_values_from_before_these_settings(tmp_path: Path
 
     assert rendered.returncode == 0, rendered.stderr
     assert "kind: Namespace" in rendered.stdout
+
+
+def test_a_sandbox_reaches_the_git_listener_and_not_the_api(tmp_path: Path) -> None:
+    documents = render(tmp_path)
+    backend = pod(documents, "backend")["containers"][0]
+    api = environment(documents, backend)
+    ports = {p["name"]: p["containerPort"] for p in backend["ports"]}
+    egress = named(documents, "NetworkPolicy", "sandbox-default-egress")["spec"]["egress"]
+    opened = {
+        port["port"]
+        for rule in egress
+        for port in rule.get("ports", [])
+        if any("namespaceSelector" in peer for peer in rule.get("to", [])) and port["port"] != 53
+    }
+
+    assert opened == {int(api["MAJORDOME_GIT_LISTENER_PORT"])} == {ports["git"]}
+    assert ports["git"] != ports["http"]
+    assert int(api["MAJORDOME_PLATFORM_POD_PORT"]) == ports["git"]
+    assert api["MAJORDOME_GIT_GATEWAY_URL"].endswith(f":{ports['git']}")

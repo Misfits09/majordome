@@ -124,7 +124,6 @@ async def deployment(crm: _Crm) -> AsyncIterator[MissionDeployment]:
         response = await admin.post(
             "/v1/mcp/servers",
             json={
-                "id": "crm",
                 "name": "CRM",
                 "transport": "http",
                 "endpoint_or_command": "https://crm.example.test/mcp",
@@ -138,6 +137,9 @@ async def deployment(crm: _Crm) -> AsyncIterator[MissionDeployment]:
         )
     assert response.status_code == 200, response.text
     assert response.json()["caller_values"] == ["Authorization"]
+    # Known by a readable id below; the platform generates its own.
+    record = mcp_turn._mcp_servers_store.pop(response.json()["id"])
+    mcp_turn._mcp_servers_store["crm"] = {**record, "id": "crm"}
     yield deployment
     forget()
 

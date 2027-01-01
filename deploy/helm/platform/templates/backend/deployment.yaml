@@ -144,6 +144,9 @@ spec:
             - name: http
               containerPort: 8000
               protocol: TCP
+            - name: git
+              containerPort: 8081
+              protocol: TCP
           envFrom:
             - configMapRef:
                 name: {{ include "majordome.fullname" . }}-config

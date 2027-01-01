@@ -34,7 +34,7 @@ Design choices that shape everything else:
 | Path | Responsibility |
 | :--- | :--- |
 | `apps/api/src/api/main.py` | Builds the FastAPI app: middleware, routers, `lifespan` (sequences start-up and shutdown). |
-| `api/bootstrap/` | Start-up, one concern per module: `runtime` (driver/gateway/model/cluster choices from the environment), `persistence` (session store + migrations check + recovery), `core` (assembles the shared services into `CoreServices` and `app.state`), `slack` (Slack wiring), `background` (reaper, retention, turn leases, missions, MCP refresh, the spend-reservation sweeper, on one `_run_periodically` loop). Add start-up work to the matching module, never to `lifespan`. |
+| `api/bootstrap/` | Start-up, one concern per module: `runtime` (driver/gateway/model/cluster choices from the environment), `persistence` (session store + migrations check + recovery), `core` (assembles the shared services into `CoreServices` and `app.state`), `slack` (Slack wiring), `git_listener` (the port sandboxes reach, git gateway only), `background` (reaper, retention, turn leases, missions, MCP refresh, the spend-reservation sweeper, on one `_run_periodically` loop). Add start-up work to the matching module, never to `lifespan`. |
 | `api/routers/` | One module per domain (sessions, turns, MCP, settings, skills, knowledge, agents, admin, workspace, preview, terminal, processes, sandboxes, webhooks, …). Routers validate, authorise and delegate; logic lives in `services/` and `turns/`. |
 | `api/turns/` | The turn engine (§4). |
 | `api/sockets/session_socket.py` | The session WebSocket (§5). |

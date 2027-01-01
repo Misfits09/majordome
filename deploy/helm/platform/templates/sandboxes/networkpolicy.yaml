@@ -51,7 +51,7 @@ spec:
               {{- include "majordome.backendSelectorLabels" . | nindent 14 }}
       ports:
         - protocol: TCP
-          port: 8000
+          port: 8081
     {{- if .Values.sandbox.networkPolicy.allowedEgressRules }}
     # Explicitly whitelisted internal cluster services, namespaces, or CIDR blocks
     {{- toYaml .Values.sandbox.networkPolicy.allowedEgressRules | nindent 4 }}
